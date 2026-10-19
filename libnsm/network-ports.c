@@ -3041,3 +3041,332 @@ int decode_optical_module_bias_scaling_record(const uint8_t *data,
 	*out_encoded_scale = record.value;
 	return NSM_SW_SUCCESS;
 }
+
+/* Record table of Get Module Inventory Information (0x18): tags 0x00-0x07
+ * of the specified record set. Firmware released before the record set was
+ * finalized keys the records differently; the per-tag length check of the
+ * decoder rejects such a response as a whole. */
+const struct nsm_module_inventory_tag_desc
+    nsm_module_inventory_tag_info[NSM_MODULE_INVENTORY_TAG_COUNT] = {
+	{NSM_MODULE_INVENTORY_TAG_SERIAL_NUMBER,
+	 NSM_MODULE_INVENTORY_SERIAL_NUMBER_SIZE, "Serial Number"},
+	{NSM_MODULE_INVENTORY_TAG_VENDOR_NAME,
+	 NSM_MODULE_INVENTORY_VENDOR_NAME_SIZE, "Vendor Name"},
+	{NSM_MODULE_INVENTORY_TAG_PART_NUMBER,
+	 NSM_MODULE_INVENTORY_PART_NUMBER_SIZE, "Part Number"},
+	{NSM_MODULE_INVENTORY_TAG_CABLE_IDENTIFIER,
+	 NSM_MODULE_INVENTORY_CABLE_IDENTIFIER_SIZE, "Cable Identifier"},
+	{NSM_MODULE_INVENTORY_TAG_DATE_CODE,
+	 NSM_MODULE_INVENTORY_DATE_CODE_SIZE, "Date Code"},
+	{NSM_MODULE_INVENTORY_TAG_FW_VERSION,
+	 NSM_MODULE_INVENTORY_FW_VERSION_SIZE, "FW Version"},
+	{NSM_MODULE_INVENTORY_TAG_HW_REVISION,
+	 NSM_MODULE_INVENTORY_HW_REVISION_SIZE, "HW Revision"},
+	{NSM_MODULE_INVENTORY_TAG_CABLE_TYPE,
+	 NSM_MODULE_INVENTORY_CABLE_TYPE_SIZE, "Cable Type"},
+};
+
+const struct nsm_module_inventory_tag_desc *
+nsm_module_inventory_find_tag(uint8_t tag)
+{
+	for (size_t i = 0; i < NSM_MODULE_INVENTORY_TAG_COUNT; i++) {
+		if (nsm_module_inventory_tag_info[i].tag == tag) {
+			return &nsm_module_inventory_tag_info[i];
+		}
+	}
+	return NULL;
+}
+
+int encode_get_module_inventory_information_req(uint8_t instance_id,
+						uint16_t port_number,
+						struct nsm_msg *msg)
+{
+	if (msg == NULL) {
+		return NSM_SW_ERROR_NULL;
+	}
+
+	struct nsm_header_info header = {0};
+	header.nsm_msg_type = NSM_REQUEST;
+	header.instance_id = instance_id;
+	header.nvidia_msg_type = NSM_TYPE_NETWORK_PORT;
+
+	uint8_t rc = pack_nsm_header(&header, &(msg->hdr));
+	if (rc != NSM_SW_SUCCESS) {
+		return rc;
+	}
+
+	struct nsm_get_module_inventory_information_req *request =
+	    (struct nsm_get_module_inventory_information_req *)msg->payload;
+
+	request->hdr.command = NSM_GET_MODULE_INVENTORY_INFORMATION;
+	request->hdr.data_size =
+	    NSM_GET_MODULE_INVENTORY_INFORMATION_REQ_DATA_SIZE;
+	request->port_number = htole16(port_number);
+
+	return NSM_SW_SUCCESS;
+}
+
+int decode_get_module_inventory_information_req(const struct nsm_msg *msg,
+						size_t msg_len,
+						uint16_t *port_number)
+{
+	if (msg == NULL || port_number == NULL) {
+		return NSM_SW_ERROR_NULL;
+	}
+
+	if (msg_len <
+	    sizeof(struct nsm_msg_hdr) +
+		sizeof(struct nsm_get_module_inventory_information_req)) {
+		return NSM_SW_ERROR_LENGTH;
+	}
+
+	const struct nsm_get_module_inventory_information_req *request =
+	    (const struct nsm_get_module_inventory_information_req *)
+		msg->payload;
+
+	/* The specified request carries the port number only; firmware and
+	 * tools released before the record set was finalized send a reserved
+	 * u16 as well. Accept both, reject anything else. */
+	if (request->hdr.data_size !=
+		NSM_GET_MODULE_INVENTORY_INFORMATION_REQ_DATA_SIZE &&
+	    request->hdr.data_size !=
+		NSM_GET_MODULE_INVENTORY_INFORMATION_REQ_WITH_RESERVED_DATA_SIZE) {
+		return NSM_SW_ERROR_DATA;
+	}
+
+	if (msg_len < sizeof(struct nsm_msg_hdr) +
+			  sizeof(struct nsm_common_req) +
+			  request->hdr.data_size) {
+		return NSM_SW_ERROR_LENGTH;
+	}
+
+	*port_number = le16toh(request->port_number);
+
+	return NSM_SW_SUCCESS;
+}
+
+int encode_get_module_inventory_information_resp(uint8_t instance_id,
+						 uint8_t cc,
+						 uint16_t reason_code,
+						 uint16_t num_records,
+						 struct nsm_msg *msg)
+{
+	if (msg == NULL) {
+		return NSM_SW_ERROR_NULL;
+	}
+
+	struct nsm_header_info header = {0};
+	header.nsm_msg_type = NSM_RESPONSE;
+	header.instance_id = instance_id & INSTANCEID_MASK;
+	header.nvidia_msg_type = NSM_TYPE_NETWORK_PORT;
+
+	uint8_t rc = pack_nsm_header(&header, &msg->hdr);
+	if (rc != NSM_SW_SUCCESS) {
+		return rc;
+	}
+
+	if (cc != NSM_SUCCESS) {
+		return encode_reason_code(
+		    cc, reason_code, NSM_GET_MODULE_INVENTORY_INFORMATION, msg);
+	}
+
+	struct nsm_aggregate_resp *response =
+	    (struct nsm_aggregate_resp *)msg->payload;
+
+	response->command = NSM_GET_MODULE_INVENTORY_INFORMATION;
+	response->completion_code = cc;
+	response->telemetry_count = htole16(num_records);
+
+	return NSM_SW_SUCCESS;
+}
+
+int encode_module_inventory_record(uint8_t tag, bool valid, const uint8_t *data,
+				   size_t data_len,
+				   struct nsm_aggregate_resp_sample *record,
+				   size_t *record_len)
+{
+	return encode_aggregate_resp_sample(tag, valid, data, data_len, record,
+					    record_len, 0);
+}
+
+/* Copy the data of a known, valid record into its field of the decoded
+ * inventory. The length was checked against the table by the caller. */
+static void store_module_inventory_record(struct nsm_module_inventory *inv,
+					  uint8_t tag, const uint8_t *data)
+{
+	switch (tag) {
+	case NSM_MODULE_INVENTORY_TAG_SERIAL_NUMBER:
+		memcpy(inv->serial_number, data, sizeof(inv->serial_number));
+		break;
+	case NSM_MODULE_INVENTORY_TAG_VENDOR_NAME:
+		memcpy(inv->vendor_name, data, sizeof(inv->vendor_name));
+		break;
+	case NSM_MODULE_INVENTORY_TAG_PART_NUMBER:
+		memcpy(inv->part_number, data, sizeof(inv->part_number));
+		break;
+	case NSM_MODULE_INVENTORY_TAG_CABLE_IDENTIFIER:
+		inv->cable_identifier = data[0];
+		break;
+	case NSM_MODULE_INVENTORY_TAG_DATE_CODE:
+		memcpy(inv->date_code, data, sizeof(inv->date_code));
+		break;
+	case NSM_MODULE_INVENTORY_TAG_FW_VERSION: {
+		uint32_t le_value;
+		memcpy(&le_value, data, sizeof(le_value));
+		inv->fw_version = le32toh(le_value);
+		break;
+	}
+	case NSM_MODULE_INVENTORY_TAG_HW_REVISION:
+		memcpy(inv->hw_revision, data, sizeof(inv->hw_revision));
+		break;
+	case NSM_MODULE_INVENTORY_TAG_CABLE_TYPE:
+		inv->cable_type = data[0];
+		break;
+	default:
+		return;
+	}
+	inv->fields_present |= NSM_MODULE_INVENTORY_FIELD(tag);
+}
+
+/* Walk the records of a successful response into the inventory. Any error
+ * invalidates the whole response; the caller clears the inventory then. */
+static int walk_module_inventory_records(const uint8_t *cursor,
+					 size_t remaining, uint16_t num_records,
+					 struct nsm_module_inventory *inventory)
+{
+	uint8_t tags_seen = 0;
+
+	for (size_t i = 0; i < num_records; i++) {
+		const struct nsm_aggregate_resp_sample *record =
+		    (const struct nsm_aggregate_resp_sample *)cursor;
+		size_t record_len = 0;
+		uint8_t tag = 0;
+		bool valid = false;
+		const uint8_t *data = NULL;
+		size_t data_len = 0;
+
+		/* A record beyond the payload invalidates the response. */
+		int rc = decode_aggregate_resp_sample(record, remaining,
+						      &record_len, &tag, &valid,
+						      &data, &data_len);
+		if (rc != NSM_SW_SUCCESS) {
+			return NSM_SW_ERROR_LENGTH;
+		}
+		if (data_len > NSM_MODULE_INVENTORY_MAX_RECORD_DATA_SIZE) {
+			return NSM_SW_ERROR_LENGTH;
+		}
+
+		const struct nsm_module_inventory_tag_desc *desc =
+		    nsm_module_inventory_find_tag(tag);
+		if (desc != NULL) {
+			/* A known tag carrying a different size means the
+			 * device uses another keying of the record set: never
+			 * attribute its bytes to a field. */
+			if (data_len != desc->length) {
+				return NSM_SW_ERROR_DATA;
+			}
+			if (tags_seen & NSM_MODULE_INVENTORY_FIELD(tag)) {
+				return NSM_SW_ERROR_DATA;
+			}
+			tags_seen |= NSM_MODULE_INVENTORY_FIELD(tag);
+			if (valid) {
+				store_module_inventory_record(inventory, tag,
+							      data);
+			}
+		}
+		/* Unknown tags (including the 0xFF timestamp) are skipped
+		 * by their length. */
+
+		cursor += record_len;
+		remaining -= record_len;
+	}
+
+	if (num_records > 0 && !(inventory->fields_present &
+				 NSM_MODULE_INVENTORY_FIELD(
+				     NSM_MODULE_INVENTORY_TAG_SERIAL_NUMBER))) {
+		return NSM_SW_ERROR_DATA;
+	}
+
+	return NSM_SW_SUCCESS;
+}
+
+int decode_get_module_inventory_information_resp(
+    const struct nsm_msg *msg, size_t msg_len, uint8_t *cc,
+    uint16_t *reason_code, struct nsm_module_inventory *inventory)
+{
+	if (msg == NULL || cc == NULL || reason_code == NULL ||
+	    inventory == NULL) {
+		return NSM_SW_ERROR_NULL;
+	}
+
+	memset(inventory, 0, sizeof(*inventory));
+	inventory->cable_identifier = NSM_CABLE_IDENTIFIER_UNAVAILABLE;
+
+	int rc = decode_reason_code_and_cc(msg, msg_len, cc, reason_code);
+	if (rc != NSM_SW_SUCCESS || *cc != NSM_SUCCESS) {
+		return rc;
+	}
+
+	size_t consumed_len = 0;
+	uint8_t aggregate_cc = NSM_SUCCESS;
+	uint16_t num_records = 0;
+	rc = decode_aggregate_resp(msg, msg_len, &consumed_len, &aggregate_cc,
+				   &num_records);
+	if (rc != NSM_SW_SUCCESS) {
+		return rc;
+	}
+	inventory->num_records = num_records;
+
+	if (num_records > NSM_MODULE_INVENTORY_MAX_RECORDS) {
+		return NSM_SW_ERROR_LENGTH;
+	}
+
+	rc = walk_module_inventory_records((const uint8_t *)msg + consumed_len,
+					   msg_len - consumed_len, num_records,
+					   inventory);
+	if (rc != NSM_SW_SUCCESS) {
+		/* Nothing of a rejected response is usable: hand back a
+		 * cleared inventory (num_records kept for diagnostics). */
+		memset(inventory, 0, sizeof(*inventory));
+		inventory->cable_identifier = NSM_CABLE_IDENTIFIER_UNAVAILABLE;
+		inventory->num_records = num_records;
+		return rc;
+	}
+
+	return NSM_SW_SUCCESS;
+}
+
+size_t nsm_module_inventory_text(const uint8_t *data, size_t data_len,
+				 bool strip_leading, char *text,
+				 size_t text_size)
+{
+	if (text == NULL || text_size == 0) {
+		return 0;
+	}
+	text[0] = '\0';
+	if (data == NULL) {
+		return 0;
+	}
+
+	size_t begin = 0;
+	size_t end = data_len;
+	while (end > begin && (data[end - 1] == 0 || data[end - 1] == ' ')) {
+		end--;
+	}
+	if (strip_leading) {
+		while (begin < end &&
+		       (data[begin] == 0 || data[begin] == ' ')) {
+			begin++;
+		}
+	}
+
+	size_t written = 0;
+	for (size_t i = begin; i < end && written + 1 < text_size; i++) {
+		/* Printable ASCII only; control and non-ASCII bytes become '?'
+		 */
+		text[written++] =
+		    (data[i] >= 0x20 && data[i] <= 0x7E) ? (char)data[i] : '?';
+	}
+	text[written] = '\0';
+	return written;
+}

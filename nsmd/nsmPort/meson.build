@@ -30,6 +30,8 @@ if include_all_ports or include_port_list.contains('retimer')
 endif
 if include_all_ports or include_port_list.contains('nvlink-port')
     sources += ['nsmPort/nsmPort.cpp']
+    sources += ['nsmPort/nsmOpticalModuleInventory.cpp']
+    sources += ['nsmPort/nsmModulePresenceWatcher.cpp']
 endif
 if include_all_ports or include_port_list.contains('port-disable')
     sources += ['nsmPort/nsmPortDisableFuture.cpp']

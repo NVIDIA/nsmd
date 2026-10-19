@@ -47,6 +47,7 @@
 #include <cstring>
 #include <ctime>
 #include <functional>
+#include <set>
 #include <string_view>
 
 using namespace utils;
@@ -371,6 +372,26 @@ MockupResponder::MockupResponder(bool verbose, sdeventplus::Event& event,
 
     iface->register_method("runDiagSession", [&]() { runDiagSession(); });
 
+    // Get Module Inventory Information (0x18) knobs; mode strings in
+    // mockupResponder/README.md.
+    iface->register_method("setModuleInventoryMode",
+                           [&](uint16_t port, std::string mode) {
+        setModuleInventoryMode(port, mode);
+    });
+    iface->register_method(
+        "setModuleInventoryAdvertised",
+        [&](bool advertised) { setModuleInventoryAdvertised(advertised); });
+    iface->register_method("setModuleInventoryDelay", [&](uint32_t seconds) {
+        setModuleInventoryDelay(seconds);
+    });
+    iface->register_method("getModuleInventoryRequestCount",
+                           [&](uint16_t port) -> uint32_t {
+        // D-Bus signature stays 'u' on every architecture.
+        return static_cast<uint32_t>(getModuleInventoryRequestCount(port));
+    });
+    iface->register_method("resetModuleInventoryRequestCounts",
+                           [&]() { resetModuleInventoryRequestCounts(); });
+
     iface->initialize();
 
     mockEid = eid;
@@ -392,6 +413,16 @@ MockupResponder::~MockupResponder()
         sd_event_source_unref(issuTimerSource);
         issuTimerSource = nullptr;
     }
+
+    for (auto& pending : delayedResponses)
+    {
+        if (pending->source != nullptr)
+        {
+            sd_event_source_unref(pending->source);
+            pending->source = nullptr;
+        }
+    }
+    delayedResponses.clear();
 
     io.reset();
 
@@ -494,7 +525,12 @@ int MockupResponder::initSocket()
 
         // process message and send response
         std::optional<Response> longRunningEvent;
+        // Visible to handlers that answer later (delayed 0x18 replies).
+        currentRequestAddr = &addr;
+        currentRequestAddrLen = sizeof(addr);
         auto response = processRxMsg(requestMsg, longRunningEvent);
+        currentRequestAddr = nullptr;
+        currentRequestAddrLen = 0;
         if (response)
         {
             struct sockaddr_mctp destAddr;
@@ -679,6 +715,16 @@ std::optional<Response>
                     return getPortEccCountersHandler(request, requestLen);
                 case NSM_GET_LLDP_PACKET:
                     return getLldpPacketHandler(request, requestLen);
+                case NSM_GET_MODULE_INVENTORY_INFORMATION:
+                    // Only advertised for PCIeBridge, and removable through
+                    // setModuleInventoryAdvertised().
+                    if (mockDeviceType != NSM_DEV_ID_PCIE_BRIDGE ||
+                        !moduleInventoryAdvertised)
+                    {
+                        return unsupportedCommandHandler(request, requestLen);
+                    }
+                    return getModuleInventoryInformationHandler(request,
+                                                                requestLen);
                 default:
                     lg2::error(
                         "unsupported Command:{CMD} request length={LEN}, msgType={TYPE}",
@@ -1182,7 +1228,8 @@ std::optional<std::vector<uint8_t>>
                   {1, NSM_GET_ETH_PORT_TELEMETRY_COUNTER,
                    NSM_GET_NETWORK_ADDRESSES, NSM_GET_PORT_ECC_COUNTERS,
                    NSM_GET_LLDP_PACKET, NSM_QUERY_PORT_TELEMETRY_COUNTER_V2,
-                   NSM_QUERY_PORT_TELEMETRY_CAPABILITIES}},
+                   NSM_QUERY_PORT_TELEMETRY_CAPABILITIES,
+                   NSM_GET_MODULE_INVENTORY_INFORMATION}},
                  {NSM_TYPE_PCI_LINK,
                   {
                       NSM_QUERY_SCALAR_GROUP_TELEMETRY_V1,
@@ -1339,6 +1386,13 @@ std::optional<std::vector<uint8_t>>
             issuSubcomponentFault == IssuSubcomponentFault::Unsupported)
         {
             // --> setIssuSubcomponentFault: the command is not advertised
+            continue;
+        }
+        // "0x18 not advertised" simulation (setModuleInventoryAdvertised).
+        if (nvidiaMsgType == NSM_TYPE_NETWORK_PORT &&
+            command == NSM_GET_MODULE_INVENTORY_INFORMATION &&
+            !moduleInventoryAdvertised)
+        {
             continue;
         }
         commandCodes[command / 8].byte |= 1 << (command % 8);
@@ -9291,6 +9345,390 @@ std::optional<std::vector<uint8_t>>
     }
 
     return response;
+}
+
+std::string MockupResponder::moduleInventoryMode(uint16_t port) const
+{
+    auto it = moduleInventoryModeByPort.find(port);
+    return it != moduleInventoryModeByPort.end() ? it->second
+                                                 : moduleInventoryDefaultMode;
+}
+
+void MockupResponder::setModuleInventoryMode(uint16_t port,
+                                             const std::string& mode)
+{
+    static const std::set<std::string> knownModes = {
+        "normal",     "copper",    "empty",       "cc80",      "cc02",
+        "cc03",       "cc04",      "cc05",        "cc7e",      "cc7f",
+        "legacytags", "truncated", "overrun",     "duplicate", "unknown",
+        "valid0",     "noserial",  "nocabletype", "oversized", "toomany",
+        "dirty",      "delayed",   "silent"};
+
+    std::string effective = mode;
+    if (!knownModes.contains(mode) && !mode.starts_with("identifier:") &&
+        !mode.starts_with("cabletype:"))
+    {
+        lg2::warning(
+            "[MODULE-INVENTORY] unknown mode {MODE} for port {PORT}; using normal",
+            "MODE", mode, "PORT", port);
+        effective = "normal";
+    }
+    if (port == 0)
+    {
+        // Default for every port; per-port overrides start over.
+        moduleInventoryDefaultMode = effective;
+        moduleInventoryModeByPort.clear();
+    }
+    else
+    {
+        moduleInventoryModeByPort[port] = effective;
+    }
+    lg2::info("[MODULE-INVENTORY] port={PORT} mode={MODE}", "PORT", port,
+              "MODE", effective);
+}
+
+std::optional<std::vector<uint8_t>>
+    MockupResponder::buildModuleInventoryResponse(uint8_t instanceId,
+                                                  uint16_t port,
+                                                  const std::string& mode)
+{
+    static const std::map<std::string, uint8_t> completionCodeModes = {
+        {"cc80", NSM_ERR_INVALID_STATE_FOR_COMMAND},
+        {"cc02", NSM_ERR_INVALID_DATA},
+        {"cc03", NSM_ERR_INVALID_DATA_LENGTH},
+        {"cc04", NSM_ERR_NOT_READY},
+        {"cc05", NSM_ERR_UNSUPPORTED_COMMAND_CODE},
+        {"cc7e", NSM_BUSY},
+        {"cc7f", NSM_ERR_BUS_ACCESS},
+    };
+
+    std::vector<uint8_t> response(
+        sizeof(nsm_msg_hdr) + sizeof(nsm_aggregate_resp), 0);
+    auto encodeHeader = [&](uint8_t cc, uint16_t numRecords) -> bool {
+        auto responseMsg = reinterpret_cast<nsm_msg*>(response.data());
+        auto rc = encode_get_module_inventory_information_resp(
+            instanceId, cc, ERR_NULL, numRecords, responseMsg);
+        if (rc != NSM_SW_SUCCESS)
+        {
+            lg2::error(
+                "[MODULE-INVENTORY] encode_get_module_inventory_information_resp failed: rc={RC}",
+                "RC", rc);
+            return false;
+        }
+        return true;
+    };
+
+    if (auto cc = completionCodeModes.find(mode);
+        cc != completionCodeModes.end())
+    {
+        // Reason-code response: command, cc, reason code (4 payload bytes).
+        if (!encodeHeader(cc->second, 0))
+        {
+            return std::nullopt;
+        }
+        return response;
+    }
+
+    struct Record
+    {
+        uint8_t tag;
+        bool valid;
+        std::vector<uint8_t> data;
+    };
+    std::vector<Record> records;
+
+    // Wire-width fields, space padded, not NUL-terminated (CMIS/SFF style).
+    auto padded = [](std::string_view text, size_t width) {
+        std::vector<uint8_t> field(width, ' ');
+        std::copy_n(text.begin(), std::min(text.size(), width), field.begin());
+        return field;
+    };
+    auto u32 = [](uint32_t value) {
+        std::vector<uint8_t> field(sizeof(value));
+        const uint32_t le = htole32(value);
+        std::memcpy(field.data(), &le, sizeof(le));
+        return field;
+    };
+
+    // Identity varies with the port so a tray of mocks is distinguishable:
+    // odd ports carry an OSFP, even ports a QSFP-DD.
+    const std::string serial = "MT2325FT0" + std::to_string(1000 + port);
+    // "<prefix><n>" modes: n clamped to the byte range (any value beyond the
+    // defined ones is "out of range"); the default is kept when n is not a
+    // number.
+    auto byteOf = [&](std::string_view prefix, uint8_t fallback) {
+        try
+        {
+            return static_cast<uint8_t>(std::min<unsigned long>(
+                std::stoul(mode.substr(prefix.size())), 0xFF));
+        }
+        catch (const std::exception& e)
+        {
+            lg2::warning("[MODULE-INVENTORY] bad value in mode {MODE}: {ERR}",
+                         "MODE", mode, "ERR", e.what());
+            return fallback;
+        }
+    };
+    uint8_t identifier = (port % 2) ? NSM_CABLE_IDENTIFIER_OSFP
+                                    : NSM_CABLE_IDENTIFIER_QSFP_DD;
+    if (mode.starts_with("identifier:"))
+    {
+        identifier = byteOf("identifier:", identifier);
+    }
+    // Media class (tag 0x07): an optical module unless the mode selects a
+    // passive copper cable or a value of its own.
+    uint8_t cableType = NSM_CABLE_TYPE_OPTICAL_MODULE;
+    std::vector<uint8_t> partNumber = padded("MMS4X00-NS400", 16);
+    if (mode == "copper")
+    {
+        cableType = NSM_CABLE_TYPE_PASSIVE_COPPER;
+        partNumber = padded("MCP4Y10-N00A", 16);
+    }
+    else if (mode.starts_with("cabletype:"))
+    {
+        cableType = byteOf("cabletype:", cableType);
+    }
+    std::vector<uint8_t> vendor = padded("NVIDIA", 16);
+    if (mode == "dirty")
+    {
+        // Embedded control / non-ASCII bytes, trailing spaces and NULs.
+        vendor = {'N', 'V', 'I', 0x01, 'D', 'I', 0xFF, 'A',
+                  ' ', ' ', ' ', 0,    0,   0,   0,    0};
+    }
+    const std::vector<uint8_t> dateCode = padded("230615AB", 8);
+    const std::vector<uint8_t> fwVersion = u32(0x16010408);
+    const std::vector<uint8_t> hwRevision = padded("A1", 4);
+
+    if (mode == "legacytags")
+    {
+        // Tag keying of firmware released before the record set was
+        // finalized: known tags at other sizes, so nsmd's decoder must
+        // reject the whole response.
+        records = {{0x01, true, padded(serial, 16)}, {0x02, true, vendor},
+                   {0x03, true, partNumber},         {0x04, true, {identifier}},
+                   {0x08, true, dateCode},           {0x09, true, fwVersion},
+                   {0x0B, true, hwRevision}};
+    }
+    else if (mode != "empty")
+    {
+        records = {
+            {NSM_MODULE_INVENTORY_TAG_SERIAL_NUMBER, true, padded(serial, 16)},
+            {NSM_MODULE_INVENTORY_TAG_VENDOR_NAME, true, vendor},
+            {NSM_MODULE_INVENTORY_TAG_PART_NUMBER, true, partNumber},
+            {NSM_MODULE_INVENTORY_TAG_CABLE_IDENTIFIER, true, {identifier}},
+            {NSM_MODULE_INVENTORY_TAG_DATE_CODE, true, dateCode},
+            {NSM_MODULE_INVENTORY_TAG_FW_VERSION, true, fwVersion},
+            {NSM_MODULE_INVENTORY_TAG_HW_REVISION, mode != "valid0",
+             hwRevision},
+            {NSM_MODULE_INVENTORY_TAG_CABLE_TYPE, true, {cableType}}};
+    }
+    if (mode == "nocabletype")
+    {
+        // Firmware released before the cable type record was added.
+        records.pop_back();
+    }
+    if (mode == "noserial")
+    {
+        records.erase(records.begin());
+    }
+    if (mode == "duplicate")
+    {
+        records.push_back(records.front());
+    }
+    if (mode == "unknown")
+    {
+        records.push_back({0x20, true, {0xDE, 0xAD, 0xBE, 0xEF}});
+    }
+    if (mode == "toomany")
+    {
+        for (size_t i = 0; records.size() < 40; ++i)
+        {
+            records.push_back({static_cast<uint8_t>(0x40 + i),
+                               true,
+                               {static_cast<uint8_t>(i)}});
+        }
+    }
+    if (mode == "overrun")
+    {
+        // One 16-byte record of which only 4 data bytes are sent.
+        records = {records.front()};
+    }
+    if (mode == "truncated")
+    {
+        records.resize(3);
+    }
+    // num_records claims more than the payload carries.
+    const uint16_t numRecords =
+        mode == "truncated" ? 9 : static_cast<uint16_t>(records.size());
+
+    response.reserve(response.size() +
+                     records.size() * (sizeof(nsm_aggregate_resp_sample) + 16) +
+                     130);
+    for (const auto& record : records)
+    {
+        std::array<uint8_t, 256> buffer{};
+        auto sample =
+            reinterpret_cast<nsm_aggregate_resp_sample*>(buffer.data());
+        size_t sampleLen = 0;
+        auto rc = encode_module_inventory_record(
+            record.tag, record.valid, record.data.data(), record.data.size(),
+            sample, &sampleLen);
+        if (rc != NSM_SW_SUCCESS)
+        {
+            lg2::error(
+                "[MODULE-INVENTORY] encode_module_inventory_record failed: tag={TAG} rc={RC}",
+                "TAG", record.tag, "RC", rc);
+            return std::nullopt;
+        }
+        response.insert(
+            response.end(), buffer.begin(),
+            std::next(buffer.begin(), static_cast<long>(sampleLen)));
+    }
+    if (mode == "oversized")
+    {
+        // A 128-byte record (metadata length 7): longer than nsmd accepts.
+        response.push_back(0x30);
+        response.push_back(static_cast<uint8_t>((7 << 1) | 1));
+        response.insert(response.end(), 128, 0xAB);
+    }
+    if (mode == "overrun")
+    {
+        // The serial number record declares 16 data bytes; only 4 are sent.
+        constexpr size_t overrunDroppedBytes = 16 - 4;
+        response.resize(response.size() - overrunDroppedBytes);
+    }
+
+    if (!encodeHeader(NSM_SUCCESS,
+                      mode == "oversized" ? numRecords + 1 : numRecords))
+    {
+        return std::nullopt;
+    }
+    return response;
+}
+
+std::optional<std::vector<uint8_t>>
+    MockupResponder::getModuleInventoryInformationHandler(
+        const nsm_msg* requestMsg, size_t requestLen)
+{
+    if (verbose)
+    {
+        lg2::info("[MODULE-INVENTORY] request length={LEN}", "LEN", requestLen);
+    }
+
+    uint16_t port = 0;
+    auto rc = decode_get_module_inventory_information_req(requestMsg,
+                                                          requestLen, &port);
+    if (rc != NSM_SW_SUCCESS)
+    {
+        lg2::error(
+            "[MODULE-INVENTORY] decode_get_module_inventory_information_req failed: rc={RC}",
+            "RC", rc);
+        return std::nullopt;
+    }
+
+    const size_t count = ++moduleInventoryRequestCount[port];
+    const std::string mode = moduleInventoryMode(port);
+    // Per-port request counter for tests; also readable through
+    // getModuleInventoryRequestCount.
+    lg2::info("[MODULE-INVENTORY] port={PORT} request={COUNT} mode={MODE}",
+              "PORT", port, "COUNT", count, "MODE", mode);
+
+    if (mode == "silent")
+    {
+        return std::nullopt;
+    }
+    if (mode == "delayed")
+    {
+        auto response = buildModuleInventoryResponse(
+            requestMsg->hdr.instance_id, port, "normal");
+        if (response)
+        {
+            scheduleDelayedResponse(std::move(*response),
+                                    moduleInventoryDelaySeconds);
+        }
+        return std::nullopt;
+    }
+    return buildModuleInventoryResponse(requestMsg->hdr.instance_id, port,
+                                        mode);
+}
+
+void MockupResponder::scheduleDelayedResponse(Response response,
+                                              uint32_t delaySeconds)
+{
+    auto pending = std::make_unique<DelayedResponse>();
+    pending->self = this;
+    if (currentRequestAddr != nullptr)
+    {
+        auto bytes = static_cast<const uint8_t*>(currentRequestAddr);
+        pending->addr.assign(bytes, bytes + currentRequestAddrLen);
+    }
+    pending->response = std::move(response);
+
+    uint64_t now = 0;
+    sd_event_now(event.get(), CLOCK_MONOTONIC, &now);
+    auto* raw = pending.get();
+    int rc = sd_event_add_time(event.get(), &raw->source, CLOCK_MONOTONIC,
+                               now + static_cast<uint64_t>(delaySeconds) *
+                                         1000000ULL,
+                               0, delayedResponseTimerCb, raw);
+    if (rc < 0)
+    {
+        lg2::error(
+            "[MODULE-INVENTORY] cannot schedule the delayed response: rc={RC}",
+            "RC", rc);
+        return;
+    }
+    delayedResponses.push_back(std::move(pending));
+}
+
+int MockupResponder::delayedResponseTimerCb(sd_event_source* /*source*/,
+                                            uint64_t /*usec*/, void* userdata)
+{
+    auto* pending = static_cast<DelayedResponse*>(userdata);
+    pending->self->sendDelayedResponse(pending);
+    return 0;
+}
+
+void MockupResponder::sendDelayedResponse(DelayedResponse* pending)
+{
+    struct sockaddr_mctp destAddr{};
+    if (pending->addr.size() == sizeof(destAddr))
+    {
+        std::memcpy(&destAddr, pending->addr.data(), sizeof(destAddr));
+        constexpr uint8_t tagOwnerBitPos = 3;
+        constexpr uint8_t tagOwnerMask =
+            static_cast<uint8_t>(~(1 << tagOwnerBitPos));
+        destAddr.smctp_tag &= tagOwnerMask;
+        destAddr.smctp_type = MCTP_MSG_TYPE_VDM;
+
+        ssize_t rc = sendto(
+            sockFd, pending->response.data(), pending->response.size(), 0,
+            reinterpret_cast<struct sockaddr*>(&destAddr), sizeof(destAddr));
+        if (rc == -1)
+        {
+            lg2::error(
+                "[MODULE-INVENTORY] delayed response: sendto failed, RC={RC}",
+                "RC", -errno);
+        }
+        else if (verbose)
+        {
+            utils::printBuffer(utils::Tx, pending->response, destAddr.smctp_tag,
+                               destAddr.smctp_addr.s_addr);
+        }
+    }
+    else
+    {
+        lg2::error(
+            "[MODULE-INVENTORY] delayed response: no request address captured");
+    }
+
+    if (pending->source != nullptr)
+    {
+        sd_event_source_unref(pending->source);
+        pending->source = nullptr;
+    }
+    delayedResponses.remove_if(
+        [pending](const auto& entry) { return entry.get() == pending; });
 }
 
 std::optional<std::vector<uint8_t>>

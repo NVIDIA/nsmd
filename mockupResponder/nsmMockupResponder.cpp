@@ -42,13 +42,17 @@ void optionUsage(void)
         << " [--eid <EID>] - assign EID to mockup responder\n"
         << " [--instanceId <InstanceID>] - assign instanceId to mockup responder [default - 0]\n"
         << " [--device <DeviceType>] - assign DeviceType to mockup responder [GPU, Switch, PCIeBridge, Baseboard, EROT and MCTPBridge]\n"
-        << " [--failure_cycle] - replay the built-in dump-command failure cycle (see README); off by default\n";
+        << " [--failure_cycle] - replay the built-in dump-command failure cycle (see README); off by default\n"
+        << " [--module_inventory_mode <mode>] - default answer of Get Module Inventory Information (0x18) for every port (see README); default normal\n"
+        << " [--no_module_inventory] - do not advertise 0x18 in the Type 1 supported command list\n";
 }
 
-// getopt_long value for the long-only --failure_cycle flag (no short
-// equivalent), chosen above the ASCII range so it never collides with a
-// single-character option.
+// getopt_long values for the long-only flags (no short equivalent), chosen
+// above the ASCII range so they never collide with a single-character
+// option.
 constexpr int kFailureCycleOpt = 1000;
+constexpr int kModuleInventoryModeOpt = 1001;
+constexpr int kNoModuleInventoryOpt = 1002;
 
 int main(int argc, char** argv)
 {
@@ -58,6 +62,8 @@ int main(int argc, char** argv)
     int deviceType = 0;
     int instanceId = 0;
     bool failureCycle = false;
+    std::string moduleInventoryMode = "";
+    bool moduleInventoryAdvertised = true;
     int argflag;
     static struct option long_options[] = {
         {"help", no_argument, 0, 'h'},
@@ -66,6 +72,9 @@ int main(int argc, char** argv)
         {"device", required_argument, 0, 'd'},
         {"instanceId", required_argument, 0, 'i'},
         {"failure_cycle", no_argument, 0, kFailureCycleOpt},
+        {"module_inventory_mode", required_argument, 0,
+         kModuleInventoryModeOpt},
+        {"no_module_inventory", no_argument, 0, kNoModuleInventoryOpt},
         {0, 0, 0, 0}};
 
     while ((argflag = getopt_long(argc, argv, "hve:d:i:", long_options,
@@ -135,6 +144,12 @@ int main(int argc, char** argv)
             case kFailureCycleOpt:
                 failureCycle = true;
                 break;
+            case kModuleInventoryModeOpt:
+                moduleInventoryMode = optarg;
+                break;
+            case kNoModuleInventoryOpt:
+                moduleInventoryAdvertised = false;
+                break;
             default:
                 exit(EXIT_FAILURE);
         }
@@ -169,6 +184,11 @@ int main(int argc, char** argv)
         MockupResponder::MockupResponder mockupResponder(
             verbose, event, objServer, eid, deviceType, instanceId,
             failureCycle);
+        if (!moduleInventoryMode.empty())
+        {
+            mockupResponder.setModuleInventoryMode(0, moduleInventoryMode);
+        }
+        mockupResponder.setModuleInventoryAdvertised(moduleInventoryAdvertised);
         return event.loop();
     }
     catch (const std::exception& e)

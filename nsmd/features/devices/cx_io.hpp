@@ -91,6 +91,7 @@ inline FeatureList cxIoFeatures()
              {"OpticalModuleResetSupported", true},
              {"SupportFECHistogram", true},
              {"OpticalModuleTelemetrySupported", true},
+             {"OpticalModuleInventorySupported", true},
              {"Priority", false},
              {"Count", var<uint64_t>("{PortCount}")},
              {"PortNameMap", optVar<std::vector<std::string>>("{PortNameMap}")},

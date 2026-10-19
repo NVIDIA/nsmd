@@ -6,6 +6,8 @@
 #include "nsmAsyncStatusMapping.hpp"
 #include "nsmEvent.hpp"
 #include "nsmInterface.hpp"
+#include "nsmModulePresenceWatcher.hpp"
+#include "nsmOpticalModuleInventory.hpp"
 #include "utils.hpp"
 
 #if defined(ENABLE_LLDP)
@@ -3033,6 +3035,8 @@ requester::Coroutine createNVLinkFeature(SensorManager& manager,
         param<bool>(params, "OpticalModuleResetSupported").value_or(false);
     auto opticalModuleTelemetrySupported =
         param<bool>(params, "OpticalModuleTelemetrySupported").value_or(false);
+    auto opticalModuleInventorySupported =
+        param<bool>(params, "OpticalModuleInventorySupported").value_or(false);
     auto enableNetworkPortAddresses =
         param<bool>(params, "NetworkPortAddressesEnabled").value_or(false);
 
@@ -3272,6 +3276,19 @@ requester::Coroutine createNVLinkFeature(SensorManager& manager,
                     bus, portName, type, objPath,
                     static_cast<uint16_t>(logicalPortNum));
             nsmDevice->addSensor(opticalTelemetrySensor, priority);
+        }
+
+        // Transceiver object and module inventory sensor; support is decided
+        // at read time.
+        if (opticalModuleInventorySupported)
+        {
+            auto moduleInventorySensor =
+                std::make_shared<NsmOpticalModuleInventory>(
+                    bus, portName, type, objPath,
+                    static_cast<uint16_t>(logicalPortNum));
+            nsmDevice->addSensor(moduleInventorySensor, false);
+            NsmModulePresenceWatcher::getInstance().registerSensor(
+                objPath, moduleInventorySensor);
         }
 
 #ifdef NVIDIA_FEC_HISTOGRAM

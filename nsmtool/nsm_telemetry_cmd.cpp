@@ -39,6 +39,7 @@
 
 #include <cstdint>
 #include <ctime>
+#include <format>
 #include <map>
 
 namespace nsmtool
@@ -460,6 +461,261 @@ class GetLLDPPacket : public CommandInterface
   private:
     uint16_t portNumber{0};
     uint8_t direction{0};
+};
+
+class GetModuleInventoryInformation : public CommandInterface
+{
+  public:
+    ~GetModuleInventoryInformation() = default;
+    GetModuleInventoryInformation() = delete;
+    GetModuleInventoryInformation(const GetModuleInventoryInformation&) =
+        delete;
+    GetModuleInventoryInformation(GetModuleInventoryInformation&&) = default;
+    GetModuleInventoryInformation&
+        operator=(const GetModuleInventoryInformation&) = delete;
+    GetModuleInventoryInformation&
+        operator=(GetModuleInventoryInformation&&) = default;
+
+    using CommandInterface::CommandInterface;
+
+    explicit GetModuleInventoryInformation(const char* type, const char* name,
+                                           CLI::App* app) :
+        CommandInterface(type, name, app)
+    {
+        auto portOptionGroup = app->add_option_group(
+            "Required",
+            "Port number whose transceiver module identity is to be retrieved.");
+
+        portOptionGroup->add_option(
+            "-p, --port, --portNum", portNumber,
+            "retrieve the transceiver module identity of this port (one-based)");
+        portOptionGroup->require_option(1);
+    }
+
+    std::pair<int, std::vector<uint8_t>> createRequestMsg() override
+    {
+        if (portNumber == 0)
+        {
+            std::cerr << "Invalid portNum " << portNumber
+                      << " (port number is 1-based)\n";
+            return {NSM_SW_ERROR_DATA, {}};
+        }
+        std::vector<uint8_t> requestMsg(
+            sizeof(nsm_msg_hdr) +
+            sizeof(nsm_get_module_inventory_information_req));
+        auto request = reinterpret_cast<nsm_msg*>(requestMsg.data());
+        auto rc = encode_get_module_inventory_information_req(
+            instanceId, portNumber, request);
+        return {rc, requestMsg};
+    }
+
+    void parseResponseMsg(nsm_msg* responsePtr, size_t payloadLength) override
+    {
+        uint8_t cc = NSM_SUCCESS;
+        uint16_t reasonCode = ERR_NULL;
+        nsm_module_inventory inventory{};
+        auto rc = decode_get_module_inventory_information_resp(
+            responsePtr, payloadLength, &cc, &reasonCode, &inventory);
+
+        ordered_json result;
+        result["Port Number"] = portNumber;
+        result["Completion Code"] = cc;
+
+        if (rc != NSM_SW_SUCCESS)
+        {
+            std::cerr
+                << "Response message error: "
+                << "decode_get_module_inventory_information_resp fail rc=" << rc
+                << ", cc=" << static_cast<int>(cc) << " ("
+                << (rc == NSM_SW_ERROR_DATA
+                        ? "known tag with an unexpected length, repeated tag "
+                          "or missing serial number record"
+                        : "truncated or oversized record set")
+                << ")\n";
+            // Show what the device sent so a firmware whose record keying
+            // differs from the specified one can be inspected.
+            dumpRawRecords(responsePtr, payloadLength, result);
+            nsmtool::helper::DisplayInJson(result);
+            return;
+        }
+        if (cc != NSM_SUCCESS)
+        {
+            result["Reason Code"] = reasonCode;
+            nsmtool::helper::DisplayInJson(result);
+            return;
+        }
+
+        result["Record Count"] = inventory.num_records;
+        const auto has = [&](uint8_t tag) {
+            return (inventory.fields_present &
+                    NSM_MODULE_INVENTORY_FIELD(tag)) != 0;
+        };
+        const auto textOrNull = [&](uint8_t tag, const uint8_t* data,
+                                    size_t len) {
+            return has(tag) ? ordered_json(recordText(data, len))
+                            : ordered_json(nullptr);
+        };
+
+        result["Serial Number"] = textOrNull(
+            NSM_MODULE_INVENTORY_TAG_SERIAL_NUMBER, inventory.serial_number,
+            sizeof(inventory.serial_number));
+        result["Vendor Name"] = textOrNull(NSM_MODULE_INVENTORY_TAG_VENDOR_NAME,
+                                           inventory.vendor_name,
+                                           sizeof(inventory.vendor_name));
+        result["Part Number"] = textOrNull(NSM_MODULE_INVENTORY_TAG_PART_NUMBER,
+                                           inventory.part_number,
+                                           sizeof(inventory.part_number));
+        if (has(NSM_MODULE_INVENTORY_TAG_CABLE_IDENTIFIER))
+        {
+            result["Cable Identifier"] = inventory.cable_identifier;
+            result["Cable Identifier Name"] =
+                cableIdentifierName(inventory.cable_identifier);
+        }
+        else
+        {
+            result["Cable Identifier"] = nullptr;
+            result["Cable Identifier Name"] = nullptr;
+        }
+        result["Date Code"] = textOrNull(NSM_MODULE_INVENTORY_TAG_DATE_CODE,
+                                         inventory.date_code,
+                                         sizeof(inventory.date_code));
+        if (has(NSM_MODULE_INVENTORY_TAG_FW_VERSION))
+        {
+            // The NvU32 layout is not specified: printed as hex and as
+            // %03u.%03u.%04u (bits 31:24, 23:16, 15:0).
+            result["FW Version"] = std::format("{:#010x}",
+                                               inventory.fw_version);
+            result["FW Version (major.minor.subminor)"] = std::format(
+                "{:03}.{:03}.{:04}", (inventory.fw_version >> 24) & 0xFFu,
+                (inventory.fw_version >> 16) & 0xFFu,
+                inventory.fw_version & 0xFFFFu);
+        }
+        else
+        {
+            result["FW Version"] = nullptr;
+            result["FW Version (major.minor.subminor)"] = nullptr;
+        }
+        result["HW Revision"] = textOrNull(NSM_MODULE_INVENTORY_TAG_HW_REVISION,
+                                           inventory.hw_revision,
+                                           sizeof(inventory.hw_revision));
+        if (has(NSM_MODULE_INVENTORY_TAG_CABLE_TYPE))
+        {
+            result["Cable Type"] = inventory.cable_type;
+            result["Cable Type Name"] = cableTypeName(inventory.cable_type);
+        }
+        else
+        {
+            result["Cable Type"] = nullptr;
+            result["Cable Type Name"] = nullptr;
+        }
+
+        nsmtool::helper::DisplayInJson(result);
+    }
+
+  private:
+    // Trailing NUL / space padding removed, non-printable bytes shown as '?'
+    // (the libnsm helper nsmd uses for the D-Bus values as well).
+    static std::string recordText(const uint8_t* data, size_t len)
+    {
+        std::string text(len + 1, '\0');
+        const size_t written = nsm_module_inventory_text(
+            data, len, /*strip_leading=*/false, text.data(), text.size());
+        text.resize(written);
+        return text;
+    }
+
+    static const char* cableIdentifierName(uint8_t cableIdentifier)
+    {
+        static constexpr std::array<const char*, NSM_CABLE_IDENTIFIER_MAX + 1>
+            names = {"QSFP28",
+                     "QSFPPlus",
+                     "SFP28OrSFPPlus",
+                     "QSA",
+                     "Backplane",
+                     "SFPDD",
+                     "QSFPDD",
+                     "QSFPCMIS",
+                     "OSFP",
+                     "ChipToChip",
+                     "DSFP",
+                     "QSFPSplitCable",
+                     "CoPackagedOptics",
+                     "OpticalEngine",
+                     "ExternalLaserSource"};
+        return cableIdentifier <= NSM_CABLE_IDENTIFIER_MAX
+                   ? names[cableIdentifier]
+                   : "Unknown";
+    }
+
+    // Media class names of the tag 0x07 cable type (enum nsm_cable_type).
+    static const char* cableTypeName(uint8_t cableType)
+    {
+        static constexpr std::array<const char*, NSM_CABLE_TYPE_MAX + 1> names =
+            {"Unidentified",     "ActiveCable",   "OpticalModule",
+             "PassiveCopper",    "Unplugged",     "TwistedPair",
+             "CoPackagedOptics", "OpticalEngine", "ExternalLaserSource"};
+        return cableType <= NSM_CABLE_TYPE_MAX ? names[cableType] : "Reserved";
+    }
+
+    static void dumpRawRecords(nsm_msg* responsePtr, size_t payloadLength,
+                               ordered_json& result)
+    {
+        uint8_t cc = NSM_SUCCESS;
+        uint16_t recordCount = 0;
+        size_t consumedLen = 0;
+        if (decode_aggregate_resp(responsePtr, payloadLength, &consumedLen, &cc,
+                                  &recordCount) != NSM_SW_SUCCESS ||
+            cc != NSM_SUCCESS)
+        {
+            return;
+        }
+        result["Record Count"] = recordCount;
+
+        std::vector<ordered_json> records;
+        auto responseData = reinterpret_cast<const uint8_t*>(responsePtr);
+        size_t remaining = payloadLength;
+        while (recordCount--)
+        {
+            remaining -= consumedLen;
+            responseData += consumedLen;
+
+            uint8_t tag = 0;
+            bool valid = false;
+            const uint8_t* data = nullptr;
+            size_t dataLen = 0;
+            auto sample = reinterpret_cast<const nsm_aggregate_resp_sample*>(
+                responseData);
+            auto rc = decode_aggregate_resp_sample(
+                sample, remaining, &consumedLen, &tag, &valid, &data, &dataLen);
+
+            ordered_json record;
+            record["Tag"] = tag;
+            if (auto desc = nsm_module_inventory_find_tag(tag))
+            {
+                record["Name"] = desc->name;
+                record["ExpectedDataLength"] = desc->length;
+            }
+            record["Valid"] = valid;
+            record["DataLength"] = dataLen;
+            if (rc != NSM_SW_SUCCESS)
+            {
+                record["Error"] = "record header missing or record overruns "
+                                  "the payload";
+                records.push_back(record);
+                break;
+            }
+            ordered_json bytes = ordered_json::array();
+            for (size_t i = 0; i < dataLen; ++i)
+            {
+                bytes.push_back(data[i]);
+            }
+            record["Data"] = std::move(bytes);
+            records.push_back(record);
+        }
+        result["Raw Records"] = records;
+    }
+
+    uint16_t portNumber{0};
 };
 
 class QueryPortTelemetryV2 : public CommandInterface
@@ -7659,6 +7915,13 @@ void registerCommand(CLI::App& app)
         "SetPowerProfile", "Set the active power profile");
     commands.push_back(std::make_unique<SetPowerProfile>(
         "telemetry", "SetPowerProfile", setPowerProfile));
+
+    auto getModuleInventoryInformation = telemetry->add_subcommand(
+        "GetModuleInventoryInformation",
+        "Get the transceiver module identity of a port (Get Module Inventory Information, Type 1 command 0x18)");
+    commands.push_back(std::make_unique<GetModuleInventoryInformation>(
+        "telemetry", "GetModuleInventoryInformation",
+        getModuleInventoryInformation));
 }
 
 } // namespace telemetry

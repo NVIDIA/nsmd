@@ -31,6 +31,7 @@ tests = [
     'mockupResponderBranch2_test',
     'mockupResponderBranch3_test',
     'mockupResponderBranch4_test',
+    'mockupResponderModuleInventory_test',
 ]
 
 foreach t : tests

@@ -13,6 +13,8 @@ tests = [
     'nsmNetworkAddressAggregator_test',
     'nsmEthPortTelemetryAggregator_test',
     'nsmOpticalModuleTelemetry_test',
+    'nsmOpticalModuleInventory_test',
+    'nsmModulePresenceWatcher_test',
     'nsmPCIeErrors_test',
     'nsmPortAddSensor_test',
     'nsmPCIePort_test',

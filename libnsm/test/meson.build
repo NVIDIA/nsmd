@@ -68,6 +68,7 @@ tests = [
     'libnsm_network_ports_link_health_ext_test',
     'libnsm_power_profile_test',
     'libnsm_platform_environmental_power_limit_event_test',
+    'libnsm_network_ports_module_inventory_test',
 ]
 
 fs = import('fs')

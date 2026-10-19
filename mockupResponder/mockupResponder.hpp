@@ -34,6 +34,7 @@
 #include <sdeventplus/source/io.hpp>
 
 #include <array>
+#include <list>
 #include <map>
 #include <optional>
 #include <queue>
@@ -926,6 +927,33 @@ class MockupResponder
     std::optional<std::vector<uint8_t>>
         queryPortTelemetryCapabilitiesHandler(const nsm_msg* requestMsg,
                                               size_t requestLen);
+    /* Get Module Inventory Information (0x18): the answer per port is
+     * selected by a mode string, see mockupResponder/README.md. */
+    std::optional<std::vector<uint8_t>>
+        getModuleInventoryInformationHandler(const nsm_msg* requestMsg,
+                                             size_t requestLen);
+    /** @brief Select the 0x18 answer of a port (port 0 = every port without
+     *  its own mode). Unknown modes fall back to "normal" with a warning. */
+    void setModuleInventoryMode(uint16_t port, const std::string& mode);
+    /** @brief Advertise (or hide) 0x18 in the Type 1 supported command list
+     *  of the next Get Supported Command Codes answer. */
+    void setModuleInventoryAdvertised(bool advertised)
+    {
+        moduleInventoryAdvertised = advertised;
+    }
+    void setModuleInventoryDelay(uint32_t seconds)
+    {
+        moduleInventoryDelaySeconds = seconds;
+    }
+    size_t getModuleInventoryRequestCount(uint16_t port) const
+    {
+        auto it = moduleInventoryRequestCount.find(port);
+        return it == moduleInventoryRequestCount.end() ? 0 : it->second;
+    }
+    void resetModuleInventoryRequestCounts()
+    {
+        moduleInventoryRequestCount.clear();
+    }
     std::optional<std::vector<uint8_t>>
         getPortNetworkAddressesHandler(const nsm_msg* requestMsg,
                                        size_t requestLen);
@@ -1065,6 +1093,35 @@ class MockupResponder
     // the global counter. iterative is true for the page-based commands
     // (0x40/0x50/0x52) and false for single-shot erase (0x51/0x59);
     DumpCyclePage nextDumpCyclePage(std::string_view cmdName, bool iterative);
+
+    // Get Module Inventory Information (0x18) mock state (modes:
+    // mockupResponder/README.md).
+    bool moduleInventoryAdvertised = true;
+    std::string moduleInventoryDefaultMode = "normal";
+    std::map<uint16_t, std::string> moduleInventoryModeByPort;
+    std::map<uint16_t, size_t> moduleInventoryRequestCount;
+    uint32_t moduleInventoryDelaySeconds = 3;
+    std::string moduleInventoryMode(uint16_t port) const;
+    std::optional<std::vector<uint8_t>>
+        buildModuleInventoryResponse(uint8_t instanceId, uint16_t port,
+                                     const std::string& mode);
+
+    // Delayed replies ("delayed" mode): the response is sent from an
+    // sd_event timer to the address of the request being processed.
+    const void* currentRequestAddr = nullptr;
+    size_t currentRequestAddrLen = 0;
+    struct DelayedResponse
+    {
+        MockupResponder* self = nullptr;
+        sd_event_source* source = nullptr;
+        std::vector<uint8_t> addr;
+        Response response;
+    };
+    std::list<std::unique_ptr<DelayedResponse>> delayedResponses;
+    void scheduleDelayedResponse(Response response, uint32_t delaySeconds);
+    void sendDelayedResponse(DelayedResponse* pending);
+    static int delayedResponseTimerCb(sd_event_source* source, uint64_t usec,
+                                      void* userdata);
 
     // Pre-boot diagnostic session simulation
     struct DiagSessionConfig

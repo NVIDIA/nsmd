@@ -68,6 +68,8 @@ enum nsm_network_port_commands {
 	NSM_QUERY_PORT_TELEMETRY_CAPABILITIES =
 	    0x15, /* Query Port Telemetry Capabilities */
 	NSM_GET_LLDP_PACKET = 0x16,
+	NSM_GET_MODULE_INVENTORY_INFORMATION =
+	    0x18, /* Get Module Inventory Information (aggregate) */
 	NSM_QUERY_PORTS_AVAILABLE = 0x41,
 	NSM_QUERY_PORT_CHARACTERISTICS = 0x42,
 	NSM_QUERY_PORT_STATUS = 0x43,
@@ -2232,6 +2234,294 @@ struct nsm_optical_module_bias_scaling_record {
 int decode_optical_module_bias_scaling_record(const uint8_t *data,
 					      size_t data_len,
 					      uint8_t *out_encoded_scale);
+
+/*
+ * NSM Type 1 Command 0x18 — Get Module Inventory Information.
+ *
+ *   Request  : v1 header + uint16 port_number (one-based logical port,
+ *              little-endian), dataSize 2. The request decoder also accepts
+ *              a 4-byte payload (port_number + reserved u16) sent by
+ *              firmware and tools released before the record set was
+ *              finalized.
+ *   Response : aggregate — struct nsm_aggregate_resp (command, cc,
+ *              num_records) followed by num_records records, each a
+ *              struct nsm_aggregate_resp_sample (Tag, Metadata, Data).
+ *              Metadata: bit 7 length format (0), bits 3:1 length L (data
+ *              size 2^L bytes), bit 0 valid; bits 6:4 are undefined and
+ *              ignored. Records may arrive in any order.
+ *   Empty cage: NSM_SUCCESS with num_records = 0 per the specification;
+ *              firmware released before the record set was finalized
+ *              answers NSM_ERR_INVALID_STATE_FOR_COMMAND (0x80) instead.
+ *              Both are handled by the caller, not by the decoder.
+ */
+
+/** @brief Record tags of Get Module Inventory Information (0x18): tags
+ *  0x00-0x07 of the specified record set.
+ */
+enum nsm_module_inventory_tag {
+	NSM_MODULE_INVENTORY_TAG_SERIAL_NUMBER = 0x00, /* NvU8[16] */
+	NSM_MODULE_INVENTORY_TAG_VENDOR_NAME =
+	    0x01, /* NvU8[16], space padded */
+	NSM_MODULE_INVENTORY_TAG_PART_NUMBER = 0x02, /* NvU8[16] */
+	NSM_MODULE_INVENTORY_TAG_CABLE_IDENTIFIER =
+	    0x03, /* NvU8, nsm_cable_identifier */
+	NSM_MODULE_INVENTORY_TAG_DATE_CODE = 0x04, /* NvU8[8] ASCII */
+	NSM_MODULE_INVENTORY_TAG_FW_VERSION =
+	    0x05, /* NvU32, 0 = not available */
+	NSM_MODULE_INVENTORY_TAG_HW_REVISION = 0x06, /* NvU8[4] ASCII */
+	NSM_MODULE_INVENTORY_TAG_CABLE_TYPE = 0x07,  /* NvU8, nsm_cable_type */
+};
+
+/* Number of rows in nsm_module_inventory_tag_info[]: the tags are
+ * contiguous from 0x00, so the count follows the last enumerator. */
+#define NSM_MODULE_INVENTORY_TAG_COUNT (NSM_MODULE_INVENTORY_TAG_CABLE_TYPE + 1)
+
+/** @brief Cable identifier values of the tag 0x03 record. Identifiers 5, 6,
+ *  7, 8 and 10 are CMIS-managed form factors; the other defined values are
+ *  SFF-managed.
+ */
+enum nsm_cable_identifier {
+	NSM_CABLE_IDENTIFIER_QSFP28 = 0,
+	NSM_CABLE_IDENTIFIER_QSFP_PLUS = 1,
+	NSM_CABLE_IDENTIFIER_SFP28_OR_SFP_PLUS = 2,
+	NSM_CABLE_IDENTIFIER_QSA = 3,
+	NSM_CABLE_IDENTIFIER_BACKPLANE = 4,
+	NSM_CABLE_IDENTIFIER_SFP_DD = 5,
+	NSM_CABLE_IDENTIFIER_QSFP_DD = 6,
+	NSM_CABLE_IDENTIFIER_QSFP_CMIS = 7,
+	NSM_CABLE_IDENTIFIER_OSFP = 8,
+	NSM_CABLE_IDENTIFIER_C2C = 9,
+	NSM_CABLE_IDENTIFIER_DSFP = 10,
+	NSM_CABLE_IDENTIFIER_QSFP_SPLIT_CABLE = 11,
+	NSM_CABLE_IDENTIFIER_CPO = 12,
+	NSM_CABLE_IDENTIFIER_OE = 13,
+	NSM_CABLE_IDENTIFIER_ELS = 14,
+};
+#define NSM_CABLE_IDENTIFIER_MAX NSM_CABLE_IDENTIFIER_ELS
+/* Value published when no cable identifier record is available */
+#define NSM_CABLE_IDENTIFIER_UNAVAILABLE 0xFF
+
+/** @brief Cable type values of the tag 0x07 record: the media class of the
+ *  installed module or cable. 4 (unplugged) is a presence indication, not a
+ *  media class; values above NSM_CABLE_TYPE_MAX are reserved.
+ */
+enum nsm_cable_type {
+	NSM_CABLE_TYPE_UNIDENTIFIED = 0,
+	NSM_CABLE_TYPE_ACTIVE_CABLE = 1,
+	NSM_CABLE_TYPE_OPTICAL_MODULE = 2,
+	NSM_CABLE_TYPE_PASSIVE_COPPER = 3,
+	NSM_CABLE_TYPE_UNPLUGGED = 4,
+	NSM_CABLE_TYPE_TWISTED_PAIR = 5,
+	NSM_CABLE_TYPE_CPO = 6,
+	NSM_CABLE_TYPE_OE = 7,
+	NSM_CABLE_TYPE_ELS = 8,
+};
+#define NSM_CABLE_TYPE_MAX NSM_CABLE_TYPE_ELS
+
+/* Data sizes of the known records (bytes) */
+#define NSM_MODULE_INVENTORY_SERIAL_NUMBER_SIZE 16
+#define NSM_MODULE_INVENTORY_VENDOR_NAME_SIZE 16
+#define NSM_MODULE_INVENTORY_PART_NUMBER_SIZE 16
+#define NSM_MODULE_INVENTORY_CABLE_IDENTIFIER_SIZE 1
+#define NSM_MODULE_INVENTORY_DATE_CODE_SIZE 8
+#define NSM_MODULE_INVENTORY_FW_VERSION_SIZE 4
+#define NSM_MODULE_INVENTORY_HW_REVISION_SIZE 4
+#define NSM_MODULE_INVENTORY_CABLE_TYPE_SIZE 1
+
+/* Response-level limits enforced by the response decoder */
+#define NSM_MODULE_INVENTORY_MAX_RECORDS 32
+#define NSM_MODULE_INVENTORY_MAX_RECORD_DATA_SIZE 64
+
+/* Request data sizes accepted by the request decoder: the specified 2-byte
+ * payload and the 4-byte payload (port_number + reserved u16) of firmware
+ * and tools released before the record set was finalized */
+#define NSM_GET_MODULE_INVENTORY_INFORMATION_REQ_DATA_SIZE 2
+#define NSM_GET_MODULE_INVENTORY_INFORMATION_REQ_WITH_RESERVED_DATA_SIZE 4
+
+/* fields_present bit of a record tag (enum nsm_module_inventory_tag) */
+#define NSM_MODULE_INVENTORY_FIELD(tag) ((uint8_t)(1u << (tag)))
+#ifdef __cplusplus
+static_assert(NSM_MODULE_INVENTORY_TAG_COUNT <= 8,
+	      "fields_present holds one bit per tag");
+#else
+_Static_assert(NSM_MODULE_INVENTORY_TAG_COUNT <= 8,
+	       "fields_present holds one bit per tag");
+#endif
+
+/** @struct nsm_get_module_inventory_information_req
+ *
+ *  Structure representing NSM Get Module Inventory Information (0x18)
+ *  request. The response is an aggregate (struct nsm_aggregate_resp
+ *  followed by records, see enum nsm_module_inventory_tag).
+ */
+struct nsm_get_module_inventory_information_req {
+	struct nsm_common_req hdr;
+	uint16_t port_number; /* one-based logical port, little-endian */
+} __attribute__((packed));
+
+/** @struct nsm_module_inventory_tag_desc
+ *
+ *  One row of the Get Module Inventory Information record table: the tag,
+ *  the data size the specification defines for it and a display name.
+ */
+struct nsm_module_inventory_tag_desc {
+	uint8_t tag;
+	size_t length; /* expected record data size in bytes */
+	const char *name;
+};
+
+/** @brief The record table of Get Module Inventory Information (0x18),
+ *  indexed in tag order. Shared by the response decoder, the mockup
+ *  responder and nsmtool so that the keying lives in one place.
+ */
+extern const struct nsm_module_inventory_tag_desc
+    nsm_module_inventory_tag_info[NSM_MODULE_INVENTORY_TAG_COUNT];
+
+/** @brief Look up a tag in nsm_module_inventory_tag_info[]
+ *
+ *  @param[in] tag - record tag
+ *  @return the table row, or NULL for a tag the table does not define
+ */
+const struct nsm_module_inventory_tag_desc *
+nsm_module_inventory_find_tag(uint8_t tag);
+
+/** @struct nsm_module_inventory
+ *
+ *  Decoded Get Module Inventory Information response. The byte arrays hold
+ *  the record data as received (not NUL-terminated, vendor padding kept);
+ *  nsm_module_inventory_text() trims and sanitizes them. fields_present
+ *  carries one NSM_MODULE_INVENTORY_FIELD(tag) bit per record that was
+ *  present with Valid = 1; a field whose bit is clear holds zeros
+ *  (cable_identifier holds NSM_CABLE_IDENTIFIER_UNAVAILABLE; a zero
+ *  cable_type is NSM_CABLE_TYPE_UNIDENTIFIED).
+ */
+struct nsm_module_inventory {
+	uint8_t serial_number[NSM_MODULE_INVENTORY_SERIAL_NUMBER_SIZE];
+	uint8_t vendor_name[NSM_MODULE_INVENTORY_VENDOR_NAME_SIZE];
+	uint8_t part_number[NSM_MODULE_INVENTORY_PART_NUMBER_SIZE];
+	uint8_t cable_identifier;
+	uint8_t date_code[NSM_MODULE_INVENTORY_DATE_CODE_SIZE];
+	uint32_t fw_version; /* host byte order, 0 = not available */
+	uint8_t hw_revision[NSM_MODULE_INVENTORY_HW_REVISION_SIZE];
+	uint8_t cable_type;	/* enum nsm_cable_type (media class) */
+	uint8_t fields_present; /* NSM_MODULE_INVENTORY_FIELD() bitmask */
+	uint16_t num_records;	/* num_records field of the response */
+};
+
+/** @brief Encode a Get Module Inventory Information (0x18) request message
+ *
+ *  @param[in] instance_id - NSM instance ID
+ *  @param[in] port_number - one-based logical port number
+ *  @param[out] msg - Message will be written to this
+ *  @return nsm_sw_codes
+ */
+int encode_get_module_inventory_information_req(uint8_t instance_id,
+						uint16_t port_number,
+						struct nsm_msg *msg);
+
+/** @brief Decode a Get Module Inventory Information (0x18) request message
+ *
+ *  Accepts the specified 2-byte payload and the 4-byte payload
+ *  (port_number + reserved u16) sent by firmware and tools released before
+ *  the record set was finalized.
+ *
+ *  @param[in] msg    - request message
+ *  @param[in] msg_len - Length of request message
+ *  @param[out] port_number - one-based logical port number
+ *  @return nsm_sw_codes
+ */
+int decode_get_module_inventory_information_req(const struct nsm_msg *msg,
+						size_t msg_len,
+						uint16_t *port_number);
+
+/** @brief Encode the header of a Get Module Inventory Information (0x18)
+ *         aggregate response message
+ *
+ *  Like encode_query_port_characteristics_v2_resp() this stamps the NSM
+ *  header with NSM_TYPE_NETWORK_PORT; records are appended by the caller
+ *  with encode_module_inventory_record(). A non-success cc is encoded as a
+ *  reason-code response.
+ *
+ *  @param[in] instance_id - NSM instance ID
+ *  @param[in] cc - response message completion code
+ *  @param[in] reason_code - reason code (used when cc != NSM_SUCCESS)
+ *  @param[in] num_records - number of records that follow
+ *  @param[out] msg - Message will be written to this
+ *  @return nsm_sw_codes
+ */
+int encode_get_module_inventory_information_resp(uint8_t instance_id,
+						 uint8_t cc,
+						 uint16_t reason_code,
+						 uint16_t num_records,
+						 struct nsm_msg *msg);
+
+struct nsm_aggregate_resp_sample;
+
+/** @brief Encode one record of a Get Module Inventory Information response
+ *
+ *  Compact length encoding (bit 7 of the metadata byte = 0): the data field
+ *  occupies the smallest power-of-2 size that holds data_len, zero padded.
+ *  The known records are all power-of-2 sized, so the data is stored as is.
+ *
+ *  @param[in] tag - record tag (enum nsm_module_inventory_tag or other)
+ *  @param[in] valid - Valid bit of the record
+ *  @param[in] data - record data
+ *  @param[in] data_len - number of bytes in record data
+ *  @param[out] record - record written here (caller sizes the buffer)
+ *  @param[out] record_len - number of bytes written
+ *  @return nsm_sw_codes
+ */
+int encode_module_inventory_record(uint8_t tag, bool valid, const uint8_t *data,
+				   size_t data_len,
+				   struct nsm_aggregate_resp_sample *record,
+				   size_t *record_len);
+
+/** @brief Decode a Get Module Inventory Information (0x18) response message
+ *
+ *  Response-level, bounds-checked record walk into a plain struct. The
+ *  whole response is rejected (nothing is usable) when:
+ *    - NSM_SW_ERROR_LENGTH: num_records exceeds the payload, a record
+ *      overruns the buffer, more than NSM_MODULE_INVENTORY_MAX_RECORDS
+ *      records, or a record longer than
+ *      NSM_MODULE_INVENTORY_MAX_RECORD_DATA_SIZE bytes;
+ *    - NSM_SW_ERROR_DATA: a known tag with a data size other than the
+ *      table's (this rejects firmware that keys the records differently,
+ *      e.g. 0x01 serial number ... 0x0B hardware revision), a known tag
+ *      repeated, or the serial number record (tag 0x00) missing from a
+ *      non-empty record set.
+ *  Unknown tags are skipped by their length; a record with Valid = 0 is
+ *  treated as absent. A non-success completion code is returned in cc with
+ *  the reason code and NSM_SW_SUCCESS; num_records = 0 decodes to
+ *  fields_present = 0.
+ *
+ *  @param[in] msg    - response message
+ *  @param[in] msg_len - Length of response message
+ *  @param[out] cc     - pointer to response message completion code
+ *  @param[out] reason_code - pointer to reason code
+ *  @param[out] inventory - decoded records
+ *  @return nsm_sw_codes
+ */
+int decode_get_module_inventory_information_resp(
+    const struct nsm_msg *msg, size_t msg_len, uint8_t *cc,
+    uint16_t *reason_code, struct nsm_module_inventory *inventory);
+
+/** @brief Copy the text of a record into a NUL-terminated buffer
+ *
+ *  Trailing spaces and NULs (and leading ones when strip_leading is set) are
+ *  removed; every other byte outside printable ASCII is replaced by '?'.
+ *  Shared by the D-Bus producer (Asset, Revision, DateCode values) and
+ *  nsmtool.
+ *
+ *  @param[in] data - record data as received
+ *  @param[in] data_len - number of bytes in data
+ *  @param[in] strip_leading - also remove leading spaces and NULs
+ *  @param[out] text - output buffer, NUL-terminated whenever text_size > 0
+ *  @param[in] text_size - size of the output buffer in bytes
+ *  @return number of characters written, not counting the NUL
+ */
+size_t nsm_module_inventory_text(const uint8_t *data, size_t data_len,
+				 bool strip_leading, char *text,
+				 size_t text_size);
 
 #ifdef __cplusplus
 }

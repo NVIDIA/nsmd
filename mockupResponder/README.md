@@ -38,6 +38,8 @@ Options:
  [--instanceId <InstanceID>] - assign instanceId to mockup responder [default - 0]
  [--deviceType <DeviceType>] - assign DeviceType to mockup responder [GPU, Switch, PCIeBridge, Baseboard, ERot and MCTPBridge]
  [--failure_cycle] - replay the built-in dump-command failure cycle [default - off]
+ [--module_inventory_mode <mode>] - default answer of Get Module Inventory Information (0x18) for every port [default - normal]
+ [--no_module_inventory] - do not advertise 0x18 in the Type 1 supported command list
 root@bmc:~#
 
 ```
@@ -52,6 +54,60 @@ root@bmc:~# nsmMockupResponder -e 30 -d "gpu" -i 1 -v
 <3> received NSM request length=11
 ...........
 ```
+
+## Module inventory (0x18)
+
+A `PCIeBridge` mockup advertises Get Module Inventory Information (NSM Type 1
+command 0x18) and answers it per port from a mode string, so nsmd's module
+inventory sensor (`NsmOpticalModuleInventory`, which fills the transceiver
+object `<port>/Transceiver`) can be
+driven through every decoder and completion-code path without firmware. Responses are built with the libnsm
+`encode_get_module_inventory_information_resp` /
+`encode_module_inventory_record` helpers. The default mode is `normal`.
+
+| Mode | Device answer |
+|---|---|
+| `normal` | eight valid records: serial `MT2325FT0<1000+port>`, vendor `NVIDIA`, part number `MMS4X00-NS400`, cable identifier 8 (OSFP) on odd ports / 6 (QSFP-DD) on even ports, date code `230615AB`, FW version `0x16010408`, HW revision `A1`, cable type 2 (optical module) |
+| `identifier:<n>` | `normal` with cable identifier `n` (any value, e.g. `200` for out of range) |
+| `cabletype:<n>` | `normal` with cable type `n` (any value, e.g. `4` for unplugged or `9` for a reserved value) |
+| `copper` | `normal` with cable type 3 (passive copper) and part number `MCP4Y10-N00A` |
+| `nocabletype` | `normal` without the cable type record, like firmware released before the record was added (nsmd publishes `MediaType Unknown`) |
+| `empty` | `NSM_SUCCESS` with `num_records = 0` (empty cage) |
+| `cc80`, `cc02`, `cc03`, `cc04`, `cc05`, `cc7e`, `cc7f` | that completion code with reason code 0: `NSM_ERR_INVALID_STATE_FOR_COMMAND` (the empty-cage answer of firmware released before the record set was finalized), invalid data, invalid data length, not ready, unsupported command code, busy, bus access |
+| `legacytags` | the tag keying of firmware released before the record set was finalized (tags 0x01 SN, 0x02 vendor, 0x03 PN, 0x04 identifier, 0x08 date, 0x09 FW, 0x0B HW revision) -> rejected whole by nsmd |
+| `truncated` | `num_records` claims 9, three records follow |
+| `overrun` | one serial number record whose declared 16 bytes overrun the payload |
+| `duplicate` | the serial number record twice |
+| `unknown` | `normal` plus an unknown tag 0x20 record (skipped by nsmd) |
+| `valid0` | `normal` with the HW revision record `Valid = 0` (counts as absent) |
+| `noserial` | tags 0x01..0x07 only (rejected: serial number record missing) |
+| `oversized` | `normal` plus one 128-byte record |
+| `toomany` | 40 records |
+| `dirty` | vendor name with embedded 0x01/0xFF bytes, trailing spaces and NULs (nsmd publishes `NVI?DI?A`) |
+| `delayed` | `normal`, sent after the configured delay (3 s default) with the request's tag |
+| `silent` | no reply (nsmd times out) |
+
+Knobs are D-Bus methods on `xyz.openbmc_project.NSM.Device` at
+`/xyz/openbmc_project/NSM/<eid>` (service `xyz.openbmc_project.NSM.eid_<eid>`):
+
+```
+S=xyz.openbmc_project.NSM.eid_61; P=/xyz/openbmc_project/NSM/61; I=xyz.openbmc_project.NSM.Device
+busctl call $S $P $I setModuleInventoryMode qs 2 cc02          # port 2 answers ERR_INVALID_DATA
+busctl call $S $P $I setModuleInventoryMode qs 0 empty         # port 0 = default for every port
+busctl call $S $P $I setModuleInventoryAdvertised b false      # drop 0x18 from Get Supported Command Codes
+busctl call $S $P $I setModuleInventoryDelay u 3               # seconds, for the delayed mode
+busctl call $S $P $I getModuleInventoryRequestCount q 1        # per-port request counter -> u
+busctl call $S $P $I resetModuleInventoryRequestCounts
+```
+
+Command-line equivalents at start-up: `--module_inventory_mode <mode>`
+(default for every port) and `--no_module_inventory` (not advertised). While
+0x18 is not advertised (or on a mock that is not a `PCIeBridge`) a 0x18
+request is answered with `ERR_UNSUPPORTED_COMMAND_CODE`, like a device that
+does not implement the command. Every request is also logged as
+`[MODULE-INVENTORY] port=<n> request=<count> mode=<mode>`. Re-advertising
+0x18 takes effect when nsmd re-fetches the command matrix (toggle the MCTP
+endpoint offline/online); a per-port mode takes effect on the next request.
 
 ## Dump failure cycle (`--failure_cycle`)
 

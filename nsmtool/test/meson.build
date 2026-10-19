@@ -50,6 +50,7 @@ foreach t : [
     'nsm_telemetry_cmd_branch3_test',
     'nsm_diag_cmd_branch2_test',
     'nsm_config_cmd_branch2_test',
+    'nsm_telemetry_cmd_module_inventory_test',
 ]
     test(
         t,
