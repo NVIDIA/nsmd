@@ -54,6 +54,7 @@ enum nsm_platform_environmental_commands {
 	NSM_SET_LEAK_DETECTION_THRESHOLDS = 0x16,
 	NSM_GET_LEAK_DETECTION_INFO = 0x17,
 	NSM_GET_CURRENT_CLOCK_FREQUENCY = 0x0B,
+	NSM_GET_PSTATE_INFORMATION = 0x42,
 	NSM_GET_CLOCK_EVENT_REASON_CODES = 0x44,
 	NSM_GET_ACCUMULATED_GPU_UTILIZATION_TIME = 0x46,
 	NSM_GET_CURRENT_UTILIZATION = 0x47,
@@ -434,6 +435,15 @@ struct nsm_get_driver_info_resp {
 	struct nsm_common_resp hdr;
 	enum8 driver_state;
 	uint8_t driver_version[1];
+} __attribute__((packed));
+
+/** @struct nsm_get_pstate_resp
+ *
+ *  Structure representing NSM get P-state information response.
+ */
+struct nsm_get_pstate_resp {
+	struct nsm_common_resp hdr;
+	uint32_t pstate;
 } __attribute__((packed));
 
 /** @struct nsm_get_inventory_information_req
@@ -1241,6 +1251,58 @@ int encode_get_driver_info_resp(uint8_t instance_id, uint8_t cc,
 int decode_get_driver_info_resp(const struct nsm_msg *msg, size_t msg_len,
 				uint8_t *cc, uint16_t *reason_code,
 				enum8 *driver_state, char *driver_version);
+
+/** @brief Encode a Get P-State Information request message
+ *
+ *  @param[in] instance_id - NSM instance ID
+ *  @param[out] msg - Message will be written to this
+ *  @return nsm_completion_codes
+ */
+int encode_get_pstate_req(uint8_t instance_id, struct nsm_msg *msg);
+
+/** @brief Decode a Get P-State Information request message
+ *
+ *  Server-side counterpart of encode_get_pstate_req. Used by
+ *  mockupResponder and any firmware-side simulator that accepts
+ *  Cmd 0x42 requests from the BMC.
+ *
+ *  @param[in] msg - request message
+ *  @param[in] msg_len - Length of request message
+ *  @return nsm_completion_codes
+ */
+int decode_get_pstate_req(const struct nsm_msg *msg, size_t msg_len);
+
+/** @brief Encode a Get P-State Information response message
+ *
+ *  Server-side counterpart of decode_get_pstate_resp. Used by
+ *  mockupResponder and any firmware-side simulator that answers
+ *  Cmd 0x42 requests from the BMC.
+ *
+ *  @param[in] instance_id - NSM instance ID
+ *  @param[in] cc - Completion code
+ *  @param[in] reason_code - NSM reason code (ignored when cc == NSM_SUCCESS)
+ *  @param[in] pstate - P-state number (host byte order); written to the
+ *              response payload only when cc == NSM_SUCCESS
+ *  @param[out] msg - Message will be written to this
+ *  @return nsm_completion_codes
+ */
+int encode_get_pstate_resp(uint8_t instance_id, uint8_t cc,
+			   uint16_t reason_code, uint32_t pstate,
+			   struct nsm_msg *msg);
+
+/** @brief Decode a Get P-State Information response message
+ *
+ *  @param[in] msg - Response message
+ *  @param[in] msg_len - Length of response message
+ *  @param[out] cc - Completion code
+ *  @param[out] reason_code - Reason code
+ *  @param[out] pstate - P-state number (host byte order), valid only when
+ *              the return value and cc indicate success
+ *  @return nsm_completion_codes
+ */
+int decode_get_pstate_resp(const struct nsm_msg *msg, size_t msg_len,
+			   uint8_t *cc, uint16_t *reason_code,
+			   uint32_t *pstate);
 
 /** @struct nsm_get_MIG_reading_resp
  *

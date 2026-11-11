@@ -7249,3 +7249,342 @@ TEST(LibnsmOverreadGuard, GetDriverInfoResp_HappyPath)
 	EXPECT_EQ(st, 7);
 	EXPECT_STREQ(v, "1.0");
 }
+
+// === getPState tests appended during develop-branch port ===
+// Helpers imported from feature branch (not yet in develop):
+
+// Tests:
+
+TEST(getPState, testBadDecodeRequestCommand)
+{
+	std::vector<uint8_t> requestMsg(sizeof(nsm_msg_hdr) +
+					sizeof(nsm_common_req));
+	auto request = reinterpret_cast<nsm_msg *>(requestMsg.data());
+
+	// Build a GetDriverInfo request and pass it to the pstate decoder;
+	// the mismatched command byte must be rejected.
+	auto rc = encode_get_driver_info_req(0, request);
+	EXPECT_EQ(rc, NSM_SW_SUCCESS);
+
+	rc = decode_get_pstate_req(request, requestMsg.size());
+	EXPECT_EQ(rc, NSM_SW_ERROR_DATA);
+}
+
+TEST(getPState, testBadDecodeRequestDataSize)
+{
+	std::vector<uint8_t> requestMsg(sizeof(nsm_msg_hdr) +
+					sizeof(nsm_common_req));
+	auto request = reinterpret_cast<nsm_msg *>(requestMsg.data());
+
+	auto rc = encode_get_pstate_req(0, request);
+	EXPECT_EQ(rc, NSM_SW_SUCCESS);
+
+	// Corrupt the data_size field; GET_PSTATE_INFORMATION has no payload
+	// so any non-zero data_size must be rejected.
+	struct nsm_common_req *req =
+	    reinterpret_cast<struct nsm_common_req *>(request->payload);
+	req->command = NSM_GET_PSTATE_INFORMATION;
+	req->data_size = 1;
+
+	rc = decode_get_pstate_req(request, requestMsg.size());
+	EXPECT_EQ(rc, NSM_SW_ERROR_DATA);
+}
+
+TEST(getPState, testBadDecodeRequestLength)
+{
+	// Only the NSM header, no common_req payload.
+	std::vector<uint8_t> requestMsg(sizeof(nsm_msg_hdr));
+	auto request = reinterpret_cast<nsm_msg *>(requestMsg.data());
+
+	auto rc = decode_get_pstate_req(request, requestMsg.size());
+	EXPECT_EQ(rc, NSM_SW_ERROR_LENGTH);
+}
+
+TEST(getPState, testBadDecodeRequestNull)
+{
+	auto rc = decode_get_pstate_req(nullptr, 0);
+	EXPECT_EQ(rc, NSM_SW_ERROR_NULL);
+}
+
+TEST(getPState, testBadDecodeResponseDataSize)
+{
+	// Full physical length is OK, but the data_size header field
+	// advertises 2 bytes instead of the expected 4 (sizeof uint32 pstate).
+	std::vector<uint8_t> responseMsg{
+	    0x10,
+	    0xDE,
+	    0x00,
+	    0x89,
+	    NSM_TYPE_PLATFORM_ENVIRONMENTAL,
+	    NSM_GET_PSTATE_INFORMATION,
+	    0, // completion code = NSM_SUCCESS
+	    0,
+	    0, // reserved
+	    2,
+	    0, // data size = 2 (WRONG; must be 4 for uint32 pstate)
+	    0x05,
+	    0x00,
+	    0x00,
+	    0x00};
+
+	auto response = reinterpret_cast<nsm_msg *>(responseMsg.data());
+	size_t msg_len = responseMsg.size();
+
+	uint8_t cc = NSM_ERROR;
+	uint16_t reasonCode = ERR_NULL;
+	uint32_t pstate = 0;
+
+	auto rc = decode_get_pstate_resp(response, msg_len, &cc, &reasonCode,
+					 &pstate);
+
+	EXPECT_EQ(rc, NSM_SW_ERROR_DATA);
+	EXPECT_EQ(cc, NSM_SUCCESS);
+	EXPECT_EQ(pstate, 0u);
+}
+
+TEST(getPState, testBadDecodeResponseLength)
+{
+	// Response payload truncated: fewer bytes than sizeof(pstate).
+	std::vector<uint8_t> responseMsg{
+	    0x10,
+	    0xDE,
+	    0x00,
+	    0x89,
+	    NSM_TYPE_PLATFORM_ENVIRONMENTAL,
+	    NSM_GET_PSTATE_INFORMATION,
+	    0, // completion code = NSM_SUCCESS
+	    0,
+	    0, // reserved
+	    4,
+	    0, // data size = 4
+	    0x05,
+	    0x00 // only 2 bytes of pstate present (should be 4)
+	};
+
+	auto response = reinterpret_cast<nsm_msg *>(responseMsg.data());
+	size_t msg_len = responseMsg.size();
+
+	uint8_t cc = NSM_ERROR;
+	uint16_t reasonCode = ERR_NULL;
+	uint32_t pstate = 0;
+
+	auto rc = decode_get_pstate_resp(response, msg_len, &cc, &reasonCode,
+					 &pstate);
+
+	EXPECT_EQ(rc, NSM_SW_ERROR_LENGTH);
+	EXPECT_EQ(cc, NSM_SUCCESS);
+	EXPECT_EQ(pstate, 0u);
+}
+
+TEST(getPState, testBadDecodeResponseNonSuccess)
+{
+	// Completion code != NSM_SUCCESS. decode_get_pstate_resp must return
+	// early (rc = NSM_SW_SUCCESS, cc = NSM_ERROR) without touching pstate.
+	std::vector<uint8_t> responseMsg{
+	    0x10,
+	    0xDE,
+	    0x00,
+	    0x89,
+	    NSM_TYPE_PLATFORM_ENVIRONMENTAL,
+	    NSM_GET_PSTATE_INFORMATION,
+	    NSM_ERROR, // completion code = non-success
+	    0,
+	    0, // reserved
+	    0,
+	    0, // data size = 0 (typical for error responses)
+	};
+
+	auto response = reinterpret_cast<nsm_msg *>(responseMsg.data());
+	size_t msg_len = responseMsg.size();
+
+	uint8_t cc = NSM_SUCCESS;
+	uint16_t reasonCode = ERR_NULL;
+	uint32_t pstate = 0xDEADBEEF;
+
+	auto rc = decode_get_pstate_resp(response, msg_len, &cc, &reasonCode,
+					 &pstate);
+
+	EXPECT_EQ(rc, NSM_SW_SUCCESS);
+	EXPECT_EQ(cc, NSM_ERROR);
+	// pstate must remain untouched when cc indicates failure.
+	EXPECT_EQ(pstate, 0xDEADBEEFu);
+}
+
+TEST(getPState, testBadDecodeResponseNull)
+{
+	std::vector<uint8_t> responseMsg{0x10,
+					 0xDE,
+					 0x00,
+					 0x89,
+					 NSM_TYPE_PLATFORM_ENVIRONMENTAL,
+					 NSM_GET_PSTATE_INFORMATION,
+					 0,
+					 0,
+					 0,
+					 4,
+					 0,
+					 0x05,
+					 0x00,
+					 0x00,
+					 0x00};
+
+	auto response = reinterpret_cast<nsm_msg *>(responseMsg.data());
+	size_t msg_len = responseMsg.size();
+
+	uint8_t cc = NSM_SUCCESS;
+	uint16_t reasonCode = ERR_NULL;
+
+	auto rc = decode_get_pstate_resp(response, msg_len, &cc, &reasonCode,
+					 nullptr);
+
+	EXPECT_EQ(rc, NSM_SW_ERROR_NULL);
+}
+
+TEST(getPState, testBadEncodeResponseNull)
+{
+	auto rc = encode_get_pstate_resp(0, NSM_SUCCESS, ERR_NULL, 0, nullptr);
+	EXPECT_EQ(rc, NSM_SW_ERROR_NULL);
+}
+
+TEST(getPState, testDecodeRequestRejectsResponseTypedFrame)
+{
+	// Build a well-formed opcode-0x42 payload but mark the header as
+	// NSM_RESPONSE via encode_get_pstate_resp. decode_get_pstate_req
+	// must refuse this frame -- a request decoder should never accept a
+	// frame whose hdr.request bit says "response". Addresses nsmd !4227
+	// CodeRabbit Minor on decode_get_pstate_req.
+	std::vector<uint8_t> responseMsg(sizeof(nsm_msg_hdr) +
+					 sizeof(nsm_get_pstate_resp));
+	auto response = reinterpret_cast<nsm_msg *>(responseMsg.data());
+
+	auto rc = encode_get_pstate_resp(0, NSM_SUCCESS, ERR_NULL, 7, response);
+	EXPECT_EQ(rc, NSM_SW_SUCCESS);
+	EXPECT_EQ(0, response->hdr.request);
+
+	// Feed the response frame to the request decoder: must be rejected.
+	rc = decode_get_pstate_req(response, responseMsg.size());
+	EXPECT_EQ(rc, NSM_SW_ERROR_DATA);
+}
+
+TEST(getPState, testGoodDecodeRequest)
+{
+	std::vector<uint8_t> requestMsg(sizeof(nsm_msg_hdr) +
+					sizeof(nsm_common_req));
+	auto request = reinterpret_cast<nsm_msg *>(requestMsg.data());
+
+	// Build via the client-side encoder to exercise the full round trip.
+	auto rc = encode_get_pstate_req(0, request);
+	EXPECT_EQ(rc, NSM_SW_SUCCESS);
+
+	rc = decode_get_pstate_req(request, requestMsg.size());
+	EXPECT_EQ(rc, NSM_SW_SUCCESS);
+}
+
+TEST(getPState, testGoodDecodeResponse)
+{
+	std::vector<uint8_t> responseMsg{
+	    0x10,
+	    0xDE,			     // PCI VID: NVIDIA 0x10DE
+	    0x00,			     // RQ=0, D=0, RSVD=0, INSTANCE_ID=0
+	    0x89,			     // OCP_TYPE=8, OCP_VER=9
+	    NSM_TYPE_PLATFORM_ENVIRONMENTAL, // NVIDIA_MSG_TYPE
+	    NSM_GET_PSTATE_INFORMATION,	     // command
+	    0,				     // completion code
+	    0,
+	    0,
+	    4,
+	    0, // data size (LE uint16 = 4)
+	    0x05,
+	    0x00,
+	    0x00,
+	    0x00 // pstate = 5 (LE uint32)
+	};
+
+	auto response = reinterpret_cast<nsm_msg *>(responseMsg.data());
+	size_t msg_len = responseMsg.size();
+
+	uint8_t cc = NSM_ERROR;
+	uint16_t reasonCode = ERR_NULL;
+	uint32_t pstate = 0;
+
+	auto rc = decode_get_pstate_resp(response, msg_len, &cc, &reasonCode,
+					 &pstate);
+
+	EXPECT_EQ(rc, NSM_SW_SUCCESS);
+	EXPECT_EQ(cc, NSM_SUCCESS);
+	EXPECT_EQ(pstate, 5u);
+}
+
+TEST(getPState, testGoodEncodeRequest)
+{
+	std::vector<uint8_t> requestMsg(sizeof(nsm_msg_hdr) +
+					sizeof(nsm_common_req));
+
+	auto request = reinterpret_cast<nsm_msg *>(requestMsg.data());
+
+	auto rc = encode_get_pstate_req(0, request);
+
+	struct nsm_common_req *req =
+	    reinterpret_cast<struct nsm_common_req *>(request->payload);
+
+	EXPECT_EQ(rc, NSM_SW_SUCCESS);
+
+	EXPECT_EQ(1, request->hdr.request);
+	EXPECT_EQ(0, request->hdr.datagram);
+	EXPECT_EQ(NSM_TYPE_PLATFORM_ENVIRONMENTAL,
+		  request->hdr.nvidia_msg_type);
+
+	EXPECT_EQ(NSM_GET_PSTATE_INFORMATION, req->command);
+	EXPECT_EQ(0, req->data_size);
+}
+
+TEST(getPState, testGoodEncodeResponseErrorPath)
+{
+	// Error path: when cc != NSM_SUCCESS, encode_get_pstate_resp must
+	// emit a reason-code response (same length as other error responses).
+	// decode_get_pstate_resp must then surface cc back to the caller
+	// without overwriting pstate.
+	std::vector<uint8_t> responseMsg(sizeof(nsm_msg_hdr) +
+					 sizeof(nsm_common_non_success_resp));
+	auto response = reinterpret_cast<nsm_msg *>(responseMsg.data());
+
+	auto rc = encode_get_pstate_resp(0, NSM_ERR_UNSUPPORTED_COMMAND_CODE,
+					 ERR_NULL, 0, response);
+	EXPECT_EQ(rc, NSM_SW_SUCCESS);
+
+	uint8_t cc = NSM_SUCCESS;
+	uint16_t reasonCode = ERR_NULL;
+	uint32_t pstate = 0xDEADBEEF;
+	rc = decode_get_pstate_resp(response, responseMsg.size(), &cc,
+				    &reasonCode, &pstate);
+
+	EXPECT_EQ(cc, NSM_ERR_UNSUPPORTED_COMMAND_CODE);
+	// pstate must remain untouched when cc indicates failure.
+	EXPECT_EQ(pstate, 0xDEADBEEFu);
+}
+
+TEST(getPState, testGoodEncodeResponseRoundTrip)
+{
+	// Build a success response for pstate=7, then verify the client-side
+	// decoder reads it back correctly. This is the primary symmetry test.
+	std::vector<uint8_t> responseMsg(sizeof(nsm_msg_hdr) +
+					 sizeof(nsm_get_pstate_resp));
+	auto response = reinterpret_cast<nsm_msg *>(responseMsg.data());
+
+	uint32_t pstateIn = 7;
+	auto rc = encode_get_pstate_resp(0, NSM_SUCCESS, ERR_NULL, pstateIn,
+					 response);
+	EXPECT_EQ(rc, NSM_SW_SUCCESS);
+
+	uint8_t cc = NSM_ERROR;
+	uint16_t reasonCode = ERR_NULL;
+	uint32_t pstateOut = 0;
+	rc = decode_get_pstate_resp(response, responseMsg.size(), &cc,
+				    &reasonCode, &pstateOut);
+
+	EXPECT_EQ(rc, NSM_SW_SUCCESS);
+	EXPECT_EQ(cc, NSM_SUCCESS);
+	EXPECT_EQ(pstateOut, pstateIn);
+}
+
+// === end getPState tests ===

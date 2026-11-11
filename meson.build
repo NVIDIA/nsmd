@@ -12,7 +12,17 @@ add_project_arguments('-fcoroutines', language: ['cpp'])
 nlohmann_json = dependency('nlohmann_json')
 sdbusplus = dependency('sdbusplus')
 sdeventplus = dependency('sdeventplus')
-phosphor_dbus_interfaces = dependency('phosphor-dbus-interfaces')
+# Force use of the pinned PDI subproject (wrap file) rather than the
+# system-installed phosphor-dbus-interfaces package. The CI docker image
+# ships an older PDI (1.0.0) that lacks the OEM com.nvidia.Gpu.PState /
+# com.nvidia.Gpu.DriverState YAML this MR depends on. Using
+# dependency('phosphor-dbus-interfaces', fallback: ...) is not enough
+# because meson prefers the pkg-config-provided system copy whenever it
+# exists. subproject() + get_variable() unambiguously loads the wrap.
+phosphor_dbus_interfaces_proj = subproject('phosphor-dbus-interfaces')
+phosphor_dbus_interfaces = phosphor_dbus_interfaces_proj.get_variable(
+    'phosphor_dbus_interfaces_dep',
+)
 phosphor_logging = dependency('phosphor-logging')
 
 tests_cpp_args = []

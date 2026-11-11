@@ -428,6 +428,9 @@ class MockupResponder
     std::optional<std::vector<uint8_t>>
         getDriverInfoHandler(const nsm_msg* requestMsg, size_t requestLen);
 
+    std::optional<std::vector<uint8_t>>
+        getPStateHandler(const nsm_msg* requestMsg, size_t requestLen);
+
     std::optional<Response>
         getMigModeHandler(const nsm_msg* requestMsg, size_t requestLen,
                           bool isLongRunning,

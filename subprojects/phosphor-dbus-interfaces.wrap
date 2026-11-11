@@ -1,7 +1,12 @@
 [wrap-git]
 url = ssh://git@gitlab-master.nvidia.com:12051/dgx/bmc/phosphor-dbus-interfaces.git
-revision = HEAD
+revision = 32e442c21a1ba655a65e2636a5f8e2b77364070f
 depth = 1
 
 [provide]
-phosphor-dbus-interfaces = phosphor_dbus_interfaces_dep
+dependency_names = phosphor-dbus-interfaces
+
+# Pinned to PDI MR !1870 (develop-branch port of OEM PState + DriverState).
+# Once PDI !1870 merges to develop, this pin can be relaxed to a develop
+# commit SHA. The pin is needed because the OEM interfaces this MR consumes
+# (com.nvidia.Gpu.PState, com.nvidia.Gpu.DriverState) are not yet on develop.

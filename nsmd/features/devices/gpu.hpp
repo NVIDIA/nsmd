@@ -252,7 +252,8 @@ inline FeatureList gpuFeatures()
                     {"Manufacturer", "NVIDIA"s},
                     {"ProcessorAssociationPaths",
                      std::vector<std::string>{"accelerator/{deviceBase}"}},
-                    {"SoftwareVersionAssociationsEnabled", true}}});
+                    {"SoftwareVersionAssociationsEnabled", true}},
+         .optional = {{"DeviceNameToken", ""s}, {"ProcessorBasePath", ""s}}});
 
     features.push_back(
         {.id = "XIDEvent",

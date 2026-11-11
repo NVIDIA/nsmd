@@ -656,6 +656,8 @@ std::optional<Response>
                     return getAltitudePressureHandler(request, requestLen);
                 case NSM_GET_DRIVER_INFO:
                     return getDriverInfoHandler(request, requestLen);
+                case NSM_GET_PSTATE_INFORMATION:
+                    return getPStateHandler(request, requestLen);
                 case NSM_GET_MIG_MODE:
                     return getMigModeHandler(request, requestLen, true,
                                              longRunningEvent);
@@ -1154,11 +1156,19 @@ std::optional<std::vector<uint8_t>>
                   {1, NSM_QUERY_PORT_CHARACTERISTICS_V2,
                    NSM_CLEAR_PORT_METRIC_STATE, 65, 66, 67, 68, 69}},
                  {2, {2, 4, 5}},
-                 {3, {0,   2,   3,   6,   7,   8,   9,   10,  11,  12,  14,
-                      15,  16,  17,  69,  70,  71,  72,  73,  74,  75,  77,
-                      78,  79,  97,  114, 115, 116, 117, 119, 121, 123, 124,
-                      125, 126, 127, 163, 164, 165, 166, 167, 168, 169, 170,
-                      171, 172, 173, 118, 113, 122, 120}},
+                 {3, {0,   2,   3,   6,
+                      7,   8,   9,   10,
+                      11,  12,  14,  15,
+                      16,  17,  69,  70,
+                      71,  72,  73,  74,
+                      75,  77,  78,  79,
+                      97,  114, 115, 116,
+                      117, 119, 121, 123,
+                      124, 125, 126, 127,
+                      163, 164, 165, 166,
+                      167, 168, 169, 170,
+                      171, 172, 173, 118,
+                      113, 122, 120, NSM_GET_PSTATE_INFORMATION}},
                  {4,
                   {0, NSM_GET_DEVICE_DIAGNOSTICS,
                    NSM_GET_NETWORK_DEVICE_DEBUG_INFO, NSM_ERASE_TRACE,
@@ -2836,6 +2846,47 @@ std::optional<std::vector<uint8_t>>
     if (rc != NSM_SW_SUCCESS)
     {
         lg2::error("encode_get_driver_info_resp failed: rc={RC}", "RC", rc);
+        return std::nullopt;
+    }
+
+    return response;
+}
+
+std::optional<std::vector<uint8_t>>
+    MockupResponder::getPStateHandler(const nsm_msg* requestMsg,
+                                      size_t requestLen)
+{
+    if (verbose)
+    {
+        lg2::info("getPStateHandler: request length={LEN}", "LEN", requestLen);
+    }
+
+    auto rc = decode_get_pstate_req(requestMsg, requestLen);
+    if (rc != NSM_SW_SUCCESS)
+    {
+        lg2::error("decode_get_pstate_req failed: rc={RC}", "RC", rc);
+        return std::nullopt;
+    }
+
+    // Mock P-state value. P8 (idle) is the most common bench state on
+    // systems without an active CUDA workload, matching what the real
+    // GPU GSP would answer for a Loaded-but-idle driver.
+    uint32_t pstate = 8;
+
+    if (verbose)
+    {
+        lg2::info("Mock pstate response: PSTATE={PSTATE}", "PSTATE", pstate);
+    }
+
+    std::vector<uint8_t> response(
+        sizeof(nsm_msg_hdr) + sizeof(nsm_get_pstate_resp), 0);
+    auto responseMsg = reinterpret_cast<nsm_msg*>(response.data());
+    uint16_t reason_code = ERR_NULL;
+    rc = encode_get_pstate_resp(requestMsg->hdr.instance_id, NSM_SUCCESS,
+                                reason_code, pstate, responseMsg);
+    if (rc != NSM_SW_SUCCESS)
+    {
+        lg2::error("encode_get_pstate_resp failed: rc={RC}", "RC", rc);
         return std::nullopt;
     }
 
