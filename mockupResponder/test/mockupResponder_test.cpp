@@ -11033,7 +11033,7 @@ TEST_F(MockupResponderTest, CovQueryPortTelemetryCapabilitiesHandler)
         Request request(
             sizeof(nsm_msg_hdr) + sizeof(nsm_query_port_telemetry_caps_req), 0);
         auto msg = reinterpret_cast<nsm_msg*>(request.data());
-        ASSERT_EQ(encode_query_port_telemetry_caps_req(instanceId, 2, msg),
+        ASSERT_EQ(encode_query_port_telemetry_caps_req(instanceId, msg),
                   NSM_SW_SUCCESS);
         auto resp = mockupResponder->queryPortTelemetryCapabilitiesHandler(
             msg, request.size());
@@ -11050,8 +11050,8 @@ TEST_F(MockupResponderTest, CovQueryPortTelemetryCapabilitiesHandler)
         EXPECT_EQ(cc, NSM_SUCCESS);
         EXPECT_EQ(maxGroup, NSM_PORT_TELEMETRY_GROUP_OPTICAL_MODULE);
         EXPECT_EQ(maxRecords, 32);
-        EXPECT_EQ(bitmask[0], 0xFF);
-        EXPECT_EQ(bitmask[1], 0x01);
+        EXPECT_EQ(bitmask[0], 0xFE);
+        EXPECT_EQ(bitmask[1], 0x03);
         EXPECT_EQ(bitmask[2], 0x00);
     }
 }

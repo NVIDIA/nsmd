@@ -9261,9 +9261,7 @@ std::optional<std::vector<uint8_t>>
                   "LEN", requestLen);
     }
 
-    uint16_t portIndex = 0;
-    auto rc = decode_query_port_telemetry_caps_req(requestMsg, requestLen,
-                                                   &portIndex);
+    auto rc = decode_query_port_telemetry_caps_req(requestMsg, requestLen);
     if (rc != NSM_SW_SUCCESS)
     {
         lg2::error("decode_query_port_telemetry_caps_req failed: rc={RC}", "RC",
@@ -9272,10 +9270,10 @@ std::optional<std::vector<uint8_t>>
     }
 
     // Mock: supports all defined groups (0x01-0x09). For group N, bit
-    // ((N-1) % 8) of byte ((N-1) / 8) set => group N supported.
+    // (N % 8) of byte (N / 8) set => group N supported.
     std::array<uint8_t, 32> supportedGroupsBitmask{};
-    supportedGroupsBitmask[0] = 0xFF; // groups 1-8
-    supportedGroupsBitmask[1] = 0x01; // group 9 (Optical Module)
+    supportedGroupsBitmask[0] = 0xFE; // groups 1-7
+    supportedGroupsBitmask[1] = 0x03; // groups 8 and 9 (Optical Module)
 
     std::vector<uint8_t> response(
         sizeof(nsm_msg_hdr) + sizeof(nsm_query_port_telemetry_caps_resp), 0);

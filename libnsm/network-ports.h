@@ -919,8 +919,7 @@ struct nsm_query_port_telemetry_v2_req {
  * NSM Type-1 cmd 0x15 — Query Port Telemetry Capabilities request.
  */
 struct nsm_query_port_telemetry_caps_req {
-	struct nsm_common_req hdr;
-	uint16_t port_index; /* target port, 1-based */
+	struct nsm_common_req hdr; /* no request data: data_size == 0 */
 } __attribute__((packed));
 
 /** @struct nsm_query_port_telemetry_caps_resp
@@ -934,11 +933,12 @@ struct nsm_query_port_telemetry_caps_resp {
 					 * value supported by the responder */
 	uint8_t
 	    max_counter_records_per_resp; /* max records per response page */
-	/* NvU8[32]; for group N, bit ((N-1) % 8) of byte ((N-1) / 8) set =>
-	 * group N supported. E.g. group 1 -> byte 0, bit 0; group 9 (Optical
-	 * Module) -> byte 1, bit 0.
+	/* NvU8[32]; for group N, bit (N % 8) of byte (N / 8) set => group N
+	 * supported. E.g. group 1 -> byte 0, bit 1; group 9 (Optical Module)
+	 * -> byte 1, bit 1.
 	 */
 	uint8_t supported_groups_bitmask[32];
+	uint8_t reserved[2]; /* 0 from responder, ignored by requester */
 } __attribute__((packed));
 
 #ifdef ENABLE_SYSTEM_GUID
@@ -2039,26 +2039,27 @@ int encode_query_port_telemetry_v2_resp(uint8_t instance_id, uint8_t cc,
 
 /** @brief Encode Query Port Telemetry Capabilities request (cmd 0x15).
  *
+ * The request carries no data (data_size == 0).
+ *
  * @param[in]  instance_id  NSM instance ID
- * @param[in]  port_index   Target port index (1-based)
  * @param[out] msg          Output NSM message buffer (caller allocates)
  * @return NSM_SW_SUCCESS on success
  * @return NSM_SW_ERROR_NULL if msg is NULL
  */
 int encode_query_port_telemetry_caps_req(uint8_t instance_id,
-					 uint16_t port_index,
 					 struct nsm_msg *msg);
 
 /** @brief Decode Query Port Telemetry Capabilities request (cmd 0x15).
  *
  * @param[in]  msg          Incoming NSM message
  * @param[in]  msg_len      Message length in bytes
- * @param[out] port_index   Target port index (1-based)
  * @return NSM_SW_SUCCESS on success
+ * @return NSM_SW_ERROR_NULL if msg is NULL
  * @return NSM_SW_ERROR_LENGTH on truncated message
+ * @return NSM_SW_ERROR_DATA if data_size != 0
  */
 int decode_query_port_telemetry_caps_req(const struct nsm_msg *msg,
-					 size_t msg_len, uint16_t *port_index);
+					 size_t msg_len);
 
 /** @brief Decode Query Port Telemetry Capabilities response (cmd 0x15).
  *

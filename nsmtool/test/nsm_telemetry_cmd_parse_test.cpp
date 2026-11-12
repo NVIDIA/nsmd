@@ -5164,7 +5164,7 @@ TEST(NsmTelemetryCmdParse, QueryPortTelemetryCapabilities_CreateRequest)
 {
     CLI::App app;
     setupTelemetryCommands(app);
-    parseSubcmdArgs(app, "QueryPortTelemetryCapabilities", {"-p", "4"});
+    parseSubcmdArgs(app, "QueryPortTelemetryCapabilities", {});
     auto& cmd =
         commands[telemetryCommandIndex(app, "QueryPortTelemetryCapabilities")];
 
@@ -5172,26 +5172,24 @@ TEST(NsmTelemetryCmdParse, QueryPortTelemetryCapabilities_CreateRequest)
     EXPECT_EQ(rc, NSM_SW_SUCCESS);
     ASSERT_EQ(request.size(),
               sizeof(nsm_msg_hdr) + sizeof(nsm_query_port_telemetry_caps_req));
-    uint16_t portIndex = 0;
-    ASSERT_EQ(decode_query_port_telemetry_caps_req(
-                  reinterpret_cast<const nsm_msg*>(request.data()),
-                  request.size(), &portIndex),
-              NSM_SW_SUCCESS);
-    EXPECT_EQ(portIndex, 4);
+    ASSERT_EQ(
+        decode_query_port_telemetry_caps_req(
+            reinterpret_cast<const nsm_msg*>(request.data()), request.size()),
+        NSM_SW_SUCCESS);
 }
 
 TEST(NsmTelemetryCmdParse, QueryPortTelemetryCapabilities_ParseResponse)
 {
     CLI::App app;
     setupTelemetryCommands(app);
-    parseSubcmdArgs(app, "QueryPortTelemetryCapabilities", {"-p", "4"});
+    parseSubcmdArgs(app, "QueryPortTelemetryCapabilities", {});
     auto& cmd =
         commands[telemetryCommandIndex(app, "QueryPortTelemetryCapabilities")];
 
-    // Groups 1, 3, 5, 7 (byte 0) and 9 (byte 1, bit 0) supported.
+    // Groups 1, 3, 5, 7 (byte 0, bits 1/3/5/7) and 9 (byte 1, bit 1).
     uint8_t bitmask[32] = {};
-    bitmask[0] = 0x55;
-    bitmask[1] = 0x01;
+    bitmask[0] = 0xAA;
+    bitmask[1] = 0x02;
     std::vector<uint8_t> buf(
         sizeof(nsm_msg_hdr) + sizeof(nsm_query_port_telemetry_caps_resp), 0);
     ASSERT_EQ(encode_query_port_telemetry_caps_resp(

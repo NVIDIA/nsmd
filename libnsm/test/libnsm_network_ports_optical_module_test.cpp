@@ -419,7 +419,7 @@ TEST(OpticalModuleCodec, EncodeQueryPortTelemetryV2Resp_StampsNetworkPortType)
 
 TEST(OpticalModuleCodec, EncodeQueryPortTelemetryCapsReq_NullMsg)
 {
-	auto rc = encode_query_port_telemetry_caps_req(0, 1, nullptr);
+	auto rc = encode_query_port_telemetry_caps_req(0, nullptr);
 	EXPECT_EQ(rc, NSM_SW_ERROR_NULL);
 }
 
@@ -427,7 +427,7 @@ TEST(OpticalModuleCodec, EncodeQueryPortTelemetryCapsReq_PackFail)
 {
 	std::vector<uint8_t> buf(4096, 0);
 	auto *msg = reinterpret_cast<nsm_msg *>(buf.data());
-	auto rc = encode_query_port_telemetry_caps_req(kBadIid, 1, msg);
+	auto rc = encode_query_port_telemetry_caps_req(kBadIid, msg);
 	EXPECT_NE(rc, NSM_SW_SUCCESS);
 }
 
@@ -436,53 +436,47 @@ TEST(OpticalModuleCodec, DecodeQueryPortTelemetryCapsReq_RoundTrip)
 	std::vector<uint8_t> buf(
 	    sizeof(nsm_msg_hdr) + sizeof(nsm_query_port_telemetry_caps_req), 0);
 	auto *msg = reinterpret_cast<nsm_msg *>(buf.data());
-	auto rc = encode_query_port_telemetry_caps_req(0, 3, msg);
+	auto rc = encode_query_port_telemetry_caps_req(0, msg);
 	ASSERT_EQ(rc, NSM_SW_SUCCESS);
 
-	uint16_t portIndex = 0;
-	rc = decode_query_port_telemetry_caps_req(msg, buf.size(), &portIndex);
+	// Spec: no request data.
+	EXPECT_EQ(sizeof(nsm_query_port_telemetry_caps_req),
+		  sizeof(nsm_common_req));
+	auto *req =
+	    reinterpret_cast<nsm_query_port_telemetry_caps_req *>(msg->payload);
+	EXPECT_EQ(req->hdr.data_size, 0);
+
+	rc = decode_query_port_telemetry_caps_req(msg, buf.size());
 	EXPECT_EQ(rc, NSM_SW_SUCCESS);
-	EXPECT_EQ(portIndex, 3);
 }
 
-TEST(OpticalModuleCodec, DecodeQueryPortTelemetryCapsReq_NullParams)
+TEST(OpticalModuleCodec, DecodeQueryPortTelemetryCapsReq_NullMsg)
 {
-	std::vector<uint8_t> buf(
-	    sizeof(nsm_msg_hdr) + sizeof(nsm_query_port_telemetry_caps_req), 0);
-	auto *msg = reinterpret_cast<nsm_msg *>(buf.data());
-	uint16_t portIndex = 0;
-	EXPECT_EQ(decode_query_port_telemetry_caps_req(nullptr, buf.size(),
-						       &portIndex),
+	EXPECT_EQ(decode_query_port_telemetry_caps_req(nullptr, 64),
 		  NSM_SW_ERROR_NULL);
-	EXPECT_EQ(
-	    decode_query_port_telemetry_caps_req(msg, buf.size(), nullptr),
-	    NSM_SW_ERROR_NULL);
 }
 
 TEST(OpticalModuleCodec, DecodeQueryPortTelemetryCapsReq_TooShort)
 {
 	std::vector<uint8_t> buf(sizeof(nsm_msg_hdr), 0);
 	auto *msg = reinterpret_cast<nsm_msg *>(buf.data());
-	uint16_t portIndex = 0;
-	auto rc =
-	    decode_query_port_telemetry_caps_req(msg, buf.size(), &portIndex);
+	auto rc = decode_query_port_telemetry_caps_req(msg, buf.size());
 	EXPECT_EQ(rc, NSM_SW_ERROR_LENGTH);
 }
 
-TEST(OpticalModuleCodec, DecodeQueryPortTelemetryCapsReq_DataSizeTooSmall)
+TEST(OpticalModuleCodec, DecodeQueryPortTelemetryCapsReq_NonZeroDataSize)
 {
 	std::vector<uint8_t> buf(
 	    sizeof(nsm_msg_hdr) + sizeof(nsm_query_port_telemetry_caps_req), 0);
 	auto *msg = reinterpret_cast<nsm_msg *>(buf.data());
-	auto rc = encode_query_port_telemetry_caps_req(0, 1, msg);
+	auto rc = encode_query_port_telemetry_caps_req(0, msg);
 	ASSERT_EQ(rc, NSM_SW_SUCCESS);
 
 	auto *req =
 	    reinterpret_cast<nsm_query_port_telemetry_caps_req *>(msg->payload);
-	req->hdr.data_size = 0;
+	req->hdr.data_size = 2;
 
-	uint16_t portIndex = 0;
-	rc = decode_query_port_telemetry_caps_req(msg, buf.size(), &portIndex);
+	rc = decode_query_port_telemetry_caps_req(msg, buf.size());
 	EXPECT_EQ(rc, NSM_SW_ERROR_DATA);
 }
 
@@ -519,11 +513,11 @@ TEST(OpticalModuleCodec, QueryPortTelemetryCapsResp_RoundTrip_FullBitmask)
 				 0);
 	auto *msg = reinterpret_cast<nsm_msg *>(buf.data());
 
-	// groups 1-8 -> byte 0 = 0xFF; group 9 (Optical Module) -> byte 1 bit
-	// 0.
+	// Group N -> bit (N % 8) of byte (N / 8): groups 1-7 -> byte 0 =
+	// 0xFE; groups 8, 9 (Optical Module) -> byte 1 bits 0, 1.
 	uint8_t bitmask[32] = {};
-	bitmask[0] = 0xFF;
-	bitmask[1] = 0x01;
+	bitmask[0] = 0xFE;
+	bitmask[1] = 0x03;
 
 	auto rc = encode_query_port_telemetry_caps_resp(
 	    0, NSM_SUCCESS, ERR_NULL, NSM_PORT_TELEMETRY_GROUP_OPTICAL_MODULE,
@@ -544,7 +538,7 @@ TEST(OpticalModuleCodec, QueryPortTelemetryCapsResp_RoundTrip_FullBitmask)
 	// Full 32-byte round trip, not just the first byte -- this is the
 	// regression check for the single-byte -> NvU8[32] widening.
 	EXPECT_EQ(0, std::memcmp(decodedBitmask, bitmask, sizeof(bitmask)));
-	EXPECT_EQ(decodedBitmask[1] & 0x01, 0x01); // group 9 bit set
+	EXPECT_EQ(decodedBitmask[1] & 0x02, 0x02); // group 9 bit set
 }
 
 TEST(OpticalModuleCodec, QueryPortTelemetryCapsResp_ErrorCc_EncodesReasonCode)
@@ -709,4 +703,26 @@ TEST(OpticalModuleCodec, DecodeBiasScaling_NullParams)
 		  NSM_SW_ERROR_NULL);
 	EXPECT_EQ(decode_optical_module_bias_scaling_record(&data, 1, nullptr),
 		  NSM_SW_ERROR_NULL);
+}
+
+TEST(OpticalModuleCodec, QueryPortTelemetryCapsResp_DataSizeIs36)
+{
+	// Spec: 1 + 1 + 32 bitmask + 2 reserved = 36 bytes of response data.
+	EXPECT_EQ(sizeof(nsm_query_port_telemetry_caps_resp) -
+		      sizeof(nsm_common_resp),
+		  36u);
+
+	std::vector<uint8_t> buf(sizeof(nsm_msg_hdr) +
+				     sizeof(nsm_query_port_telemetry_caps_resp),
+				 0xAA);
+	auto *msg = reinterpret_cast<nsm_msg *>(buf.data());
+	uint8_t bitmask[32] = {};
+	ASSERT_EQ(encode_query_port_telemetry_caps_resp(
+		      0, NSM_SUCCESS, ERR_NULL, 9, 32, bitmask, msg),
+		  NSM_SW_SUCCESS);
+	auto *resp = reinterpret_cast<nsm_query_port_telemetry_caps_resp *>(
+	    msg->payload);
+	EXPECT_EQ(le16toh(resp->hdr.data_size), 36);
+	EXPECT_EQ(resp->reserved[0], 0);
+	EXPECT_EQ(resp->reserved[1], 0);
 }

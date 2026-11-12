@@ -650,21 +650,14 @@ class QueryPortTelemetryCapabilities : public CommandInterface
     explicit QueryPortTelemetryCapabilities(const char* type, const char* name,
                                             CLI::App* app) :
         CommandInterface(type, name, app)
-    {
-        auto g = app->add_option_group(
-            "Required", "Query Port Telemetry Capabilities (Type 1 cmd 0x15)");
-        g->add_option("-p,--portNum", portIndex,
-                      "Port index on the network port (1-based)");
-        g->require_option(1);
-    }
+    {}
 
     std::pair<int, std::vector<uint8_t>> createRequestMsg() override
     {
         std::vector<uint8_t> requestMsg(
             sizeof(nsm_msg_hdr) + sizeof(nsm_query_port_telemetry_caps_req));
         auto request = reinterpret_cast<nsm_msg*>(requestMsg.data());
-        auto rc = encode_query_port_telemetry_caps_req(instanceId, portIndex,
-                                                       request);
+        auto rc = encode_query_port_telemetry_caps_req(instanceId, request);
         return {rc, requestMsg};
     }
 
@@ -688,15 +681,14 @@ class QueryPortTelemetryCapabilities : public CommandInterface
         }
 
         ordered_json result;
-        result["Port Index"] = portIndex;
         result["Max Supported Group ID"] = maxSupportedGroupId;
         result["Max Counter Records Per Response"] = maxCounterRecordsPerResp;
 
         ordered_json supportedGroups = ordered_json::array();
         for (int groupId = 1; groupId <= maxSupportedGroupId; ++groupId)
         {
-            int byteIdx = (groupId - 1) / 8;
-            int bitIdx = (groupId - 1) % 8;
+            int byteIdx = groupId / 8;
+            int bitIdx = groupId % 8;
             if (supportedGroupsBitmask[byteIdx] & (1u << bitIdx))
             {
                 supportedGroups.push_back(groupId);
@@ -705,9 +697,6 @@ class QueryPortTelemetryCapabilities : public CommandInterface
         result["Supported Groups"] = std::move(supportedGroups);
         nsmtool::helper::DisplayInJson(result);
     }
-
-  private:
-    uint16_t portIndex = 0;
 };
 
 class QueryPortCharacteristics : public CommandInterface

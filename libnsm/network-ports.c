@@ -2870,7 +2870,6 @@ int encode_query_port_telemetry_v2_resp(uint8_t instance_id, uint8_t cc,
 }
 
 int encode_query_port_telemetry_caps_req(uint8_t instance_id,
-					 uint16_t port_index,
 					 struct nsm_msg *msg)
 {
 	if (msg == NULL) {
@@ -2890,16 +2889,15 @@ int encode_query_port_telemetry_caps_req(uint8_t instance_id,
 	struct nsm_query_port_telemetry_caps_req *req =
 	    (struct nsm_query_port_telemetry_caps_req *)msg->payload;
 	req->hdr.command = NSM_QUERY_PORT_TELEMETRY_CAPABILITIES;
-	req->hdr.data_size = sizeof(*req) - sizeof(req->hdr);
-	req->port_index = htole16(port_index);
+	req->hdr.data_size = 0;
 
 	return NSM_SW_SUCCESS;
 }
 
 int decode_query_port_telemetry_caps_req(const struct nsm_msg *msg,
-					 size_t msg_len, uint16_t *port_index)
+					 size_t msg_len)
 {
-	if (msg == NULL || port_index == NULL) {
+	if (msg == NULL) {
 		return NSM_SW_ERROR_NULL;
 	}
 
@@ -2911,11 +2909,9 @@ int decode_query_port_telemetry_caps_req(const struct nsm_msg *msg,
 	const struct nsm_query_port_telemetry_caps_req *req =
 	    (const struct nsm_query_port_telemetry_caps_req *)msg->payload;
 
-	if (req->hdr.data_size < sizeof(*req) - sizeof(struct nsm_common_req)) {
+	if (req->hdr.data_size != 0) {
 		return NSM_SW_ERROR_DATA;
 	}
-
-	*port_index = le16toh(req->port_index);
 
 	return NSM_SW_SUCCESS;
 }
@@ -2997,6 +2993,7 @@ int encode_query_port_telemetry_caps_resp(
 	resp->max_counter_records_per_resp = max_counter_records_per_resp;
 	memcpy(resp->supported_groups_bitmask, supported_groups_bitmask,
 	       sizeof(resp->supported_groups_bitmask));
+	memset(resp->reserved, 0, sizeof(resp->reserved));
 
 	return NSM_SW_SUCCESS;
 }
