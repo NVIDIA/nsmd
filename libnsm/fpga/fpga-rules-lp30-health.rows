@@ -1,0 +1,104 @@
+# LP30 FPGA board health: PLL locks, the user clock frequency and the uptime from the board-health snapshot.
+# gen-fpga-rules.py turns this file into fpga-rules-lp30-health.c.
+
+part health
+include fpga-rules-lp30.rows
+
+# Board-health registers: format, capture (a read takes a new snapshot), board status, clock status, frequency and live uptime seconds
+const BH_FORMAT 0x00
+const BH_CAPTURE 0x04
+const BH_BOARD_STATUS_LO 0x10
+const BH_CLOCK_STATUS 0x18
+const BH_CLOCK_FREQ_HZ 0x1c
+const BH_UPTIME_SECONDS 0x38
+const BH_SIGNATURE 0x31544c48
+# BOARD_STATUS_LO bit 0 main PLL lock, bit 1 FPGA ready, tile PLL locks from bit 3, tile presence from bit 15
+const BH_MAIN_PLL 0x1
+const BH_FPGA_READY 0x2
+# CLOCK_STATUS bit 3 the frequency window has a measurement, bit 4 it is recent, bits 1 and 2 describe the reference count difference
+const BH_FREQUENCY_READY_FRESH 0x18
+# CAPTURE bit 30 the snapshot holds the PCIe fields
+const BH_PCIE_VALID 0x40000000
+
+# A pending or timed out capture zeroes the status fields, so FPGA ready and frequency ready gate them
+group FPGA_BoardHealth
+  setup
+  read32 board_health BH_FORMAT expect & 0xffffffff == BH_SIGNATURE else end_group unavailable warning
+  read32 board_health BH_CAPTURE capture group
+  read32 board_health BH_BOARD_STATUS_LO capture group
+  read32 board_health BH_CLOCK_STATUS capture group
+  read32 board_health BH_CLOCK_FREQ_HZ capture group
+  read32 board_health BH_UPTIME_SECONDS capture group
+end
+
+rule Main_PLL_Lock
+  kind state
+  group FPGA_BoardHealth
+  word group 4
+  valid_if group 4 w 4 & BH_FPGA_READY == BH_FPGA_READY
+  state BH_MAIN_PLL BH_MAIN_PLL enabled ok
+  state default fault critical
+end
+
+# A tile PLL the FPGA does not report present is absent, else its lock bit decides
+seq tile_pll_lock tile
+  kind state
+  group FPGA_BoardHealth
+  word group 4
+  valid_if group 4 w 4 & BH_FPGA_READY == BH_FPGA_READY
+  state (1<<(15+$tile)) 0 absent ok
+  state (1<<(3+$tile)) (1<<(3+$tile)) enabled ok
+  state default fault critical
+end
+rule Tile_PLL_0_Lock
+  use tile_pll_lock 0
+end
+rule Tile_PLL_1_Lock
+  use tile_pll_lock 1
+end
+rule Tile_PLL_2_Lock
+  use tile_pll_lock 2
+end
+rule Tile_PLL_3_Lock
+  use tile_pll_lock 3
+end
+rule Tile_PLL_4_Lock
+  use tile_pll_lock 4
+end
+rule Tile_PLL_5_Lock
+  use tile_pll_lock 5
+end
+rule Tile_PLL_6_Lock
+  use tile_pll_lock 6
+end
+rule Tile_PLL_7_Lock
+  use tile_pll_lock 7
+end
+rule Tile_PLL_8_Lock
+  use tile_pll_lock 8
+end
+rule Tile_PLL_9_Lock
+  use tile_pll_lock 9
+end
+rule Tile_PLL_10_Lock
+  use tile_pll_lock 10
+end
+rule Tile_PLL_11_Lock
+  use tile_pll_lock 11
+end
+
+# User clock frequency in Hz, published while the snapshot holds the PCIe fields and the measurement is ready and fresh
+rule Clock_Frequency
+  kind numeric frequency
+  group FPGA_BoardHealth
+  decode fixed group 12 width 32 range 0 1000000000
+  run_if group 0 w 4 & BH_PCIE_VALID == BH_PCIE_VALID
+  valid_if group 8 w 4 & BH_FREQUENCY_READY_FRESH == BH_FREQUENCY_READY_FRESH
+end
+
+# Seconds since FPGA configuration, read live so it needs no snapshot
+rule Uptime
+  kind numeric time
+  group FPGA_BoardHealth
+  decode fixed group 16 width 32 range 0 4294967295
+end

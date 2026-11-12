@@ -14,6 +14,7 @@ sources += [
     '../libnsm/fpga/fpga-rules-lp30-pdb.c',
     '../libnsm/fpga/fpga-rules-lp30-dimm.c',
     '../libnsm/fpga/fpga-rules-lp30-sdm.c',
+    '../libnsm/fpga/fpga-rules-lp30-health.c',
 ]
 
 nsmd_headers += ['.', '..']

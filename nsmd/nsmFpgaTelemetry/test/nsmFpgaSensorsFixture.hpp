@@ -5,6 +5,12 @@
 #include "fakeFpga.hpp"
 #include "nsmFpgaSensors.hpp"
 
+#include <boost/asio/io_context.hpp>
+#include <sdbusplus/asio/connection.hpp>
+#include <sdbusplus/asio/object_server.hpp>
+
+#include <memory>
+
 using namespace nsm;
 using namespace ::testing;
 
@@ -20,7 +26,16 @@ inline std::array<uint8_t, 4> wordBytes(uint32_t word)
     }
     return bytes;
 }
+// Object server for entry interfaces, outlives the sensor manager
+struct FpgaObjectServer
+{
+    boost::asio::io_context io;
+    std::shared_ptr<sdbusplus::asio::connection> bus =
+        std::make_shared<sdbusplus::asio::connection>(io);
+    sdbusplus::asio::object_server server{bus};
+};
 struct NsmFpgaSensorsTest :
+    public FpgaObjectServer,
     public Test,
     public utils::DBusTest,
     public SensorManagerTest
@@ -29,7 +44,10 @@ struct NsmFpgaSensorsTest :
     FakeFpga fpga;
     std::vector<std::weak_ptr<NsmFpgaStatus>> statuses;
 
-    NsmFpgaSensorsTest() : SensorManagerTest(devices) {}
+    NsmFpgaSensorsTest() : SensorManagerTest(devices)
+    {
+        ON_CALL(mockManager, getObjServer()).WillByDefault(ReturnRef(server));
+    }
 
     ~NsmFpgaSensorsTest()
     {

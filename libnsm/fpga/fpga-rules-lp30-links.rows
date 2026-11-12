@@ -72,8 +72,10 @@ end
 rule C2C_1_Lane_3_Pcs_Ready
   use link_ready GroqNetV2_reconfig_eth0_mm_B13C_C2C_LOWER_QSFP_0 C2C_Link
 end
+# The Ethernet ports have no lane items, so the map gives their configured lanes
 rule Ethernet_0_Pcs_Ready
   use link_ready Network_reconfig_eth0_mm_B12A_Q2_LOWER_QSFP_200G_LOWER_QSFP Ethernet_Link
+  lanes 4
 end
 rule Ethernet_0_Local_Fault
   use link_fault Network_reconfig_eth0_mm_B12A_Q2_LOWER_QSFP_200G_LOWER_QSFP LINK_LOCAL_FAULT_BIT
@@ -86,6 +88,7 @@ rule Ethernet_0_High_Ber
 end
 rule Ethernet_1_Pcs_Ready
   use link_ready Network_reconfig_eth0_mm_B12A_Q3_LOWER_QSFP_200G_LOWER_QSFP Ethernet_Link
+  lanes 4
 end
 rule Ethernet_1_Local_Fault
   use link_fault Network_reconfig_eth0_mm_B12A_Q3_LOWER_QSFP_200G_LOWER_QSFP LINK_LOCAL_FAULT_BIT

@@ -26,6 +26,7 @@ fs = import('fs')
 if fs.exists('fpga/fpga-tables.h')
     libnsm_sources += files(
         'fpga/fpga-rules-lp30-dimm.c',
+        'fpga/fpga-rules-lp30-health.c',
         'fpga/fpga-rules-lp30-links.c',
         'fpga/fpga-rules-lp30-optics.c',
         'fpga/fpga-rules-lp30-pdb.c',

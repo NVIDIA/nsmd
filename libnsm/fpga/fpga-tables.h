@@ -70,6 +70,7 @@ enum nsm_fpga_vector {
 	NSM_FPGA_VECTOR_RX_POWER = 2, /* PortOpticalModuleMetrics RX power */
 	NSM_FPGA_VECTOR_TX_FAULT = 3, /* OpticalLaneStatus TxFault */
 	NSM_FPGA_VECTOR_RX_LOS = 4,   /* OpticalLaneStatus RxLossOfSignal */
+	NSM_FPGA_VECTOR_TX_BIAS = 5,  /* PortOpticalModuleMetrics TX bias */
 };
 
 /* Encoding of a numeric field in the capture buffer. FIXED is a bit field of
@@ -107,6 +108,23 @@ struct nsm_fpga_compare {
 	uint32_t value;
 };
 
+/* Multiplier 2^field, the field being the mask bits of one buffer byte */
+struct nsm_fpga_scale_field {
+	uint8_t buffer; /* NONE: no multiplier */
+	uint8_t mask;
+	uint8_t max_exponent; /* a larger field value does not decode */
+	size_t offset;
+};
+
+/* A little-endian field, times scale, that multiplies the value */
+struct nsm_fpga_factor_field {
+	uint8_t buffer; /* NONE: no factor */
+	uint8_t bit_width;
+	bool is_signed;
+	size_t offset;
+	double scale;
+};
+
 struct nsm_fpga_numeric_spec {
 	const char *sensor_type;
 	uint8_t format;
@@ -116,7 +134,10 @@ struct nsm_fpga_numeric_spec {
 	uint8_t bit_width;
 	bool is_signed;
 	double scale;
+	bool per_milliohm; /* read at 1 milliohm, the entry's shunt scales it */
+	struct nsm_fpga_scale_field scale_pow2; /* applied with scale */
 	double bias;
+	struct nsm_fpga_factor_field factor; /* applied after bias */
 	double min_value;
 	double max_value;
 	/* ARRAY rules: element i starts stride_bits * i bits after offset */
@@ -288,6 +309,7 @@ struct nsm_fpga_rule {
 	/* a compare on the group buffer; when it fails the item sends no row
 	   and publishes unavailable this round */
 	struct nsm_fpga_compare run_if;
+	uint8_t lanes; /* configured lanes of a port without lane items, or 0 */
 };
 
 /* One telemetry group: setup rows run once per round before its items and
@@ -316,6 +338,9 @@ struct nsm_fpga_map {
 	size_t station_count;
 	const struct nsm_fpga_part *const *parts;
 	size_t part_count;
+	/* SDM arguments the running image accepts, any other faults the bank */
+	const uint32_t *sdm_arguments;
+	size_t sdm_argument_count;
 };
 
 /** @brief The P0 map, generated from its rows file. */
@@ -401,7 +426,9 @@ bool nsm_fpga_decode_element(const struct nsm_fpga_numeric_spec *spec,
 
 /** @brief True when a word op on the SDM mailbox station is allowed by its
  *  policy: reads only at offsets 8, 20, 24, 32; writes at offset 0 a length-1
- *  header for code 0x19 or 0x18, at offset 4 the value 1 or an argument-less
+ *  header for code 0x19 or 0x18, at offset 4 a sensor-mask-1 argument for
+ *  location 0 to 5, 7, 8 or 10 (location << 16 | 1), one voltage channel
+ *  bit for channels 2 to 7 or 9, or an argument-less
  *  header for code 0x10, 0x12 or 0x13; every write mask 0xf. Anything else
  *  faults the station and fences the grant, so it must never be sent. */
 bool nsm_fpga_sdm_word_legal(uint8_t op, uint64_t address, uint32_t value,
@@ -410,8 +437,9 @@ bool nsm_fpga_sdm_word_legal(uint8_t op, uint64_t address, uint32_t value,
 /** @brief True when a planned word op is legal for its station in this map:
  *  the station exists, the mask is 0xf, and either the address is aligned
  *  inside the station window (plain word station) or it satisfies the SDM
- *  mailbox policy. A planned word that fails this would fault the station, so
- *  the caller must log it and never publish it. */
+ *  mailbox policy with an argument the map lists. A planned word that fails
+ * this would fault the station, so the caller must log it and never publish it.
+ */
 bool nsm_fpga_word_legal(const struct nsm_fpga_map *map, uint8_t station,
 			 uint8_t op, uint64_t address, uint32_t value,
 			 uint8_t mask);

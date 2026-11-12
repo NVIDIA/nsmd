@@ -1157,6 +1157,15 @@ TEST(fpgaNegative, nsm_fpga_rule_valid)
 	bad.valid_if = {NSM_FPGA_BUF_ITEM, NSM_FPGA_CMP_EQ, 5, 0, 0xff, 1};
 	EXPECT_FALSE(nsm_fpga_rule_valid(map, &bad));
 	bad = rule;
+	bad.numeric.scale_pow2 = {NSM_FPGA_BUF_GROUP, 0, 2, 12};
+	EXPECT_FALSE(nsm_fpga_rule_valid(map, &bad));
+	bad.numeric.scale_pow2 = {NSM_FPGA_BUF_GROUP, 0x18, 17, 12};
+	EXPECT_FALSE(nsm_fpga_rule_valid(map, &bad));
+	bad.numeric.scale_pow2 = {NSM_FPGA_BUF_WORD, 0x18, 2, 12};
+	EXPECT_FALSE(nsm_fpga_rule_valid(map, &bad));
+	bad.numeric.scale_pow2 = {NSM_FPGA_BUF_GROUP, 0x18, 2, 12};
+	EXPECT_TRUE(nsm_fpga_rule_valid(map, &bad));
+	bad = rule;
 	bad.commands = nullptr;
 	EXPECT_FALSE(nsm_fpga_rule_valid(map, &bad));
 	bad = rule;
@@ -1380,6 +1389,15 @@ TEST(fpgaNegative, nsm_fpga_sdm_word_legal)
 	EXPECT_FALSE(
 	    nsm_fpga_sdm_word_legal(NSM_FPGA_OP_WRITE32, 4, 0x00000011, 0xf));
 	EXPECT_FALSE(nsm_fpga_sdm_word_legal(NSM_FPGA_OP_WRITE32, 8, 1, 0xf));
+	/* locations 6, 9 and above 10, two channel bits, channels 1, 8 and 10
+	 */
+	for (const uint32_t argument :
+	     {0x00060001u, 0x00090001u, 0x000b0001u, 0xffff0001u, 0x00010002u,
+	      0x0000000cu, 0x00000100u, 0x00000400u, 0x00000005u, 0x00040004u,
+	      0x00000000u}) {
+		EXPECT_FALSE(nsm_fpga_sdm_word_legal(NSM_FPGA_OP_WRITE32, 4,
+						     argument, 0xf));
+	}
 }
 
 TEST(fpgaNegative, nsm_fpga_word_legal)

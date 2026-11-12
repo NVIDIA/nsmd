@@ -288,7 +288,7 @@ TEST_F(NsmFpgaDiscoveryCheckTest, DigestCheckAcceptsOnlyThePlatformDigest)
                             response.size());
     EXPECT_FALSE(check.passed());
     EXPECT_EQ(check.getExpectedDigest(), expected);
-    EXPECT_STREQ(lp30Map().name, "P0 ibc1 schema 13");
+    EXPECT_STREQ(lp30Map().name, "P0 ibc1 schema 14");
 }
 
 TEST_F(NsmFpgaDiscoveryCheckTest, DigestCheckFailsOnShortReply)
@@ -417,7 +417,7 @@ TEST(FpgaProperties, OptionalReadersAcceptOnlyMatchingTypes)
     EXPECT_EQ(utils::vectorTo256BitHexString(
                   std::vector<uint8_t>(knownDigest.begin(), knownDigest.end()))
                   .substr(0, 10),
-              "0x3072ef68");
+              "0x50df0eb5");
 }
 
 namespace

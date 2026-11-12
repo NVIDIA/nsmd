@@ -63,6 +63,20 @@ void NsmFpgaPortObject::describe(const std::string& type,
     }
 }
 
+void NsmFpgaPortObject::setWidth(size_t lanes)
+{
+    if (lanes == 0)
+    {
+        return;
+    }
+    fixedWidth = lanes;
+    if (!portWidthIntf)
+    {
+        portWidthIntf = std::make_unique<PortWidthIntf>(bus, path.c_str());
+    }
+    refresh();
+}
+
 void NsmFpgaPortObject::addItem(const std::string& item, Role role)
 {
     items[item].role = role;
@@ -150,10 +164,16 @@ void NsmFpgaPortObject::refresh()
         HealthType::OK, HealthType::Warning, HealthType::Critical};
     healthIntf->health(worst < healths.size() ? healths[worst]
                                               : HealthType::Warning);
-    if (portWidthIntf)
+    if (portWidthIntf && lanes > 0)
     {
         portWidthIntf->width(lanes);
         portWidthIntf->activeWidth(activeLanes);
+    }
+    else if (portWidthIntf)
+    {
+        // No lane items: the configured width, all active while the link is up
+        portWidthIntf->width(fixedWidth);
+        portWidthIntf->activeWidth(available && up ? fixedWidth : 0);
     }
     if (!linkFaultIntf)
     {

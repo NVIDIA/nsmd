@@ -1,40 +1,306 @@
-# LP30 power distribution board telemetry: power good of the six rail
-# controllers on the pdb I2C master, one PMBus status word each.
+# LP30 power distribution board telemetry: power good, faults, voltages, temperature, current, input and output power.
 # gen-fpga-rules.py turns this file into fpga-rules-lp30-pdb.c.
 
 part pdb
 include fpga-rules-lp30.rows
 
 # PMBus STATUS_WORD: two bytes, low first; bit 11 is POWER_GOOD#, set while
-# the rail is not good. A rail controller that does not answer leaves the
-# item unavailable and never fences the bank.
+# the rail is not good, bit 5 VOUT_OV_FAULT, bit 4 IOUT_OC_FAULT, bit 3
+# VIN_UV_FAULT and bit 2 TEMPERATURE. A rail controller that does not answer
+# leaves the item unavailable and never fences the bank.
 const PMBUS_STATUS_WORD 0x79
 const PMBUS_POWER_GOOD_N 0x0800
+const PMBUS_VOUT_OV 0x0020
+const PMBUS_IOUT_OC 0x0010
+const PMBUS_VIN_UV 0x0008
+const PMBUS_TEMPERATURE 0x0004
+const PMBUS_READ_VIN 0x88
+const PMBUS_READ_VOUT 0x8b
+const PMBUS_READ_TEMPERATURE_1 0x8d
+const PMBUS_READ_IOUT 0x8c
+const PMBUS_READ_PIN 0x97
+# I_SNS_CFG bits 7:6 hold the current sense range: 01 is 25 mV, 10 is 50 mV
+const XDP712_I_SNS_CFG 0xd5
+const XDP712_SENSE_RANGE 0xc0
+const XDP712_SENSE_25MV 0x40
 
+# pdb-selector registers: CLAIM_RESULT 0 unclaimed, 1 claimed, 2 failed until the FPGA is reconfigured, STATUS bit 4 ready
+const PDB_SEL_STATUS 0x04
+const PDB_SEL_CLAIM_RESULT 0x0c
+const PDB_SEL_READY 0x10
+const PDB_SEL_CLAIMED 1
+
+# The PDB bus is touched only while the selector reports a successful claim
+group PDB
+  setup
+  read32 pdb_selector PDB_SEL_CLAIM_RESULT capture group
+  check pdb_selector group 0 & 0xff <= PDB_SEL_CLAIMED else end_group unavailable warning
+  check pdb_selector group 0 & 0xff == PDB_SEL_CLAIMED else end_group unavailable ok
+  read32 pdb_selector PDB_SEL_STATUS expect & PDB_SEL_READY == PDB_SEL_READY else end_group unavailable warning
+end
+
+# Power good, and Critical health while any fault is set on a good rail
 seq rail_power_good dev
   kind state
   group PDB
-  state PMBUS_POWER_GOOD_N 0 enabled ok
-  state default fault critical
+  state PMBUS_POWER_GOOD_N PMBUS_POWER_GOOD_N fault critical
+  state PMBUS_VOUT_OV PMBUS_VOUT_OV enabled critical
+  state PMBUS_IOUT_OC PMBUS_IOUT_OC enabled critical
+  state PMBUS_VIN_UV PMBUS_VIN_UV enabled critical
+  state PMBUS_TEMPERATURE PMBUS_TEMPERATURE enabled critical
+  state default enabled ok
   xfer i2c_master_pdb $dev w PMBUS_STATUS_WORD r 2
+end
+# One fault bit of the status word: Critical while set
+seq rail_fault dev bit
+  kind state
+  group PDB
+  state $bit $bit enabled critical
+  state default enabled ok
+  xfer i2c_master_pdb $dev w PMBUS_STATUS_WORD r 2
+end
+
+# XDP712 DIRECT readings, value = (raw * 10^-R - b) / m on a signed word
+# Voltage on the 88 V range: m 4653, b 0, R -2
+seq rail_voltage dev cmd
+  kind numeric voltage
+  group PDB
+  decode fixed item 0 width 16 signed scale 100/4653 range 0 88
+  xfer i2c_master_pdb $dev w $cmd r 2 capture item
+end
+# External temperature: m 52, b 14321, R -1
+seq rail_temp dev
+  kind numeric temperature
+  group PDB
+  decode fixed item 0 width 16 signed scale 10/52 bias -14321/52 range -40 150
+  xfer i2c_master_pdb $dev w PMBUS_READ_TEMPERATURE_1 r 2 capture item
+end
+# Current and power read at 1 milliohm and nsmd scales them by the entry's fitted shunt
+# IOUT, m 11582 per milliohm at 25 mV, R -2, item bytes 0-1 are I_SNS_CFG (25 mV x2, 50 mV x4)
+seq rail_current dev
+  kind numeric current
+  group PDB
+  decode fixed item 2 width 16 scale 50/11582 per_milliohm scale_pow2 item 0 XDP712_SENSE_RANGE 2 range 0 400
+  valid_if item 0 & XDP712_SENSE_RANGE >= XDP712_SENSE_25MV
+  xfer i2c_master_pdb $dev w XDP712_I_SNS_CFG r 2 capture item
+  xfer i2c_master_pdb $dev w PMBUS_READ_IOUT r 2 capture item
+end
+# PIN on the 88 V range, m 21054 per milliohm at 25 mV, R -3, same I_SNS_CFG multiplier
+seq rail_power dev
+  kind numeric power
+  group PDB
+  decode fixed item 2 width 16 scale 500/21054 per_milliohm scale_pow2 item 0 XDP712_SENSE_RANGE 2 range 0 35000
+  valid_if item 0 & XDP712_SENSE_RANGE >= XDP712_SENSE_25MV
+  xfer i2c_master_pdb $dev w XDP712_I_SNS_CFG r 2 capture item
+  xfer i2c_master_pdb $dev w PMBUS_READ_PIN r 2 capture item
+end
+# Output power as IOUT times VOUT, the XDP712 has no READ_POUT, item bytes 4-5 are VOUT
+seq rail_output_power dev
+  kind numeric power
+  group PDB
+  decode fixed item 2 width 16 scale 50/11582 per_milliohm scale_pow2 item 0 XDP712_SENSE_RANGE 2 times item 4 16 signed 100/4653 range 0 35000
+  valid_if item 0 & XDP712_SENSE_RANGE >= XDP712_SENSE_25MV
+  xfer i2c_master_pdb $dev w XDP712_I_SNS_CFG r 2 capture item
+  xfer i2c_master_pdb $dev w PMBUS_READ_IOUT r 2 capture item
+  xfer i2c_master_pdb $dev w PMBUS_READ_VOUT r 2 capture item
 end
 
 # Rail controllers in address order: standby, the four LPU groups, run
 rule PDB_Rail_0_Power_Good
   use rail_power_good 0x55
 end
+rule PDB_Rail_0_Under_Voltage
+  use rail_fault 0x55 PMBUS_VIN_UV
+end
+rule PDB_Rail_0_Over_Voltage
+  use rail_fault 0x55 PMBUS_VOUT_OV
+end
+rule PDB_Rail_0_Over_Current
+  use rail_fault 0x55 PMBUS_IOUT_OC
+end
+rule PDB_Rail_0_Over_Temperature
+  use rail_fault 0x55 PMBUS_TEMPERATURE
+end
 rule PDB_Rail_1_Power_Good
   use rail_power_good 0x56
+end
+rule PDB_Rail_1_Under_Voltage
+  use rail_fault 0x56 PMBUS_VIN_UV
+end
+rule PDB_Rail_1_Over_Voltage
+  use rail_fault 0x56 PMBUS_VOUT_OV
+end
+rule PDB_Rail_1_Over_Current
+  use rail_fault 0x56 PMBUS_IOUT_OC
+end
+rule PDB_Rail_1_Over_Temperature
+  use rail_fault 0x56 PMBUS_TEMPERATURE
 end
 rule PDB_Rail_2_Power_Good
   use rail_power_good 0x57
 end
+rule PDB_Rail_2_Under_Voltage
+  use rail_fault 0x57 PMBUS_VIN_UV
+end
+rule PDB_Rail_2_Over_Voltage
+  use rail_fault 0x57 PMBUS_VOUT_OV
+end
+rule PDB_Rail_2_Over_Current
+  use rail_fault 0x57 PMBUS_IOUT_OC
+end
+rule PDB_Rail_2_Over_Temperature
+  use rail_fault 0x57 PMBUS_TEMPERATURE
+end
 rule PDB_Rail_3_Power_Good
   use rail_power_good 0x58
+end
+rule PDB_Rail_3_Under_Voltage
+  use rail_fault 0x58 PMBUS_VIN_UV
+end
+rule PDB_Rail_3_Over_Voltage
+  use rail_fault 0x58 PMBUS_VOUT_OV
+end
+rule PDB_Rail_3_Over_Current
+  use rail_fault 0x58 PMBUS_IOUT_OC
+end
+rule PDB_Rail_3_Over_Temperature
+  use rail_fault 0x58 PMBUS_TEMPERATURE
 end
 rule PDB_Rail_4_Power_Good
   use rail_power_good 0x59
 end
+rule PDB_Rail_4_Under_Voltage
+  use rail_fault 0x59 PMBUS_VIN_UV
+end
+rule PDB_Rail_4_Over_Voltage
+  use rail_fault 0x59 PMBUS_VOUT_OV
+end
+rule PDB_Rail_4_Over_Current
+  use rail_fault 0x59 PMBUS_IOUT_OC
+end
+rule PDB_Rail_4_Over_Temperature
+  use rail_fault 0x59 PMBUS_TEMPERATURE
+end
 rule PDB_Rail_5_Power_Good
   use rail_power_good 0x5a
+end
+rule PDB_Rail_5_Under_Voltage
+  use rail_fault 0x5a PMBUS_VIN_UV
+end
+rule PDB_Rail_5_Over_Voltage
+  use rail_fault 0x5a PMBUS_VOUT_OV
+end
+rule PDB_Rail_5_Over_Current
+  use rail_fault 0x5a PMBUS_IOUT_OC
+end
+rule PDB_Rail_5_Over_Temperature
+  use rail_fault 0x5a PMBUS_TEMPERATURE
+end
+rule PDB_Rail_0_Input_Voltage
+  use rail_voltage 0x55 PMBUS_READ_VIN
+end
+rule PDB_Rail_0_Output_Voltage
+  use rail_voltage 0x55 PMBUS_READ_VOUT
+end
+rule PDB_Rail_0_Temp
+  use rail_temp 0x55
+end
+rule PDB_Rail_1_Input_Voltage
+  use rail_voltage 0x56 PMBUS_READ_VIN
+end
+rule PDB_Rail_1_Output_Voltage
+  use rail_voltage 0x56 PMBUS_READ_VOUT
+end
+rule PDB_Rail_1_Temp
+  use rail_temp 0x56
+end
+rule PDB_Rail_2_Input_Voltage
+  use rail_voltage 0x57 PMBUS_READ_VIN
+end
+rule PDB_Rail_2_Output_Voltage
+  use rail_voltage 0x57 PMBUS_READ_VOUT
+end
+rule PDB_Rail_2_Temp
+  use rail_temp 0x57
+end
+rule PDB_Rail_3_Input_Voltage
+  use rail_voltage 0x58 PMBUS_READ_VIN
+end
+rule PDB_Rail_3_Output_Voltage
+  use rail_voltage 0x58 PMBUS_READ_VOUT
+end
+rule PDB_Rail_3_Temp
+  use rail_temp 0x58
+end
+rule PDB_Rail_4_Input_Voltage
+  use rail_voltage 0x59 PMBUS_READ_VIN
+end
+rule PDB_Rail_4_Output_Voltage
+  use rail_voltage 0x59 PMBUS_READ_VOUT
+end
+rule PDB_Rail_4_Temp
+  use rail_temp 0x59
+end
+rule PDB_Rail_5_Input_Voltage
+  use rail_voltage 0x5a PMBUS_READ_VIN
+end
+rule PDB_Rail_5_Output_Voltage
+  use rail_voltage 0x5a PMBUS_READ_VOUT
+end
+rule PDB_Rail_5_Temp
+  use rail_temp 0x5a
+end
+rule PDB_Rail_0_Current
+  use rail_current 0x55
+end
+rule PDB_Rail_0_Input_Power
+  use rail_power 0x55
+end
+rule PDB_Rail_0_Output_Power
+  use rail_output_power 0x55
+end
+rule PDB_Rail_1_Current
+  use rail_current 0x56
+end
+rule PDB_Rail_1_Input_Power
+  use rail_power 0x56
+end
+rule PDB_Rail_1_Output_Power
+  use rail_output_power 0x56
+end
+rule PDB_Rail_2_Current
+  use rail_current 0x57
+end
+rule PDB_Rail_2_Input_Power
+  use rail_power 0x57
+end
+rule PDB_Rail_2_Output_Power
+  use rail_output_power 0x57
+end
+rule PDB_Rail_3_Current
+  use rail_current 0x58
+end
+rule PDB_Rail_3_Input_Power
+  use rail_power 0x58
+end
+rule PDB_Rail_3_Output_Power
+  use rail_output_power 0x58
+end
+rule PDB_Rail_4_Current
+  use rail_current 0x59
+end
+rule PDB_Rail_4_Input_Power
+  use rail_power 0x59
+end
+rule PDB_Rail_4_Output_Power
+  use rail_output_power 0x59
+end
+rule PDB_Rail_5_Current
+  use rail_current 0x5a
+end
+rule PDB_Rail_5_Input_Power
+  use rail_power 0x5a
+end
+rule PDB_Rail_5_Output_Power
+  use rail_output_power 0x5a
 end

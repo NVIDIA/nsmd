@@ -119,6 +119,9 @@ static bool compare_well_formed(const struct nsm_fpga_compare *compare)
 	       compare->width <= 4;
 }
 
+static bool sdm_argument_in_map(const struct nsm_fpga_map *map,
+				uint64_t address, uint32_t value);
+
 bool nsm_fpga_commands_valid(const struct nsm_fpga_map *map,
 			     const struct nsm_fpga_command *commands,
 			     size_t count)
@@ -160,7 +163,11 @@ bool nsm_fpga_commands_valid(const struct nsm_fpga_map *map,
 					    ? NSM_FPGA_OP_READ32
 					    : NSM_FPGA_OP_WRITE32,
 					cmd->u.csr.address, cmd->u.csr.value,
-					0xf)) {
+					0xf) ||
+				    (cmd->op == NSM_FPGA_OP_WRITE32 &&
+				     !sdm_argument_in_map(map,
+							  cmd->u.csr.address,
+							  cmd->u.csr.value))) {
 					return false;
 				}
 			} else if (!word || !word_in_station(
@@ -271,11 +278,33 @@ static bool array_well_formed(const struct nsm_fpga_rule *rule)
 	}
 	if (spec->element_count == 0 || spec->stride_bits == 0 ||
 	    spec->vector == NSM_FPGA_VECTOR_NONE ||
-	    spec->vector > NSM_FPGA_VECTOR_RX_LOS) {
+	    spec->vector > NSM_FPGA_VECTOR_TX_BIAS) {
 		return false;
 	}
 	return (spec->stride_bits % 8) == 0 ||
 	       spec->format == NSM_FPGA_FORMAT_FIXED;
+}
+
+/* A scale field names a buffer byte, its bits and a small exponent bound */
+static bool scale_field_well_formed(const struct nsm_fpga_scale_field *field)
+{
+	if (field->buffer == NSM_FPGA_BUF_NONE) {
+		return true;
+	}
+	return (field->buffer == NSM_FPGA_BUF_ITEM ||
+		field->buffer == NSM_FPGA_BUF_GROUP) &&
+	       field->mask != 0 && field->max_exponent <= 16;
+}
+
+static bool factor_field_well_formed(const struct nsm_fpga_factor_field *field)
+{
+	if (field->buffer == NSM_FPGA_BUF_NONE) {
+		return true;
+	}
+	return (field->buffer == NSM_FPGA_BUF_ITEM ||
+		field->buffer == NSM_FPGA_BUF_GROUP) &&
+	       field->bit_width > 0 && field->bit_width <= 32 &&
+	       isfinite(field->scale);
 }
 
 /* A STATE rule has a state map; no other kind does */
@@ -303,7 +332,10 @@ bool nsm_fpga_rule_valid(const struct nsm_fpga_map *map,
 		return false;
 	}
 	if (!identity_fields_valid(rule) || !array_well_formed(rule) ||
-	    !states_well_formed(rule) || !compare_well_formed(&rule->run_if) ||
+	    !states_well_formed(rule) ||
+	    !scale_field_well_formed(&rule->numeric.scale_pow2) ||
+	    !factor_field_well_formed(&rule->numeric.factor) ||
+	    !compare_well_formed(&rule->run_if) ||
 	    (rule->run_if.buffer != NSM_FPGA_BUF_NONE &&
 	     rule->run_if.buffer != NSM_FPGA_BUF_GROUP)) {
 		return false;
@@ -451,6 +483,64 @@ static int64_t sign_extend(uint64_t raw, unsigned bits)
 	return (int64_t)((raw ^ sign) - sign);
 }
 
+/* The 2^field multiplier of a scale field, 1 when the spec has none */
+static bool scale_multiplier(const struct nsm_fpga_scale_field *field,
+			     const uint8_t *item, size_t item_len,
+			     const uint8_t *group, size_t group_len,
+			     double *multiplier)
+{
+	*multiplier = 1.0;
+	if (field->buffer == NSM_FPGA_BUF_NONE) {
+		return true;
+	}
+	const uint8_t *buffer = NULL;
+	size_t length = 0;
+	uint64_t raw = 0;
+	if (field->mask == 0 || field->max_exponent > 16 ||
+	    !select_buffer(field->buffer, item, item_len, group, group_len,
+			   &buffer, &length) ||
+	    !read_word(buffer, length, field->offset, 1, &raw)) {
+		return false;
+	}
+	unsigned shift = 0;
+	while (((field->mask >> shift) & 1u) == 0) {
+		++shift;
+	}
+	const unsigned exponent = ((unsigned)raw & field->mask) >> shift;
+	if (exponent > field->max_exponent) {
+		return false;
+	}
+	*multiplier = (double)(1u << exponent);
+	return true;
+}
+
+/* The factor of a spec, 1 when it has none */
+static bool factor_value(const struct nsm_fpga_factor_field *field,
+			 const uint8_t *item, size_t item_len,
+			 const uint8_t *group, size_t group_len, double *factor)
+{
+	*factor = 1.0;
+	if (field->buffer == NSM_FPGA_BUF_NONE) {
+		return true;
+	}
+	const uint8_t *buffer = NULL;
+	size_t length = 0;
+	uint64_t raw = 0;
+	if (!factor_field_well_formed(field) ||
+	    !select_buffer(field->buffer, item, item_len, group, group_len,
+			   &buffer, &length) ||
+	    !read_word(buffer, length, field->offset,
+		       ((size_t)field->bit_width + 7) / 8, &raw)) {
+		return false;
+	}
+	raw &= ((uint64_t)1 << field->bit_width) - 1;
+	const double decoded = field->is_signed
+				   ? (double)sign_extend(raw, field->bit_width)
+				   : (double)raw;
+	*factor = decoded * field->scale;
+	return true;
+}
+
 /* Decode the field at byte offset of the spec's buffer into value; a FIXED
    field starts bit_shift bits into the word read there */
 static bool decode_at(const struct nsm_fpga_numeric_spec *spec, size_t offset,
@@ -495,7 +585,17 @@ static bool decode_at(const struct nsm_fpga_numeric_spec *spec, size_t offset,
 	default:
 		return false;
 	}
-	decoded = decoded * spec->scale + spec->bias;
+	double multiplier = 1.0;
+	if (!scale_multiplier(&spec->scale_pow2, item, item_len, group,
+			      group_len, &multiplier)) {
+		return false;
+	}
+	double factor = 1.0;
+	if (!factor_value(&spec->factor, item, item_len, group, group_len,
+			  &factor)) {
+		return false;
+	}
+	decoded = (decoded * spec->scale * multiplier + spec->bias) * factor;
 	if (!isfinite(decoded) ||
 	    (!isnan(spec->min_value) && decoded < spec->min_value) ||
 	    (!isnan(spec->max_value) && decoded > spec->max_value)) {
@@ -620,6 +720,38 @@ bool nsm_fpga_decode_element(const struct nsm_fpga_numeric_spec *spec,
 			 item, item_len, group, group_len, value);
 }
 
+/* SDM, core and transceiver temperature masks, and internal voltage channels */
+static bool sdm_argument_legal(uint32_t value)
+{
+	/* one bit per channel: 2 to 7 and 9 */
+	if (value != 0 && (value & ~0x000002fcu) == 0 &&
+	    (value & (value - 1)) == 0) {
+		return true;
+	}
+	if ((value & 0xffffu) != 0x0001u) {
+		return false;
+	}
+	const uint32_t location = value >> 16;
+	return location <= 5 || location == 7 || location == 8 ||
+	       location == 10;
+}
+
+/* An SDM argument write passes only when the running image accepts it */
+static bool sdm_argument_in_map(const struct nsm_fpga_map *map,
+				uint64_t address, uint32_t value)
+{
+	if (address != 4 || !sdm_argument_legal(value)) {
+		return true;
+	}
+	for (size_t i = 0;
+	     map->sdm_arguments != NULL && i < map->sdm_argument_count; ++i) {
+		if (map->sdm_arguments[i] == value) {
+			return true;
+		}
+	}
+	return false;
+}
+
 bool nsm_fpga_sdm_word_legal(uint8_t op, uint64_t address, uint32_t value,
 			     uint8_t mask)
 {
@@ -648,7 +780,7 @@ bool nsm_fpga_sdm_word_legal(uint8_t op, uint64_t address, uint32_t value,
 	}
 	if (address == 4) {
 		/* the argument after a header, or an argument-less header */
-		if (value == 0x00000001u) {
+		if (sdm_argument_legal(value)) {
 			return true;
 		}
 		if (length != 0) {
@@ -677,7 +809,9 @@ bool nsm_fpga_word_legal(const struct nsm_fpga_map *map, uint8_t station,
 		const uint8_t word_op = op == NSM_FPGA_OP_READ32
 					    ? NSM_FPGA_OP_READ32
 					    : NSM_FPGA_OP_WRITE32;
-		return nsm_fpga_sdm_word_legal(word_op, address, value, mask);
+		return nsm_fpga_sdm_word_legal(word_op, address, value, mask) &&
+		       (word_op != NSM_FPGA_OP_WRITE32 ||
+			sdm_argument_in_map(map, address, value));
 	}
 	if (target->kind != NSM_FPGA_STATION_WORD) {
 		return false;
