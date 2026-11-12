@@ -1,0 +1,56 @@
+description: >
+    OEM decorator interface exposing whether the in-band NVIDIA GPU driver
+    is currently loaded on the GPU (reported out-of-band by BMC telemetry).
+
+    This interface is attached to the GPU's `Item.Accelerator` inventory
+    object by the BMC-side publisher that owns GPU telemetry. The
+    specific GPU is identified by the object path on which this interface
+    is placed.
+
+    Qualifier: this interface is OEM-only and must not be assumed to be
+    present on non-NVIDIA GPU inventory objects. The published value
+    reflects the last known driver-loaded state as seen by the BMC-side
+    publisher; the mechanism by which the publisher obtains that
+    information is a publisher-side implementation detail and is not
+    exposed here.
+
+    Consumers:
+      - bmcweb, which projects `DriverState` into the OEM-namespaced
+        `Oem.Nvidia.DriverLoaded` boolean field of the Redfish
+        `ProcessorMetrics` resource for the corresponding Processor,
+        mapping `Loaded` to `true`, `NotLoaded` to `false`, and
+        `Unknown` to JSON `null`.
+      - Any component that must gate "driver-dependent" telemetry
+        (such as `PState`) on whether the driver is actually loaded.
+
+    `Unknown` is projected as JSON `null` on Redfish and must be published
+    whenever the current driver-loaded state cannot be confirmed (for
+    example collection failure, GPU offline, not yet polled).
+properties:
+    - name: DriverState
+      type: enum[self.DriverStateType]
+      default: Unknown
+      description: >
+          The currently-known driver-loaded state of the GPU. The
+          consumer publishing this property is responsible for keeping
+          it fresh; stale values must be replaced with `Unknown` once
+          the last-known reading falls outside the publisher's freshness
+          window.
+
+enumerations:
+    - name: DriverStateType
+      description: >
+          Known driver-loaded states a GPU may be in, as observed by the
+          BMC-side publisher.
+      values:
+        - name: Unknown
+          description: >
+              The driver-loaded state is not known. This is used for
+              collection failures, a GPU that is offline, and a GPU that
+              has not yet been polled.
+        - name: NotLoaded
+          description: >
+              The GPU driver is confirmed not loaded by the publisher.
+        - name: Loaded
+          description: >
+              The GPU driver is confirmed loaded by the publisher.

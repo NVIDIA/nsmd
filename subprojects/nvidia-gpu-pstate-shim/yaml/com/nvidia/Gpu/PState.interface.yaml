@@ -1,0 +1,85 @@
+description: >
+    OEM decorator interface exposing the current performance state (P-state)
+    of an NVIDIA GPU.
+
+    This interface is attached to the GPU's `Item.Accelerator` inventory
+    object by the BMC-side publisher that owns GPU telemetry. The
+    specific GPU is identified by the object path on which this interface
+    is placed.
+
+    Qualifier: this interface is OEM-only and must not be assumed to be
+    present on non-NVIDIA GPU inventory objects.
+
+    Consumers:
+      - bmcweb, which projects `PState` into the OEM-namespaced
+        `Oem.Nvidia.PState` field of the Redfish `ProcessorMetrics`
+        resource for the corresponding Processor.
+      - Local telemetry forwarders (for example the shared-memory
+        Redfish-metric exporter) that mirror this property into other
+        transports.
+
+    `Unknown` and `NotApplicable` are both projected as JSON `null` on
+    Redfish. The distinction is kept internal so that consumers can
+    attribute a `null` to either "value is not yet known" or "value is
+    semantically unavailable because the driver is not loaded".
+properties:
+    - name: PState
+      type: enum[self.PStateType]
+      default: Unknown
+      description: >
+          The GPU's current performance state. The consumer publishing
+          this property is responsible for keeping it fresh; stale values
+          must be replaced with `Unknown` once the last-known reading
+          falls outside the publisher's freshness window.
+
+enumerations:
+    - name: PStateType
+      description: >
+          Performance-state values that the GPU may report. Encodings
+          other than those listed here must be collapsed to `Unknown` by
+          the publisher.
+      values:
+        - name: Unknown
+          description: >
+              The current P-state is not known. This is used for
+              collection failures, a GPU that is offline, a GPU that has
+              not yet been polled, and any encoding the publisher is
+              unable to decode or is outside the defined range.
+        - name: NotApplicable
+          description: >
+              A P-state is semantically unavailable on this GPU in its
+              current state (for example because the driver is confirmed
+              not loaded). Distinguished from `Unknown` so that consumers
+              can tell "value missing" from "value does not apply".
+        - name: P0
+          description: Performance state P0.
+        - name: P1
+          description: Performance state P1.
+        - name: P2
+          description: Performance state P2.
+        - name: P3
+          description: Performance state P3.
+        - name: P4
+          description: Performance state P4.
+        - name: P5
+          description: Performance state P5.
+        - name: P6
+          description: Performance state P6.
+        - name: P7
+          description: Performance state P7.
+        - name: P8
+          description: Performance state P8.
+        - name: P9
+          description: Performance state P9.
+        - name: P10
+          description: Performance state P10.
+        - name: P11
+          description: Performance state P11.
+        - name: P12
+          description: Performance state P12.
+        - name: P13
+          description: Performance state P13.
+        - name: P14
+          description: Performance state P14.
+        - name: P15
+          description: Performance state P15.
