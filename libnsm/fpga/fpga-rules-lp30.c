@@ -45,6 +45,8 @@ static const struct nsm_fpga_station stations_p0[] = {
     {35, NSM_FPGA_STATION_WORD, 0x5000200, 0x500080f},
     {36, NSM_FPGA_STATION_WORD, 0x5000200, 0x500080f},
     {37, NSM_FPGA_STATION_SDM, 0, 0x23},
+    {71, NSM_FPGA_STATION_WORD, 0, 0x3b},
+    {72, NSM_FPGA_STATION_WORD, 0, 0xf},
 };
 
 extern const struct nsm_fpga_part nsm_fpga_part_pdb;
@@ -52,6 +54,7 @@ extern const struct nsm_fpga_part nsm_fpga_part_sdm;
 extern const struct nsm_fpga_part nsm_fpga_part_dimm;
 extern const struct nsm_fpga_part nsm_fpga_part_links;
 extern const struct nsm_fpga_part nsm_fpga_part_optics;
+extern const struct nsm_fpga_part nsm_fpga_part_health;
 
 static const struct nsm_fpga_part *const parts_p0[] = {
     &nsm_fpga_part_pdb,
@@ -59,7 +62,10 @@ static const struct nsm_fpga_part *const parts_p0[] = {
     &nsm_fpga_part_dimm,
     &nsm_fpga_part_links,
     &nsm_fpga_part_optics,
+    &nsm_fpga_part_health,
 };
+
+static const uint32_t sdm_arguments_p0[] = {1, 0x10001, 0x20001, 0x30001, 0x40001, 0x50001, 0x70001, 0x80001, 0xa0001, 4, 8, 0x10, 0x20, 0x40, 0x80, 0x200};
 
 static const struct nsm_fpga_map map_p0 = {
     .window = {2, 0x1000, 0x1020, 0x1040, 0x1060, 0x10a0, 0x10e0},
@@ -67,6 +73,8 @@ static const struct nsm_fpga_map map_p0 = {
     .station_count = sizeof(stations_p0) / sizeof(stations_p0[0]),
     .parts = parts_p0,
     .part_count = sizeof(parts_p0) / sizeof(parts_p0[0]),
+    .sdm_arguments = sdm_arguments_p0,
+    .sdm_argument_count = sizeof(sdm_arguments_p0) / sizeof(sdm_arguments_p0[0]),
 };
 
 const struct nsm_fpga_map *nsm_fpga_map_p0(void)

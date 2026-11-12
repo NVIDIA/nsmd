@@ -80,6 +80,7 @@ VECTORS = {
     "rx_power": "NSM_FPGA_VECTOR_RX_POWER",
     "tx_fault": "NSM_FPGA_VECTOR_TX_FAULT",
     "rx_los": "NSM_FPGA_VECTOR_RX_LOS",
+    "tx_bias": "NSM_FPGA_VECTOR_TX_BIAS",
 }
 I2C_FLAGS = {"start": 0x2, "stop": 0x4, "nack": 0x8}
 ROW_OPS = (
@@ -181,6 +182,7 @@ class Rule:
         self.fields = []
         self.valid_if = Compare()
         self.run_if = Compare()
+        self.lanes = 0
         self.rows = []
         self.cleanup = []
 
@@ -206,6 +208,7 @@ class Parser:
         self.part_name = None
         self.parts = []
         self.window = None
+        self.sdm_arguments = []
         self.line_no = 0
 
     def fail(self, message):
@@ -357,6 +360,8 @@ class Parser:
                         self.fail("window takes type and six addresses")
                 elif head == "part":
                     self.parts.append(toks[1])
+                elif head == "sdm_argument":
+                    self.sdm_arguments.append(self.integer(toks[1], {}))
                 else:
                     self.fail("unexpected " + head + " in map")
             else:
@@ -448,6 +453,14 @@ class Parser:
             rule.valid_if, _ = self.compare(toks, 1, env)
         elif head == "run_if":
             rule.run_if, _ = self.compare(toks, 1, env)
+        elif head == "lanes":
+            rule.lanes = self.integer(toks[1], env)
+            if not 0 < rule.lanes < 256:
+                self.fail("lanes takes 1 to 255")
+        elif head == "withheld":
+            # a run_if that never holds: mask 0 never equals 1
+            rule.run_if = Compare()
+            rule.run_if.buffer, rule.run_if.width, rule.run_if.value = "group", 1, 1
         else:
             self.fail("unexpected " + head)
 
@@ -460,6 +473,9 @@ class Parser:
             if key == "signed":
                 spec["signed"] = True
                 i += 1
+            elif key == "per_milliohm":
+                spec["per_milliohm"] = True
+                i += 1
             elif key == "range":
                 spec["min"] = float(self.value(toks[i + 1], env))
                 spec["max"] = float(self.value(toks[i + 2], env))
@@ -470,6 +486,23 @@ class Parser:
             elif key in ("shift", "width", "count", "stride"):
                 spec[key] = self.integer(toks[i + 1], env)
                 i += 2
+            elif key == "scale_pow2":
+                if toks[i + 1] not in ("item", "group"):
+                    self.fail("scale_pow2 expects item or group")
+                spec[key] = (toks[i + 1], self.integer(toks[i + 2], env),
+                             self.integer(toks[i + 3], env),
+                             self.integer(toks[i + 4], env))
+                i += 5
+            elif key == "times":
+                if toks[i + 1] not in ("item", "group") or toks[i + 4] not in (
+                        "signed", "unsigned"):
+                    self.fail("times expects item|group offset bits "
+                              "signed|unsigned scale")
+                spec[key] = (toks[i + 1], self.integer(toks[i + 2], env),
+                             self.integer(toks[i + 3], env),
+                             toks[i + 4] == "signed",
+                             float(self.value(toks[i + 5], env)))
+                i += 6
             else:
                 self.fail("unexpected " + key + " in decode")
         return spec
@@ -725,6 +758,8 @@ class Emitter:
             parts.append(".identity_count = " + self.count(fields))
         if not rule.run_if.empty():
             parts.append(".run_if = " + rule.run_if.emit())
+        if rule.lanes:
+            parts.append(".lanes = %d" % rule.lanes)
         return "{" + ",\n     ".join(parts) + "}"
 
     def numeric(self, rule):
@@ -746,8 +781,21 @@ class Emitter:
                 parts.append(".is_signed = true")
             if "scale" in spec:
                 parts.append(".scale = %r" % spec["scale"])
+            if spec.get("per_milliohm"):
+                parts.append(".per_milliohm = true")
+            if "scale_pow2" in spec:
+                b, o, m, e = spec["scale_pow2"]
+                parts.append(".scale_pow2 = {.buffer = %s, .mask = %s, "
+                             ".max_exponent = %d, .offset = %d}"
+                             % (BUFFERS[b], hexs(m), e, o))
             if spec.get("bias"):
                 parts.append(".bias = %r" % spec["bias"])
+            if "times" in spec:
+                b, o, w, sg, sc = spec["times"]
+                parts.append(".factor = {.buffer = %s, .bit_width = %d, "
+                             ".is_signed = %s, .offset = %d, .scale = %r}"
+                             % (BUFFERS[b], w, "true" if sg else "false", o,
+                                sc))
             if "min" in spec:
                 parts.append(".min_value = %r" % spec["min"])
                 parts.append(".max_value = %r" % spec["max"])
@@ -802,6 +850,11 @@ class Emitter:
                 self.out.append("    &nsm_fpga_part_%s," % part)
             self.out.append("};")
             self.out.append("")
+        if p.sdm_arguments:
+            self.out.append("static const uint32_t sdm_arguments_%s[] = {%s};"
+                            % (name, ", ".join(hexs(a) for a in
+                                               p.sdm_arguments)))
+            self.out.append("")
         w = p.window
         self.out.append("static const struct nsm_fpga_map map_%s = {" % name)
         self.out.append("    .window = {%d, %s, %s, %s, %s, %s, %s},"
@@ -814,6 +867,10 @@ class Emitter:
             self.out.append("    .parts = parts_%s," % name)
             self.out.append("    .part_count = %s," % self.count(
                 "parts_" + name))
+        if p.sdm_arguments:
+            self.out.append("    .sdm_arguments = sdm_arguments_%s," % name)
+            self.out.append("    .sdm_argument_count = %s," % self.count(
+                "sdm_arguments_" + name))
         self.out.append("};")
         self.out.append("")
         self.out.append("const struct nsm_fpga_map *nsm_fpga_map_%s(void)"

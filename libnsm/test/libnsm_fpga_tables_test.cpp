@@ -27,7 +27,7 @@ TEST(fpgaTables, mapP0IsBoundToItsIdentity)
 	EXPECT_EQ(p0->window.control_write, 0x1000u);
 	EXPECT_EQ(p0->window.status, 0x10a0u);
 	EXPECT_EQ(p0->window.compact, 0x10e0u);
-	EXPECT_EQ(p0->station_count, 38u);
+	EXPECT_EQ(p0->station_count, 40u);
 }
 
 TEST(fpgaTables, stationBySelectorFindsEachStationKind)
@@ -56,6 +56,25 @@ TEST(fpgaTables, findRuleAndFindGroupRejectUnknownNames)
 	EXPECT_EQ(nsm_fpga_find_rule(p0, nullptr), nullptr);
 }
 
+/* True when a row writes an SDM argument the map does not list */
+static bool unlistedSdmArgument(const nsm_fpga_map *map,
+				const nsm_fpga_command &cmd)
+{
+	const auto *station = nsm_fpga_station_by_selector(map, cmd.station);
+	if (station == nullptr || station->kind != NSM_FPGA_STATION_SDM ||
+	    cmd.op != NSM_FPGA_OP_WRITE32 || cmd.u.csr.address != 4 ||
+	    ((cmd.u.csr.value & 0xffffu) != 1u &&
+	     (cmd.u.csr.value & ~0x2fcu) != 0)) {
+		return false;
+	}
+	for (size_t i = 0; i < map->sdm_argument_count; ++i) {
+		if (map->sdm_arguments[i] == cmd.u.csr.value) {
+			return false;
+		}
+	}
+	return true;
+}
+
 TEST(fpgaTables, ruleValidAndWordLegalAcceptEveryRowOfEveryPart)
 {
 	const auto *p0 = nsm_fpga_map_p0();
@@ -73,17 +92,24 @@ TEST(fpgaTables, ruleValidAndWordLegalAcceptEveryRowOfEveryPart)
 		}
 		for (size_t i = 0; i < part->rule_count; ++i) {
 			const auto &rule = part->rules[i];
-			EXPECT_TRUE(nsm_fpga_rule_valid(p0, &rule))
+			bool unlisted = false;
+			for (size_t c = 0; c < rule.command_count; ++c) {
+				unlisted |=
+				    unlistedSdmArgument(p0, rule.commands[c]);
+			}
+			/* a rule the running image cannot serve is refused */
+			EXPECT_EQ(nsm_fpga_rule_valid(p0, &rule), !unlisted)
 			    << rule.name;
 			EXPECT_EQ(nsm_fpga_find_rule(p0, rule.name), &rule);
 			for (size_t c = 0; c < rule.command_count; ++c) {
 				const auto &cmd = rule.commands[c];
 				if (cmd.op == NSM_FPGA_OP_READ32 ||
 				    cmd.op == NSM_FPGA_OP_WRITE32) {
-					EXPECT_TRUE(nsm_fpga_word_legal(
-					    p0, cmd.station, cmd.op,
-					    cmd.u.csr.address, cmd.u.csr.value,
-					    0xf))
+					EXPECT_EQ(nsm_fpga_word_legal(
+						      p0, cmd.station, cmd.op,
+						      cmd.u.csr.address,
+						      cmd.u.csr.value, 0xf),
+						  !unlistedSdmArgument(p0, cmd))
 					    << rule.name << " row " << c;
 				}
 			}
@@ -702,6 +728,23 @@ TEST(fpgaTables, sdmWordLegalMirrorsThePolicy)
 	    nsm_fpga_sdm_word_legal(NSM_FPGA_OP_WRITE32, 0, 0x00001018u, 0xf));
 	EXPECT_TRUE(
 	    nsm_fpga_sdm_word_legal(NSM_FPGA_OP_WRITE32, 4, 0x00000001u, 0xf));
+	/* sensor mask 1 at the core and transceiver locations is allowed */
+	for (const uint32_t location : {1u, 2u, 3u, 4u, 5u, 7u, 8u, 10u}) {
+		EXPECT_TRUE(nsm_fpga_sdm_word_legal(
+		    NSM_FPGA_OP_WRITE32, 4, (location << 16) | 1u, 0xf));
+	}
+	/* internal voltage channels 2 to 7 and 9 are allowed */
+	for (const uint32_t mask :
+	     {0x004u, 0x008u, 0x010u, 0x020u, 0x040u, 0x080u, 0x200u}) {
+		EXPECT_TRUE(
+		    nsm_fpga_sdm_word_legal(NSM_FPGA_OP_WRITE32, 4, mask, 0xf));
+	}
+	/* other locations and other sensor masks are rejected */
+	for (const uint32_t argument : {0x00060001u, 0x00090001u, 0x000b0001u,
+					0x00000002u, 0x00010003u}) {
+		EXPECT_FALSE(nsm_fpga_sdm_word_legal(NSM_FPGA_OP_WRITE32, 4,
+						     argument, 0xf));
+	}
 	/* the argument-less codes keep the single offset-4 header write */
 	EXPECT_TRUE(
 	    nsm_fpga_sdm_word_legal(NSM_FPGA_OP_WRITE32, 4, 0x07000010u, 0xf));
@@ -787,7 +830,43 @@ bool modelField(const nsm_fpga_numeric_spec &spec, const uint8_t *bytes,
 			      ? (double)(int16_t)swapped
 			      : (double)swapped;
 	}
-	decoded = decoded * spec.scale + spec.bias;
+	double multiplier = 1.0;
+	const auto &pow2 = spec.scale_pow2;
+	if (pow2.buffer != NSM_FPGA_BUF_NONE) {
+		/* the model is called with one buffer as both item and group */
+		if (pow2.mask == 0 || pow2.offset >= length) {
+			return false;
+		}
+		const unsigned low = pow2.mask & (~pow2.mask + 1u);
+		const unsigned exponent =
+		    (bytes[pow2.offset] & pow2.mask) / low;
+		if (exponent > pow2.max_exponent) {
+			return false;
+		}
+		multiplier = std::ldexp(1.0, (int)exponent);
+	}
+	double factor = 1.0;
+	const auto &times = spec.factor;
+	if (times.buffer != NSM_FPGA_BUF_NONE) {
+		const size_t bytesWide = (times.bit_width + 7u) / 8u;
+		if (times.bit_width == 0 || times.bit_width > 32 ||
+		    times.offset > length ||
+		    bytesWide > length - times.offset) {
+			return false;
+		}
+		uint64_t word = 0;
+		for (size_t i = 0; i < bytesWide; ++i) {
+			word |= (uint64_t)bytes[times.offset + i] << (8 * i);
+		}
+		word &= ((uint64_t)1 << times.bit_width) - 1;
+		int64_t signedWord = (int64_t)word;
+		if (times.is_signed &&
+		    (word & ((uint64_t)1 << (times.bit_width - 1))) != 0) {
+			signedWord -= (int64_t)1 << times.bit_width;
+		}
+		factor = (double)signedWord * times.scale;
+	}
+	decoded = (decoded * spec.scale * multiplier + spec.bias) * factor;
 	if (!std::isfinite(decoded) ||
 	    (!std::isnan(spec.min_value) && decoded < spec.min_value) ||
 	    (!std::isnan(spec.max_value) && decoded > spec.max_value)) {

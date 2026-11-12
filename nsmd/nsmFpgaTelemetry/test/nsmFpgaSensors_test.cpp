@@ -4,6 +4,7 @@
 #include "nsmFpgaSensorsFixture.hpp"
 
 #include <cmath>
+#include <limits>
 
 TEST_F(NsmFpgaSensorsTest, SessionsAreNonzeroAndIncrease)
 {
@@ -167,9 +168,73 @@ TEST_F(NsmFpgaSensorsTest, GroupEndedBySetupPublishesTheStateOnEveryItem)
               FpgaOperationalStatusIntf::StateType::Absent);
     EXPECT_EQ(b->operationalStatusIntf->state(),
               FpgaOperationalStatusIntf::StateType::Absent);
-    // The group's state is not a decoded reading of the item
-    EXPECT_FALSE(a->availabilityIntf->available());
+    // A decided group state is a reading of the state object
+    EXPECT_TRUE(a->availabilityIntf->available());
+    EXPECT_TRUE(b->availabilityIntf->available());
     EXPECT_TRUE(controller->sessionOpen());
+    // The next round ends the same way and the state object stays Absent
+    auto again = group->update(makeDevice());
+    EXPECT_EQ(a->operationalStatusIntf->state(),
+              FpgaOperationalStatusIntf::StateType::Absent);
+    EXPECT_TRUE(a->operationalStatusIntf->functional());
+    EXPECT_TRUE(a->availabilityIntf->available());
+}
+
+TEST_F(NsmFpgaSensorsTest, GroupEndedUnavailableLeavesItemsUnavailable)
+{
+    auto status = makeStatus(true);
+    auto controller = std::make_shared<NsmFpgaController>(status);
+    static const nsm_fpga_command setup[] = {
+        {.op = NSM_FPGA_OP_READ32,
+         .station = 29,
+         .capture = NSM_FPGA_BUF_GROUP,
+         .u = {.csr = {0x05000400ULL, 0}},
+         .expect = {.mask = 0x7, .value = 0},
+         .on_expect_fail = NSM_FPGA_END_GROUP,
+         .group_state = NSM_FPGA_STATE_UNAVAILABLE_OFFLINE}};
+    static const nsm_fpga_group definition{
+        .name = "Test_Group", .setup = setup, .setup_count = 1};
+    auto group = std::make_shared<NsmFpgaGroup>("Test_Group");
+    group->bind(controller, &definition);
+    auto a = makeState("Test_State", status, controller, &stateRule);
+    group->addItem(a);
+    auto coro = group->update(makeDevice());
+    EXPECT_EQ(a->operationalStatusIntf->state(),
+              FpgaOperationalStatusIntf::StateType::UnavailableOffline);
+    EXPECT_FALSE(a->availabilityIntf->available());
+    // An undecided end keeps the group at its own interval
+    EXPECT_FALSE(group->isSettled());
+}
+
+TEST_F(NsmFpgaSensorsTest, AbsentGroupIsCheckedAtTheRoundRobinLimit)
+{
+    auto status = makeStatus(true);
+    auto controller = std::make_shared<NsmFpgaController>(status);
+    static const nsm_fpga_command setup[] = {
+        {.op = NSM_FPGA_OP_READ32,
+         .station = 29,
+         .capture = NSM_FPGA_BUF_GROUP,
+         .u = {.csr = {0x05000400ULL, 0}},
+         .expect = {.mask = 0x7, .value = 0},
+         .on_expect_fail = NSM_FPGA_END_GROUP,
+         .group_state = NSM_FPGA_STATE_ABSENT}};
+    static const nsm_fpga_group definition{
+        .name = "Test_Group", .setup = setup, .setup_count = 1};
+    auto group = std::make_shared<NsmFpgaGroup>("Test_Group");
+    group->bind(controller, &definition);
+    group->addItem(
+        makeState("Test_State", status, controller, &stateRule, 2000000));
+    auto coro = group->update(makeDevice());
+    EXPECT_TRUE(group->isSettled());
+    const uint64_t now = NsmFpgaController::nowUsec();
+    // Past the item's 2 s interval but inside the round robin limit
+    EXPECT_FALSE(group->needsUpdate(now + 3000000));
+    EXPECT_TRUE(group->needsUpdate(now + RR_REFRESH_LIMIT_IN_USEC + 1));
+    // A present module ends the next round normally and restores the pace
+    fpga.words[0x05000400ULL] = 0;
+    auto present = group->update(makeDevice());
+    EXPECT_FALSE(group->isSettled());
+    EXPECT_TRUE(group->needsUpdate(NsmFpgaController::nowUsec() + 3000000));
 }
 
 TEST_F(NsmFpgaSensorsTest, UnavailableBankMakesEveryGroupItemUnavailable)
@@ -534,11 +599,29 @@ TEST_F(NsmFpgaSensorsTest, NumericSensorScalesTheWord)
 {
     EXPECT_EQ(NsmFpgaSensor::unitForSensorType("temperature"),
               SensorUnit::DegreesC);
+    EXPECT_EQ(NsmFpgaSensor::unitForSensorType("frequency"), SensorUnit::Hertz);
     EXPECT_EQ(NsmFpgaSensor::unitForSensorType("pressure"), std::nullopt);
     EXPECT_DOUBLE_EQ(NsmFpgaSensor::decode(numericRule, wordBytes(85)).value(),
                      42.5);
     // Above the rule's maximum the reading is invalid
     EXPECT_EQ(NsmFpgaSensor::decode(numericRule, wordBytes(1000)),
+              std::nullopt);
+    // A field of the group buffer decodes from the buffer passed for the group
+    nsm_fpga_rule groupRule = numericRule;
+    groupRule.numeric.buffer = NSM_FPGA_BUF_GROUP;
+    groupRule.numeric.offset = 4;
+    const std::array<uint8_t, 8> group{0, 0, 0, 0, 85, 0, 0, 0};
+    EXPECT_EQ(NsmFpgaSensor::decode(groupRule, wordBytes(85)), std::nullopt);
+    EXPECT_DOUBLE_EQ(
+        NsmFpgaSensor::decode(groupRule, wordBytes(0), group).value(), 42.5);
+    // A per-milliohm reading needs the entry's shunt and is divided by it
+    nsm_fpga_rule shuntRule = numericRule;
+    shuntRule.numeric.per_milliohm = true;
+    EXPECT_EQ(NsmFpgaSensor::decode(shuntRule, wordBytes(20)), std::nullopt);
+    EXPECT_DOUBLE_EQ(
+        NsmFpgaSensor::decode(shuntRule, wordBytes(20), {}, 500).value(), 20.0);
+    // The range applies to the scaled reading
+    EXPECT_EQ(NsmFpgaSensor::decode(shuntRule, wordBytes(85), {}, 100),
               std::nullopt);
 
     auto status = makeStatus(true);
@@ -552,6 +635,48 @@ TEST_F(NsmFpgaSensorsTest, NumericSensorScalesTheWord)
     EXPECT_EQ(fpga.exchanges, 5u);
     EXPECT_EQ(fpga.wordAddress, 0x05000420u);
     EXPECT_EQ(controller->lastError(), "");
+}
+
+TEST_F(NsmFpgaSensorsTest, FrequencyFeedsOperatingSpeed)
+{
+    EXPECT_EQ(NsmFpgaSensor::operatingSpeedMHz(100136908.0), 100u);
+    EXPECT_EQ(NsmFpgaSensor::operatingSpeedMHz(156250000.0), 156u);
+    // No reading or a value that does not fit renders as null
+    EXPECT_EQ(NsmFpgaSensor::operatingSpeedMHz(NAN),
+              std::numeric_limits<uint32_t>::max());
+    EXPECT_EQ(NsmFpgaSensor::operatingSpeedMHz(-1e6),
+              std::numeric_limits<uint32_t>::max());
+
+    nsm_fpga_rule frequencyRule = numericRule;
+    frequencyRule.numeric.sensor_type = "frequency";
+    auto info = makeInfo("Test_Speed", &frequencyRule);
+    info.valueProperty = NsmFpgaSensor::operatingSpeedProperty;
+    auto status = makeStatus(true);
+    auto controller = std::make_shared<NsmFpgaController>(status);
+    NsmFpgaSensor sensor(utils::DBusHandler::getBus(), info, status,
+                         controller);
+    // The item publishes OperatingSpeed in place of a Sensor.Value
+    EXPECT_EQ(sensor.valueObject(), nullptr);
+}
+
+TEST_F(NsmFpgaSensorsTest, TimeRuleIsAMetricValueInSeconds)
+{
+    nsm_fpga_rule timeRule = numericRule;
+    timeRule.numeric.sensor_type = NsmFpgaSensor::timeSensorType;
+    auto status = makeStatus(true);
+    auto controller = std::make_shared<NsmFpgaController>(status);
+    NsmFpgaSensor sensor(utils::DBusHandler::getBus(),
+                         makeInfo("Test_Uptime", &timeRule), status,
+                         controller);
+    // A duration has no Sensor.Value unit, so only the Metric.Value exists
+    EXPECT_EQ(sensor.valueObject(), nullptr);
+    EXPECT_TRUE(std::isnan(sensor.metricReading()));
+    fpga.words[0x05000420ULL] = 85;
+    auto device = makeDevice();
+    auto coro = sensor.update(device);
+    EXPECT_DOUBLE_EQ(sensor.metricReading(), 42.5);
+    sensor.markUnavailable();
+    EXPECT_TRUE(std::isnan(sensor.metricReading()));
 }
 
 TEST_F(NsmFpgaSensorsTest, DisabledStatusBlocksPolling)
@@ -669,6 +794,43 @@ TEST_F(NsmFpgaSensorsTest, IdentityItemPublishesItsFieldsAndReadsOnce)
     EXPECT_EQ(sensor->assetIntf->serialNumber(), "0x0a0b0c0d");
 }
 
+TEST_F(NsmFpgaSensorsTest, EntryInterfacesArePublishedByNameAndBadOnesRejected)
+{
+    auto status = makeStatus(true);
+    auto controller = std::make_shared<NsmFpgaController>(status);
+    auto info = makeInfo("Test_Inventory", &identityRule);
+    info.interfaces = {"xyz.openbmc_project.Test.ItemA",
+                       "xyz.openbmc_project.Test.ItemB"};
+    auto sensor = std::make_shared<NsmFpgaSensor>(utils::DBusHandler::getBus(),
+                                                  info, status, controller);
+    EXPECT_EQ(sensor->itemIntfs.size(), 2U);
+    ASSERT_NE(sensor->assetIntf, nullptr);
+
+    auto bad = makeInfo("Test_Bad_Inventory", &identityRule);
+    bad.interfaces = {"not an interface"};
+    EXPECT_THROW(std::make_shared<NsmFpgaSensor>(utils::DBusHandler::getBus(),
+                                                 bad, status, controller),
+                 sdbusplus::exception::SdBusError);
+}
+
+TEST_F(NsmFpgaSensorsTest, EntryInterfacePropertiesArePublishedOnTheirInterface)
+{
+    auto status = makeStatus(true);
+    auto controller = std::make_shared<NsmFpgaController>(status);
+    auto info = makeInfo("Test_Values_Inventory", &identityRule);
+    info.interfaces = {"xyz.openbmc_project.Test.ItemC"};
+    info.interfaceProperties["xyz.openbmc_project.Test.ItemC"] = {
+        {"Type", std::string("xyz.openbmc_project.Test.ItemC.Types.DC")},
+        {"Width", uint64_t{4}},
+        {"Present", true},
+        {"Media", std::vector<std::string>{"DRAM"}}};
+    auto sensor = std::make_shared<NsmFpgaSensor>(utils::DBusHandler::getBus(),
+                                                  info, status, controller);
+    ASSERT_EQ(sensor->itemIntfs.size(), 1U);
+    EXPECT_EQ(sensor->itemIntfs[0]->get_interface_name(),
+              "xyz.openbmc_project.Test.ItemC");
+}
+
 TEST_F(NsmFpgaSensorsTest, ArrayItemsPublishLaneVectorsOnTheSharedObject)
 {
     auto status = makeStatus(true);
@@ -689,6 +851,7 @@ TEST_F(NsmFpgaSensorsTest, ArrayItemsPublishLaneVectorsOnTheSharedObject)
     auto rxLos = make("Test_Rx_Los", &rxLosRule);
     auto txPower = make("Test_Tx_Power", &txPowerRule);
     auto rxPower = make("Test_Rx_Power", &rxPowerRule);
+    auto txBias = make("Test_Tx_Bias", &txBiasRule);
     // Flags one bit per lane; powers big-endian 16 bit, half a mW per count
     fpga.words[0x05000610ULL] = 0x05;
     fpga.words[0x05000614ULL] = 0x80;
@@ -711,6 +874,9 @@ TEST_F(NsmFpgaSensorsTest, ArrayItemsPublishLaneVectorsOnTheSharedObject)
               (std::vector<double>{0.5, 1.0, 0.5, 1.0}));
     EXPECT_EQ(rxPower->metricsIntf->rxInputPowerMilliWatts(),
               (std::vector<double>{1.5, 2.0, 1.5, 2.0}));
+    EXPECT_EQ(txBias->metricsIntf->txBiasCurrentMilliAmps(),
+              (std::vector<double>{0.5, 1.0, 0.5, 1.0}));
+    EXPECT_EQ(txPower->metricsIntf, txBias->metricsIntf);
     // Items on one object path share its interfaces
     EXPECT_EQ(txPower->metricsIntf, rxPower->metricsIntf);
     EXPECT_EQ(txFault->laneStatusIntf, rxLos->laneStatusIntf);
@@ -849,6 +1015,35 @@ TEST_F(NsmFpgaSensorsTest, LaneItemsWidenTheirPort)
     EXPECT_EQ(lanes[0]->port->width()->activeWidth(), 0u);
 }
 
+TEST_F(NsmFpgaSensorsTest, PortWithoutLanesTakesItsConfiguredWidth)
+{
+    auto status = makeStatus(true);
+    auto controller = std::make_shared<NsmFpgaController>(status);
+    // A rule without lanes leaves the port without a width
+    const std::string bare =
+        "/xyz/openbmc_project/inventory/system/chassis/HGX_FPGA_1/Ports/Ethernet_0";
+    auto plain = makePortItem("Ethernet_0_Pcs_Ready", bare, "LinkStatus",
+                              status, controller, &stateRule);
+    ASSERT_NE(plain->port, nullptr);
+    EXPECT_EQ(plain->port->width(), nullptr);
+    nsm_fpga_rule laneRule = stateRule;
+    laneRule.lanes = 4;
+    const std::string port =
+        "/xyz/openbmc_project/inventory/system/chassis/HGX_FPGA_0/Ports/Ethernet_1";
+    auto link = makePortItem("Ethernet_1_Pcs_Ready", port, "LinkStatus", status,
+                             controller, &laneRule);
+    ASSERT_NE(link->port, nullptr);
+    ASSERT_NE(link->port->width(), nullptr);
+    EXPECT_EQ(link->port->width()->width(), 4u);
+    EXPECT_EQ(link->port->width()->activeWidth(), 0u);
+    // Link up: every configured lane is active
+    link->publish(1);
+    EXPECT_EQ(link->port->width()->width(), 4u);
+    EXPECT_EQ(link->port->width()->activeWidth(), 4u);
+    link->markUnavailable();
+    EXPECT_EQ(link->port->width()->activeWidth(), 0u);
+}
+
 TEST_F(NsmFpgaSensorsTest, RoundLeavesItsRemainingItemsToAnImmediateNextRound)
 {
     auto status = makeStatus(true);
@@ -903,6 +1098,30 @@ TEST_F(NsmFpgaSensorsTest, WordAboveTheRuleRangePublishesNaN)
     EXPECT_DOUBLE_EQ(dbusValue->valueIntf.value(), 42.5);
 }
 
+TEST_F(NsmFpgaSensorsTest, NaNIsPublishedOnlyOnTheChange)
+{
+    auto status = makeStatus(true);
+    auto controller = std::make_shared<NsmFpgaController>(status);
+    NsmFpgaSensor sensor(utils::DBusHandler::getBus(),
+                         makeInfo("Test_Temp_0", &numericRule), status,
+                         controller);
+    auto* dbusValue = dynamic_cast<NsmNumericSensorDbusValue*>(
+        sensor.sensorValue->objects.back().get());
+    ASSERT_NE(dbusValue, nullptr);
+    sensor.markUnavailable();
+    EXPECT_TRUE(std::isnan(dbusValue->valueIntf.value()));
+    // A second unavailable round writes nothing, the marker value stays
+    dbusValue->valueIntf.value(1.0);
+    sensor.markUnavailable();
+    EXPECT_DOUBLE_EQ(dbusValue->valueIntf.value(), 1.0);
+    // After a reading the next unavailable round publishes NaN again
+    fpga.words[0x05000420ULL] = 85;
+    auto good = sensor.update(makeDevice());
+    EXPECT_DOUBLE_EQ(dbusValue->valueIntf.value(), 42.5);
+    sensor.markUnavailable();
+    EXPECT_TRUE(std::isnan(dbusValue->valueIntf.value()));
+}
+
 TEST_F(NsmFpgaSensorsTest, StateWordOutsideItsMapPublishesUnavailableWarning)
 {
     // A state map without a catch all entry: unknown words match nothing
@@ -926,11 +1145,39 @@ TEST_F(NsmFpgaSensorsTest, StateWordOutsideItsMapPublishesUnavailableWarning)
               FpgaOperationalStatusIntf::StateType::UnavailableOffline);
     EXPECT_EQ(sensor->healthIntf->health(),
               FpgaHealthIntf::HealthType::Warning);
-    EXPECT_FALSE(sensor->operationalStatusIntf->functional());
+    // An unreadable state is not a fault of the device
+    EXPECT_TRUE(sensor->operationalStatusIntf->functional());
     fpga.words[0x05000400ULL] = 0x1;
     auto again = sensor->update(device);
     EXPECT_EQ(sensor->operationalStatusIntf->state(),
               FpgaOperationalStatusIntf::StateType::Enabled);
+}
+
+TEST_F(NsmFpgaSensorsTest, CriticalHealthOnAnEnabledStateIsNotFunctional)
+{
+    // A fault bit on a good rail: Enabled with Critical health
+    static const nsm_fpga_state_entry faultStates[] = {
+        {0x7, 2, NSM_FPGA_STATE_ENABLED, NSM_FPGA_HEALTH_CRITICAL},
+        {0x7, 1, NSM_FPGA_STATE_ENABLED, NSM_FPGA_HEALTH_OK}};
+    static const nsm_fpga_rule faultRule{.name = "Fault_State",
+                                         .commands = stateCmds,
+                                         .command_count = 1,
+                                         .kind = NSM_FPGA_RULE_STATE,
+                                         .group = "Test_Group",
+                                         .states = faultStates,
+                                         .state_count = 2};
+    auto status = makeStatus(true);
+    auto controller = std::make_shared<NsmFpgaController>(status);
+    auto sensor = makeState("Fault_State", status, controller, &faultRule);
+    auto device = makeDevice();
+    fpga.words[0x05000400ULL] = 0x2;
+    auto coro = sensor->update(device);
+    EXPECT_EQ(sensor->operationalStatusIntf->state(),
+              FpgaOperationalStatusIntf::StateType::Enabled);
+    EXPECT_FALSE(sensor->operationalStatusIntf->functional());
+    fpga.words[0x05000400ULL] = 0x1;
+    auto again = sensor->update(device);
+    EXPECT_TRUE(sensor->operationalStatusIntf->functional());
 }
 
 TEST_F(NsmFpgaSensorsTest, IdentityBytesThatAreNotTextPublishBlankText)

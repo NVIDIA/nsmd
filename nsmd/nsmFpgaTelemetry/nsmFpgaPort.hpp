@@ -49,6 +49,8 @@ class NsmFpgaPortObject
 
     // Port type and protocol, set by the first item that names them
     void describe(const std::string& type, const std::string& protocol);
+    // Lane count of a port that has no lane items, from its rule
+    void setWidth(size_t lanes);
     // An item joins the port; a lane item widens it
     void addItem(const std::string& item, Role role);
     // The item decoded a state, or lost its reading
@@ -96,6 +98,7 @@ class NsmFpgaPortObject
     sdbusplus::bus_t& bus;
     std::string path;
     bool described = false;
+    size_t fixedWidth = 0;
     std::map<std::string, Entry> items;
     std::unique_ptr<PortIntf> portIntf;
     std::unique_ptr<PortInfoIntf> portInfoIntf;

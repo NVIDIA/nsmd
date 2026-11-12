@@ -3,7 +3,9 @@
 
 #include "nsmFpgaSensors.hpp"
 
+#include "dBusAsyncUtils.hpp"
 #include "nsmDevice.hpp"
+#include "nsmNumericSensor/nsmNumericSensorFactory.hpp"
 
 #include <phosphor-logging/lg2.hpp>
 
@@ -13,6 +15,8 @@
 #include <limits>
 #include <map>
 #include <set>
+#include <string_view>
+#include <type_traits>
 #include <variant>
 
 namespace nsm
@@ -20,6 +24,40 @@ namespace nsm
 
 namespace
 {
+// A number of the entry, nullopt when it is missing or not a number
+template <typename Map>
+std::optional<double> optionalNumber(const Map& properties,
+                                     const std::string& key)
+{
+    const auto it = properties.find(key);
+    if (it == properties.end())
+    {
+        return std::nullopt;
+    }
+    return std::visit([](const auto& value) -> std::optional<double> {
+        using T = std::decay_t<decltype(value)>;
+        if constexpr (std::is_arithmetic_v<T> && !std::is_same_v<T, bool>)
+        {
+            return static_cast<double>(value);
+        }
+        else
+        {
+            return std::nullopt;
+        }
+    }, it->second);
+}
+
+constexpr auto operatingConfigInterface =
+    "xyz.openbmc_project.Inventory.Item.Cpu.OperatingConfig";
+constexpr double hertzPerMegahertz = 1e6;
+// A per-milliohm reading divided by the shunt in milliohms
+constexpr double microOhmsPerMilliOhm = 1000.0;
+// bmcweb renders the type maximum as null
+constexpr uint32_t speedUnknown = std::numeric_limits<uint32_t>::max();
+constexpr auto metricValueInterface = "xyz.openbmc_project.Metric.Value";
+constexpr auto metricSecondsUnit =
+    "xyz.openbmc_project.Metric.Value.Unit.Seconds";
+
 #ifdef NVIDIA_SHMEM
 std::unique_ptr<SMBusSensorBytesConverter>
     shmemConverter(const std::string& sensorType)
@@ -85,8 +123,9 @@ std::shared_ptr<NsmNumericSensorValueAggregate>
         std::make_unique<NsmNumericSensorDbusValue>(
             bus, info.name, spec.sensor_type, unit, info.associations,
             info.physicalContext, nullptr,
-            std::numeric_limits<double>::infinity(), spec.max_value,
-            spec.min_value, nullptr, nullptr));
+            std::numeric_limits<double>::infinity(),
+            info.maxValue.value_or(spec.max_value),
+            info.minValue.value_or(spec.min_value), nullptr, nullptr));
 }
 
 // Text of every identity field of the rule, false when one does not decode
@@ -152,6 +191,10 @@ std::optional<SensorUnit>
     {
         return SensorUnit::Watts;
     }
+    if (sensorType == "frequency")
+    {
+        return SensorUnit::Hertz;
+    }
     return std::nullopt;
 }
 
@@ -212,6 +255,9 @@ void NsmFpgaSensor::publishArray(const std::vector<double>& elements)
         case NSM_FPGA_VECTOR_RX_POWER:
             metricsIntf->rxInputPowerMilliWatts(elements);
             break;
+        case NSM_FPGA_VECTOR_TX_BIAS:
+            metricsIntf->txBiasCurrentMilliAmps(elements);
+            break;
         case NSM_FPGA_VECTOR_TX_FAULT:
             laneStatusIntf->txFault(flags);
             break;
@@ -224,15 +270,39 @@ void NsmFpgaSensor::publishArray(const std::vector<double>& elements)
 }
 
 std::optional<double> NsmFpgaSensor::decode(const nsm_fpga_rule& rule,
-                                            std::span<const uint8_t> capture)
+                                            std::span<const uint8_t> capture,
+                                            std::span<const uint8_t> group,
+                                            uint64_t shuntMicroOhms)
 {
+    auto spec = rule.numeric;
+    if (spec.per_milliohm)
+    {
+        // A per-milliohm reading needs the fitted shunt of the entry
+        if (shuntMicroOhms == 0)
+        {
+            return std::nullopt;
+        }
+        spec.scale *= microOhmsPerMilliOhm /
+                      static_cast<double>(shuntMicroOhms);
+    }
     double value = 0.0;
-    if (!nsm_fpga_decode_numeric(&rule.numeric, capture.data(), capture.size(),
-                                 nullptr, 0, &value))
+    if (!nsm_fpga_decode_numeric(&spec, capture.data(), capture.size(),
+                                 group.data(), group.size(), &value))
     {
         return std::nullopt;
     }
     return value;
+}
+
+uint32_t NsmFpgaSensor::operatingSpeedMHz(double hertz)
+{
+    const double megahertz = std::round(hertz / hertzPerMegahertz);
+    if (!std::isfinite(megahertz) || megahertz < 0 ||
+        megahertz >= std::numeric_limits<uint32_t>::max())
+    {
+        return std::numeric_limits<uint32_t>::max();
+    }
+    return static_cast<uint32_t>(megahertz);
 }
 
 NsmFpgaSensor::NsmFpgaSensor(sdbusplus::bus_t& bus, const FpgaSensorInfo& info,
@@ -240,8 +310,56 @@ NsmFpgaSensor::NsmFpgaSensor(sdbusplus::bus_t& bus, const FpgaSensorInfo& info,
                              std::shared_ptr<NsmFpgaController> controller) :
     NsmObject(info.name, info.type), rule(info.rule),
     objectPath(info.objectPath), status(std::move(status)),
-    controller(std::move(controller)), refreshInterval(info.refreshIntervalUsec)
+    controller(std::move(controller)),
+    refreshInterval(info.refreshIntervalUsec),
+    shuntMicroOhms(info.shuntMicroOhms)
 {
+    auto& objServer = SensorManager::getInstance().getObjServer();
+    for (const auto& name : info.interfaces)
+    {
+        auto intf = objServer.add_interface(objectPath, name);
+        if (const auto values = info.interfaceProperties.find(name);
+            values != info.interfaceProperties.end())
+        {
+            for (const auto& [property, value] : values->second)
+            {
+                std::visit([&](const auto& v) {
+                    using T = std::decay_t<decltype(v)>;
+                    if constexpr (!std::is_same_v<T,
+                                                  sdbusplus::message::unix_fd>)
+                    {
+                        intf->register_property(property, v);
+                    }
+                }, value);
+            }
+        }
+        intf->initialize();
+        itemIntfs.push_back(std::move(intf));
+    }
+    if (rule->kind == NSM_FPGA_RULE_NUMERIC &&
+        info.valueProperty == operatingSpeedProperty &&
+        std::string_view(rule->numeric.sensor_type) == "frequency")
+    {
+        // Only OperatingSpeed, so ProcessorMetrics shows no other field
+        speedIntf = objServer.add_interface(objectPath,
+                                            operatingConfigInterface);
+        speedIntf->register_property(operatingSpeedProperty, speedUnknown);
+        speedIntf->initialize();
+        return;
+    }
+    if (rule->kind == NSM_FPGA_RULE_NUMERIC &&
+        std::string_view(rule->numeric.sensor_type) == timeSensorType)
+    {
+        // A duration has no Sensor.Value unit, it is a Metric.Value in seconds
+        associationIntf = makeAssociations(bus, info);
+        metricIntf = objServer.add_interface(objectPath, metricValueInterface);
+        metricIntf->register_property("Value", metricValue);
+        metricIntf->register_property("MaxValue", rule->numeric.max_value);
+        metricIntf->register_property("MinValue", rule->numeric.min_value);
+        metricIntf->register_property("Unit", std::string(metricSecondsUnit));
+        metricIntf->initialize();
+        return;
+    }
     if (rule->kind == NSM_FPGA_RULE_NUMERIC)
     {
         // Numeric rule: a scaled Sensor.Value, shmem and D-Bus
@@ -272,7 +390,8 @@ NsmFpgaSensor::NsmFpgaSensor(sdbusplus::bus_t& bus, const FpgaSensorInfo& info,
         // Array rule: one per-lane vector, on the metrics or lane status
         const auto vector = rule->numeric.vector;
         if (vector == NSM_FPGA_VECTOR_TX_POWER ||
-            vector == NSM_FPGA_VECTOR_RX_POWER)
+            vector == NSM_FPGA_VECTOR_RX_POWER ||
+            vector == NSM_FPGA_VECTOR_TX_BIAS)
         {
             metricsIntf = sharedInterface<PortOpticalModuleMetricsIntf>(
                 bus, objectPath, created);
@@ -291,6 +410,7 @@ NsmFpgaSensor::NsmFpgaSensor(sdbusplus::bus_t& bus, const FpgaSensorInfo& info,
         port = NsmFpgaPortObject::getOrCreate(bus, objectPath, created);
         portRole = *role;
         port->describe(info.portType, info.portProtocol);
+        port->setWidth(rule->lanes);
         port->addItem(getName(), portRole);
         return;
     }
@@ -352,11 +472,13 @@ void NsmFpgaSensor::publishState(uint8_t state, uint8_t health)
         HealthType::OK, HealthType::Warning, HealthType::Critical};
     const StateType type =
         state < states.size() ? states[state] : StateType::UnavailableOffline;
+    const HealthType healthType = health < healths.size() ? healths[health]
+                                                          : HealthType::Warning;
     operationalStatusIntf->state(type);
+    // A missing reading is not a fault, only a Fault state or Critical health
     operationalStatusIntf->functional(type != StateType::Fault &&
-                                      type != StateType::UnavailableOffline);
-    healthIntf->health(health < healths.size() ? healths[health]
-                                               : HealthType::Warning);
+                                      healthType != HealthType::Critical);
+    healthIntf->health(healthType);
     if (powerStateIntf)
     {
         using PowerType = FpgaPowerStateIntf::State;
@@ -376,9 +498,33 @@ void NsmFpgaSensor::markUnavailable()
     {
         availabilityIntf->available(false);
     }
+    if (speedIntf)
+    {
+        speedIntf->set_property(operatingSpeedProperty, speedUnknown);
+        return;
+    }
+    if (metricIntf)
+    {
+        // NaN never equals NaN, so it is set once per outage
+        if (!std::isnan(metricValue))
+        {
+            metricValue = std::numeric_limits<double>::quiet_NaN();
+            metricIntf->set_property("Value", metricValue);
+        }
+        return;
+    }
     if (sensorValue)
     {
-        sensorValue->updateReading(std::numeric_limits<double>::quiet_NaN());
+        // NaN never equals NaN, so a repeat would emit a signal every round
+        if (!nanPublished)
+        {
+            // Each object directly: the aggregate's 1 s rate gate drops NaN
+            for (const auto& value : sensorValue->getObjects())
+            {
+                value->updateReading(std::numeric_limits<double>::quiet_NaN());
+            }
+            nanPublished = true;
+        }
         return;
     }
     if (rule->kind == NSM_FPGA_RULE_ARRAY)
@@ -402,6 +548,17 @@ void NsmFpgaSensor::markUnavailable()
 
 void NsmFpgaSensor::publishGroupState(uint8_t state, uint8_t health)
 {
+    if (operationalStatusIntf && !port)
+    {
+        // A state object takes the group's state directly
+        haveReading = false;
+        publishState(state, health);
+        // A decided state such as an absent module is a reading
+        using StateType = FpgaOperationalStatusIntf::StateType;
+        availabilityIntf->available(operationalStatusIntf->state() !=
+                                    StateType::UnavailableOffline);
+        return;
+    }
     // Only a state object can show the group's state; the rest go empty
     markUnavailable();
     publishState(state, health);
@@ -475,12 +632,27 @@ bool NsmFpgaSensor::publishCapture(uint32_t value)
     {
         case NSM_FPGA_RULE_NUMERIC:
         {
-            const auto numeric = decode(*rule, controller->lastCapture());
+            const auto numeric = decode(*rule, controller->lastCapture(),
+                                        controller->roundBuffer(),
+                                        shuntMicroOhms);
             if (!numeric)
             {
                 return false;
             }
+            if (speedIntf)
+            {
+                speedIntf->set_property(operatingSpeedProperty,
+                                        operatingSpeedMHz(*numeric));
+                return true;
+            }
+            if (metricIntf)
+            {
+                metricValue = *numeric;
+                metricIntf->set_property("Value", metricValue);
+                return true;
+            }
             sensorValue->updateReading(*numeric);
+            nanPublished = false;
             return true;
         }
         case NSM_FPGA_RULE_IDENTITY:
@@ -593,8 +765,10 @@ void NsmFpgaGroup::addItem(std::shared_ptr<NsmFpgaSensor> item)
 
 bool NsmFpgaGroup::needsUpdate(const uint64_t& nowUsec) const
 {
-    return lastRoundUsec == 0 || pending ||
-           nowUsec - lastRoundUsec > refreshInterval;
+    const uint64_t interval = settled ? std::max(refreshInterval,
+                                                 RR_REFRESH_LIMIT_IN_USEC)
+                                      : refreshInterval;
+    return lastRoundUsec == 0 || pending || nowUsec - lastRoundUsec > interval;
 }
 
 requester::Coroutine NsmFpgaGroup::update(std::shared_ptr<NsmDevice> nsmDevice)
@@ -676,6 +850,10 @@ requester::Coroutine NsmFpgaGroup::update(std::shared_ptr<NsmDevice> nsmDevice)
     {
         rc = worst;
     }
+    // The setup decided the state, such as an absent module: check it slowly
+    settled = ran && controller->roundEndedEarly() &&
+              controller->lastGroupState() !=
+                  NSM_FPGA_STATE_UNAVAILABLE_OFFLINE;
     if (!ran)
     {
         // The round never reached the items (bank unavailable, fenced, open
@@ -744,6 +922,8 @@ requester::Coroutine createNsmFpgaTelemetry(SensorManager& manager,
         utils::getOptionalString(properties, "UUID").value_or("");
     info.physicalContext =
         utils::getOptionalString(properties, "PhysicalContext").value_or("");
+    info.maxValue = optionalNumber(properties, "MaxValue");
+    info.minValue = optionalNumber(properties, "MinValue");
     info.objectPath =
         utils::getOptionalString(properties, "InventoryObjPath")
             .value_or("/xyz/openbmc_project/inventory/system/chassis/" +
@@ -776,10 +956,64 @@ requester::Coroutine createNsmFpgaTelemetry(SensorManager& manager,
         utils::getOptionalString(properties, "PortType").value_or("");
     info.portProtocol =
         utils::getOptionalString(properties, "PortProtocol").value_or("");
+    info.valueProperty =
+        utils::getOptionalString(properties, "ValueProperty").value_or("");
+    info.shuntMicroOhms =
+        utils::getOptionalUnsigned(properties, "ShuntMicroOhms").value_or(0);
+    if (const auto interfaces = properties.find("Interfaces");
+        interfaces != properties.end())
+    {
+        if (const auto* names =
+                std::get_if<std::vector<std::string>>(&interfaces->second))
+        {
+            info.interfaces = *names;
+        }
+    }
 
-    // The Name selects the rule: station, register and output
+    // Each InterfaceProperties entry gives one interface its property values
+    const std::string valuesPrefix = interface + ".InterfaceProperties";
+    const auto serviceMap = co_await utils::coGetServiceMap(objPath,
+                                                            dbus::Interfaces{});
+    for (const auto& [service, serviceIntfs] : serviceMap)
+    {
+        for (const auto& intf : serviceIntfs)
+        {
+            if (!intf.starts_with(valuesPrefix))
+            {
+                continue;
+            }
+            auto values = co_await utils::coGetAllDbusProperty(
+                utils::entityManagerServiceStr, objPath.c_str(), intf.c_str());
+            const auto target = utils::getOptionalString(values, "Interface");
+            if (!target)
+            {
+                lg2::error(
+                    "NSM_FpgaTelemetry entry {NAME} rejected: InterfaceProperties without Interface",
+                    "NAME", info.name);
+                // coverity[missing_return]
+                co_return NSM_ERROR;
+            }
+            auto& published = info.interfaceProperties[*target];
+            for (const auto& [property, value] : values)
+            {
+                if (property != "Interface")
+                {
+                    published.emplace_back(property, value);
+                }
+            }
+            if (std::ranges::find(info.interfaces, *target) ==
+                info.interfaces.end())
+            {
+                info.interfaces.push_back(*target);
+            }
+        }
+    }
+
+    // The Rule, else the Name, selects the rule: station, register and output
     const nsm_fpga_map* map = nsm_fpga_map_p0();
-    info.rule = nsm_fpga_find_rule(map, info.name.c_str());
+    const auto ruleName =
+        utils::getOptionalString(properties, "Rule").value_or(info.name);
+    info.rule = nsm_fpga_find_rule(map, ruleName.c_str());
     if (info.rule == nullptr || !nsm_fpga_rule_valid(map, info.rule))
     {
         lg2::error(
@@ -789,6 +1023,8 @@ requester::Coroutine createNsmFpgaTelemetry(SensorManager& manager,
         co_return NSM_ERROR;
     }
     if (info.rule->kind == NSM_FPGA_RULE_NUMERIC &&
+        std::string_view(info.rule->numeric.sensor_type) !=
+            NsmFpgaSensor::timeSensorType &&
         !NsmFpgaSensor::unitForSensorType(info.rule->numeric.sensor_type))
     {
         lg2::error(
@@ -825,6 +1061,17 @@ requester::Coroutine createNsmFpgaTelemetry(SensorManager& manager,
     // The item holds the rule and publishes; its group reads it, so it is
     // registered on the device but not scheduled on its own.
     nsmDevice->addDeviceSensors(sensor);
+    if (info.rule->kind == NSM_FPGA_RULE_NUMERIC &&
+        info.rule->numeric.per_milliohm && info.shuntMicroOhms == 0)
+    {
+        // No fitted shunt on the entry: never read, published unavailable
+        sensor->markUnavailable();
+        createdPaths.insert(objPath);
+        lg2::info("FPGA sensor {NAME} has no ShuntMicroOhms, unavailable",
+                  "NAME", info.name);
+        // coverity[missing_return]
+        co_return NSM_SUCCESS;
+    }
     const std::string groupId = info.rule->group ? info.rule->group
                                                  : info.rule->name;
     bool groupCreated = false;

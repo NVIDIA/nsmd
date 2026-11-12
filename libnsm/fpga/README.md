@@ -16,6 +16,9 @@ rows change, not an engine change.
   `python3 gen-fpga-rules.py <name>.rows <name>.c` after editing; the test
   `libnsm_fpga_generated_<name>` fails when the C file is stale.
 - `fpga-rules-lp30*.c` - generated, never edited by hand.
+- `per_milliohm` marks a numeric read at a 1 milliohm sense resistor. nsmd
+  divides it by the entry's `ShuntMicroOhms` in milliohms, and an entry
+  without one is published unavailable and never read.
 - `fpga-tables.h` / `.c` - the table model (stations, rows, compares, rule
   kinds, state maps, numeric and identity decodes) and its validator.
 - `fpga-run.h` / `.c` - the row runner: hands nsmd the next frame, takes the
@@ -35,6 +38,7 @@ decimal, hex or an expression over `const` names (`IOSSM_DATA+4`,
 map p0
   window <type> <control_write> <control_read> <data_write> <completion_read> <status> <word>
   part <name>                     # one line per part file, in link order
+  sdm_argument <word>             # one line per SDM argument the image accepts
 end
 const NAME value
 station <name> <selector> i2c|word|sdm <first_byte> <last_byte>
@@ -90,15 +94,17 @@ Rules and groups:
 
 ```
 rule <Name>                       # the suffix an entity-manager Name ends with
-  kind state | numeric <sensor_type> | identity | array tx_power|rx_power|tx_fault|rx_los
+  kind state | numeric <sensor_type> | identity | array tx_power|rx_power|tx_bias|tx_fault|rx_los
   group <Group>
   state <mask> <value> <state> <health>     # state rules: first match wins
   state default <state> <health>
   word group <offset>             # a row-less state rule reads the group buffer
-  decode <format> item|group <offset> [shift n] [width n] [signed] [scale x] [bias x] [range lo hi] [count n stride bits]
+  decode <format> item|group <offset> [shift n] [width n] [signed] [scale x] [per_milliohm] [scale_pow2 item|group <offset> <mask> <max>] [bias x] [times item|group <offset> <bits> signed|unsigned <scale>] [range lo hi] [count n stride bits]
   field serial|model|part|manufacturer|revision hex_le|hex_be|ascii item|group <offset> <length>
   valid_if <compare>              # publish only when it holds
   run_if <compare>                # skip the item this round when it fails
+  withheld                        # a run_if that never holds: no row, published unavailable
+  lanes <n>                       # configured lanes of a port that has no lane items
   <rows>
   cleanup
   <rows run on every exit once a write went out>
@@ -113,7 +119,9 @@ end
 ```
 
 Formats: fixed (a bit field of a little-endian word: shift, width, signed),
-u16be, s16be.
+u16be, s16be. `times` multiplies the decoded value by a second
+little-endian field times its scale, so a reading such as power can be the
+product of two registers. The range applies to the product.
 
 ## To add a telemetry item
 

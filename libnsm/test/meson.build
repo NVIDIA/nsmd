@@ -73,9 +73,11 @@ fs = import('fs')
 if fs.exists('../fpga/fpga-tables.h')
     tests += [
         'libnsm_fpga_rules_links_test',
+        'libnsm_fpga_rules_optics_test',
         'libnsm_fpga_rules_pdb_test',
         'libnsm_fpga_rules_dimm_test',
         'libnsm_fpga_rules_sdm_test',
+        'libnsm_fpga_rules_health_test',
     ]
 endif
 
@@ -108,6 +110,7 @@ fpga_rows = [
     'fpga-rules-lp30-pdb',
     'fpga-rules-lp30-sdm',
     'fpga-rules-lp30-dimm',
+    'fpga-rules-lp30-health',
 ]
 python3 = find_program('python3', required: false)
 if python3.found()

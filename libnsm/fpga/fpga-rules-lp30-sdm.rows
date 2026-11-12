@@ -1,4 +1,5 @@
-# LP30 Secure Device Manager telemetry: chip id, temperature and idcode
+# LP30 Secure Device Manager telemetry: chip id, temperature, voltage and
+# idcode
 # through the SDM mailbox.
 # gen-fpga-rules.py turns this file into fpga-rules-lp30-sdm.c.
 
@@ -60,23 +61,92 @@ rule Chip_Id
   use sdm_drain_last
 end
 
-# FPGA SDM temperature: query 0x19 in its two-word form, a length-1 header at
-# 0x00 then the argument 1 at 0x04, answered by one Q8.8 word
-rule SDM_Temp_0
+# FPGA temperature: query 0x19 with argument location << 16 | 1, one signed 24.8 word back
+seq sdm_temp arg
   kind numeric temperature
   group FPGA_Sdm
-  decode fixed item 0 width 16 signed scale 1/256 range -40 125
+  decode fixed item 0 width 32 signed scale 1/256 range -40 125
   use sdm_drain
   use sdm_ready
   write32 SDMMailBox_SecureDeviceManager SDM_COMMAND_HEADER 0x07001019
   use sdm_ready
-  write32 SDMMailBox_SecureDeviceManager SDM_COMMAND_ARG 0x00000001
+  write32 SDMMailBox_SecureDeviceManager SDM_COMMAND_ARG $arg
   use sdm_credit SDM_PACKET_START
   use sdm_header 0x07001000
   use sdm_credit SDM_PACKET_END
   use sdm_data
   cleanup
   use sdm_drain_last
+end
+
+# Locations: 0 SDM, 1 to 4 core regions, 5, 7, 8 and 10 transceiver tiles
+rule SDM_Temp_0
+  use sdm_temp 0x00000001
+end
+rule Core_0_Temp_0
+  use sdm_temp 0x00010001
+end
+rule Core_1_Temp_0
+  use sdm_temp 0x00020001
+end
+rule Core_2_Temp_0
+  use sdm_temp 0x00030001
+end
+rule Core_3_Temp_0
+  use sdm_temp 0x00040001
+end
+rule Transceiver_0_Temp_0
+  use sdm_temp 0x00050001
+end
+rule Transceiver_1_Temp_0
+  use sdm_temp 0x00070001
+end
+rule Transceiver_2_Temp_0
+  use sdm_temp 0x00080001
+end
+rule Transceiver_3_Temp_0
+  use sdm_temp 0x000A0001
+end
+
+# FPGA voltage: query 0x18 with one channel bit, one unsigned 16.16 word in volts
+seq sdm_volt mask
+  kind numeric voltage
+  group FPGA_Sdm_Voltage
+  decode fixed item 0 width 32 scale 1/65536 range 0 3.6
+  use sdm_drain
+  use sdm_ready
+  write32 SDMMailBox_SecureDeviceManager SDM_COMMAND_HEADER 0x07001018
+  use sdm_ready
+  write32 SDMMailBox_SecureDeviceManager SDM_COMMAND_ARG $mask
+  use sdm_credit SDM_PACKET_START
+  use sdm_header 0x07001000
+  use sdm_credit SDM_PACKET_END
+  use sdm_data
+  cleanup
+  use sdm_drain_last
+end
+
+# Internal channels: 2 core VCC, then 3, 4, 5, 6, 7 and 9
+rule SDM_Voltage_0
+  use sdm_volt 0x00000004
+end
+rule SDM_Voltage_1
+  use sdm_volt 0x00000008
+end
+rule SDM_Voltage_2
+  use sdm_volt 0x00000010
+end
+rule SDM_Voltage_3
+  use sdm_volt 0x00000020
+end
+rule SDM_Voltage_4
+  use sdm_volt 0x00000040
+end
+rule SDM_Voltage_5
+  use sdm_volt 0x00000080
+end
+rule SDM_Voltage_6
+  use sdm_volt 0x00000200
 end
 
 # FPGA idcode: the argument-less SDM query 0x10 answered by one word

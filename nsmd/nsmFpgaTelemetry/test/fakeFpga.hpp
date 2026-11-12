@@ -635,4 +635,10 @@ const nsm_fpga_rule rxPowerRule{.name = "Test_Rx_Power",
                                 .kind = NSM_FPGA_RULE_ARRAY,
                                 .numeric = lanePower(NSM_FPGA_VECTOR_RX_POWER),
                                 .group = "Test_Group"};
+const nsm_fpga_rule txBiasRule{.name = "Test_Tx_Bias",
+                               .commands = txPowerCmds,
+                               .command_count = 2,
+                               .kind = NSM_FPGA_RULE_ARRAY,
+                               .numeric = lanePower(NSM_FPGA_VECTOR_TX_BIAS),
+                               .group = "Test_Group"};
 } // namespace

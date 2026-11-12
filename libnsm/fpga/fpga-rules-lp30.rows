@@ -1,4 +1,4 @@
-# LP30 FPGA telemetry map (ibc1 schema 13): window, stations and the parts.
+# LP30 FPGA telemetry map (ibc1 schema 14): window, stations and the parts.
 # gen-fpga-rules.py turns this file into fpga-rules-lp30.c. Syntax in README.md.
 
 map p0
@@ -8,6 +8,23 @@ map p0
   part dimm
   part links
   part optics
+  part health
+  sdm_argument 0x00000001
+  sdm_argument 0x00010001
+  sdm_argument 0x00020001
+  sdm_argument 0x00030001
+  sdm_argument 0x00040001
+  sdm_argument 0x00050001
+  sdm_argument 0x00070001
+  sdm_argument 0x00080001
+  sdm_argument 0x000A0001
+  sdm_argument 0x00000004
+  sdm_argument 0x00000008
+  sdm_argument 0x00000010
+  sdm_argument 0x00000020
+  sdm_argument 0x00000040
+  sdm_argument 0x00000080
+  sdm_argument 0x00000200
 end
 
 const ETH_WINDOW 0xffff
@@ -53,3 +70,5 @@ station Ddr5Sideband_d2_ch1 34 word DDR5_FIRST DDR5_LAST
 station Ddr5Sideband_d3_ch0 35 word DDR5_FIRST DDR5_LAST
 station Ddr5Sideband_d3_ch1 36 word DDR5_FIRST DDR5_LAST
 station SDMMailBox_SecureDeviceManager 37 sdm 0 0x23
+station board_health 71 word 0 0x3b
+station pdb_selector 72 word 0 0xf

@@ -1,21 +1,26 @@
 # LP30 optical module telemetry: presence, power good, state, inventory,
-# temperature and lane vectors of the five CMIS cages on the osfp I2C master.
+# temperature, supply voltage, alarms and lane vectors of the five CMIS cages
+# on the osfp I2C master.
 # gen-fpga-rules.py turns this file into fpga-rules-lp30-optics.c.
 
 part optics
 include fpga-rules-lp30.rows
 
 # Optical modules on the osfp I2C master, read with bounded transactions. Each
-# module has two groups with the same setup: the module group carries
-# presence, power good, state, inventory and temperature at the temperature
-# rate; the lane group carries the four lane vectors at their own rate. A
-# pointerless mux at 0x71 selects
-# the module or the presence expander; the expander input register carries
-# the present pin (bit 4, active low) and power good (bit 1), its output latch
-# and direction register carry the module reset on bit 3, released when the
-# latch bit is high and the pin is an output; the CMIS module answers at 0x50. Group buffer: 0 mux mask found, 1 expander pins, 2 to 5
-# CMIS bytes 0 to 3, 6 and 7 bank and page found, 8 page 1 byte 142 (bank
-# count code), 9 to 12 page 1 bytes 157 to 160 (monitor capabilities).
+# module has two groups: the monitor group reads only the temperature, the
+# supply voltage and the latched alarm flags at the temperature rate; the
+# status group carries presence, power good, state, inventory and the five
+# lane vectors. A pointerless mux at 0x71 selects the module
+# or the presence expander; the expander input register carries the present
+# pin (bit 4, active low) and power good (bit 1), its output latch and
+# direction register carry the module reset on bit 3, released when the latch
+# bit is high and the pin is an output; the CMIS module answers at 0x50.
+# Status group buffer: 0 mux mask found, 1 expander pins, 2 to 5 CMIS
+# bytes 0 to 3, 6 and 7 bank and page found, 8 page 1 byte 142 (bank count
+# code), 9 to 12 page 1 bytes 157 to 160 (monitor capabilities).
+# Monitor group buffer: 0 mux mask found, 1 expander pins, 2 lower memory byte 9
+# (latched temperature and supply flags), 3 to 6 lower memory bytes 14 to 17
+# (temperature and supply voltage); CMIS reads 0 from a monitor it lacks.
 const OPTICS_MUX 0x71
 const OPTICS_MODULE 0x50
 const CMIS_PAGE_REGISTER 126
@@ -52,6 +57,23 @@ seq optics_setup chan exp_mask exp_addr exp_reg exp_out exp_dir
   use page_select 0 1
   xfer i2c_master_osfp OPTICS_MODULE w 142 r 1 capture group
   xfer i2c_master_osfp OPTICS_MODULE w 157 r 4 capture group
+end
+# Monitor groups check the module is present, powered and out of reset, then read only the lower memory flags and monitors
+seq optics_monitor_setup chan exp_mask exp_addr exp_reg exp_out exp_dir
+  xfer i2c_master_osfp OPTICS_MUX r 1 capture group
+  use mux_select $exp_mask
+  xfer i2c_master_osfp $exp_addr w $exp_reg r 1 capture group
+  check i2c_master_osfp group 1 & 0x10 == 0 else end_group absent ok
+  check i2c_master_osfp group 1 & 0x02 == 0x02 else end_group unavailable warning
+  xfer i2c_master_osfp $exp_addr w $exp_out r 1 expect & 0x08 == 0x08 else end_group standby ok
+  xfer i2c_master_osfp $exp_addr w $exp_dir r 1 expect & 0x08 == 0 else end_group standby ok
+  use mux_select $chan
+  xfer i2c_master_osfp OPTICS_MODULE w 9 r 1 capture group
+  xfer i2c_master_osfp OPTICS_MODULE w 14 r 4 capture group
+end
+# Monitor groups leave the page alone, so only the mux mask found is given back
+seq optics_monitor_cleanup
+  xfer i2c_master_osfp OPTICS_MUX wc 0 if group 0 & 0 == 0
 end
 # Give back the bank and page found, then the mux mask found
 seq optics_cleanup
@@ -97,13 +119,43 @@ seq optics_inventory grp
   use page_select 0 0
   use module_read 129 53
 end
-# Module temperature: lower memory bytes 14 and 15, signed 1/256 degrees
+# Module temperature: lower memory bytes 14 and 15 from the monitor setup, signed 1/256 degrees
 seq optics_temp grp
   kind numeric temperature
   group $grp
-  decode s16be item 0 scale 1/256 range -40 125
-  valid_if group 11 & 0x01 == 0x01
-  use module_read 14 2
+  decode s16be group 3 scale 1/256 range -40 125
+  valid_if group 3 w 2 & 0xffff >= 1
+end
+# Module supply voltage: lower memory bytes 16 and 17 from the monitor setup, 100 uV per count
+seq optics_supply_voltage grp
+  kind numeric voltage
+  group $grp
+  decode u16be group 5 scale 0.0001 range 0 6.5
+  valid_if group 5 w 2 & 0xffff >= 1
+end
+# Temperature flags: byte 9 bits 0 and 1 high and low alarm, bits 2 and 3 warning
+seq optics_temp_alarm grp
+  kind state
+  group $grp
+  word group 2
+  valid_if group 3 w 2 & 0xffff >= 1
+  state 0x01 0x01 enabled critical
+  state 0x02 0x02 enabled critical
+  state 0x04 0x04 enabled warning
+  state 0x08 0x08 enabled warning
+  state default enabled ok
+end
+# Supply flags: byte 9 bits 4 and 5 high and low alarm, bits 6 and 7 warning
+seq optics_voltage_alarm grp
+  kind state
+  group $grp
+  word group 2
+  valid_if group 5 w 2 & 0xffff >= 1
+  state 0x10 0x10 enabled critical
+  state 0x20 0x20 enabled critical
+  state 0x40 0x40 enabled warning
+  state 0x80 0x80 enabled warning
+  state default enabled ok
 end
 # Per-lane items read page 0x11 of every bank the module has: the bank count
 # code (group byte 8) is 0 for one bank, 1 for two, 2 for four; lanes are read
@@ -137,148 +189,224 @@ seq lane_power grp vector reg cap_bit
   use lane_rows $reg 16
 end
 
+# Bias: eight big-endian words per bank, 2 uA per count times the page 1 byte 160 bits 3 and 4 scaling (1, 2 or 4)
+seq lane_bias grp vector reg
+  kind array $vector
+  group $grp
+  decode u16be item 0 scale 0.002 scale_pow2 group 12 0x18 2 range 0 524.28 count 32 stride 16
+  valid_if group 12 & 0x01 == 0x01
+  run_if group 5 & 0x0e == 0x06
+  use lane_rows $reg 16
+end
+
 rule Optics_0
-  use optics_present Optics_0
+  use optics_present Optics_0_Status
 end
 rule Optics_0_Power_Good
-  use optics_power_good Optics_0
+  use optics_power_good Optics_0_Status
 end
 rule Optics_0_Module_State
-  use optics_module_state Optics_0
+  use optics_module_state Optics_0_Status
 end
 rule Optics_0_Inventory
-  use optics_inventory Optics_0
+  use optics_inventory Optics_0_Status
 end
 rule Optics_0_Temp_0
   use optics_temp Optics_0
 end
 rule Optics_0_Tx_Fault
-  use lane_flags Optics_0_Lanes tx_fault 135 9 0x01
+  use lane_flags Optics_0_Status tx_fault 135 9 0x01
 end
 rule Optics_0_Rx_Los
-  use lane_flags Optics_0_Lanes rx_los 147 10 0x02
+  use lane_flags Optics_0_Status rx_los 147 10 0x02
 end
 rule Optics_0_Tx_Power
-  use lane_power Optics_0_Lanes tx_power 154 0x02
+  use lane_power Optics_0_Status tx_power 154 0x02
 end
 rule Optics_0_Rx_Power
-  use lane_power Optics_0_Lanes rx_power 186 0x04
+  use lane_power Optics_0_Status rx_power 186 0x04
+end
+rule Optics_0_Tx_Bias
+  use lane_bias Optics_0_Status tx_bias 170
+end
+rule Optics_0_Supply_Voltage
+  use optics_supply_voltage Optics_0
+end
+rule Optics_0_Temp_Alarm
+  use optics_temp_alarm Optics_0
+end
+rule Optics_0_Voltage_Alarm
+  use optics_voltage_alarm Optics_0
 end
 
 rule Optics_1
-  use optics_present Optics_1
+  use optics_present Optics_1_Status
 end
 rule Optics_1_Power_Good
-  use optics_power_good Optics_1
+  use optics_power_good Optics_1_Status
 end
 rule Optics_1_Module_State
-  use optics_module_state Optics_1
+  use optics_module_state Optics_1_Status
 end
 rule Optics_1_Inventory
-  use optics_inventory Optics_1
+  use optics_inventory Optics_1_Status
 end
 rule Optics_1_Temp_0
   use optics_temp Optics_1
 end
 rule Optics_1_Tx_Fault
-  use lane_flags Optics_1_Lanes tx_fault 135 9 0x01
+  use lane_flags Optics_1_Status tx_fault 135 9 0x01
 end
 rule Optics_1_Rx_Los
-  use lane_flags Optics_1_Lanes rx_los 147 10 0x02
+  use lane_flags Optics_1_Status rx_los 147 10 0x02
 end
 rule Optics_1_Tx_Power
-  use lane_power Optics_1_Lanes tx_power 154 0x02
+  use lane_power Optics_1_Status tx_power 154 0x02
 end
 rule Optics_1_Rx_Power
-  use lane_power Optics_1_Lanes rx_power 186 0x04
+  use lane_power Optics_1_Status rx_power 186 0x04
+end
+rule Optics_1_Tx_Bias
+  use lane_bias Optics_1_Status tx_bias 170
+end
+rule Optics_1_Supply_Voltage
+  use optics_supply_voltage Optics_1
+end
+rule Optics_1_Temp_Alarm
+  use optics_temp_alarm Optics_1
+end
+rule Optics_1_Voltage_Alarm
+  use optics_voltage_alarm Optics_1
 end
 
 rule Optics_2
-  use optics_present Optics_2
+  use optics_present Optics_2_Status
 end
 rule Optics_2_Power_Good
-  use optics_power_good Optics_2
+  use optics_power_good Optics_2_Status
 end
 rule Optics_2_Module_State
-  use optics_module_state Optics_2
+  use optics_module_state Optics_2_Status
 end
 rule Optics_2_Inventory
-  use optics_inventory Optics_2
+  use optics_inventory Optics_2_Status
 end
 rule Optics_2_Temp_0
   use optics_temp Optics_2
 end
 rule Optics_2_Tx_Fault
-  use lane_flags Optics_2_Lanes tx_fault 135 9 0x01
+  use lane_flags Optics_2_Status tx_fault 135 9 0x01
 end
 rule Optics_2_Rx_Los
-  use lane_flags Optics_2_Lanes rx_los 147 10 0x02
+  use lane_flags Optics_2_Status rx_los 147 10 0x02
 end
 rule Optics_2_Tx_Power
-  use lane_power Optics_2_Lanes tx_power 154 0x02
+  use lane_power Optics_2_Status tx_power 154 0x02
 end
 rule Optics_2_Rx_Power
-  use lane_power Optics_2_Lanes rx_power 186 0x04
+  use lane_power Optics_2_Status rx_power 186 0x04
+end
+rule Optics_2_Tx_Bias
+  use lane_bias Optics_2_Status tx_bias 170
+end
+rule Optics_2_Supply_Voltage
+  use optics_supply_voltage Optics_2
+end
+rule Optics_2_Temp_Alarm
+  use optics_temp_alarm Optics_2
+end
+rule Optics_2_Voltage_Alarm
+  use optics_voltage_alarm Optics_2
 end
 
 rule Optics_3
-  use optics_present Optics_3
+  use optics_present Optics_3_Status
 end
 rule Optics_3_Power_Good
-  use optics_power_good Optics_3
+  use optics_power_good Optics_3_Status
 end
 rule Optics_3_Module_State
-  use optics_module_state Optics_3
+  use optics_module_state Optics_3_Status
 end
 rule Optics_3_Inventory
-  use optics_inventory Optics_3
+  use optics_inventory Optics_3_Status
 end
 rule Optics_3_Temp_0
   use optics_temp Optics_3
 end
 rule Optics_3_Tx_Fault
-  use lane_flags Optics_3_Lanes tx_fault 135 9 0x01
+  use lane_flags Optics_3_Status tx_fault 135 9 0x01
 end
 rule Optics_3_Rx_Los
-  use lane_flags Optics_3_Lanes rx_los 147 10 0x02
+  use lane_flags Optics_3_Status rx_los 147 10 0x02
 end
 rule Optics_3_Tx_Power
-  use lane_power Optics_3_Lanes tx_power 154 0x02
+  use lane_power Optics_3_Status tx_power 154 0x02
 end
 rule Optics_3_Rx_Power
-  use lane_power Optics_3_Lanes rx_power 186 0x04
+  use lane_power Optics_3_Status rx_power 186 0x04
+end
+rule Optics_3_Tx_Bias
+  use lane_bias Optics_3_Status tx_bias 170
+end
+rule Optics_3_Supply_Voltage
+  use optics_supply_voltage Optics_3
+end
+rule Optics_3_Temp_Alarm
+  use optics_temp_alarm Optics_3
+end
+rule Optics_3_Voltage_Alarm
+  use optics_voltage_alarm Optics_3
 end
 
 rule Optics_4
-  use optics_present Optics_4
+  use optics_present Optics_4_Status
 end
 rule Optics_4_Power_Good
-  use optics_power_good Optics_4
+  use optics_power_good Optics_4_Status
 end
 rule Optics_4_Module_State
-  use optics_module_state Optics_4
+  use optics_module_state Optics_4_Status
 end
 rule Optics_4_Inventory
-  use optics_inventory Optics_4
+  use optics_inventory Optics_4_Status
 end
 rule Optics_4_Temp_0
   use optics_temp Optics_4
 end
 rule Optics_4_Tx_Fault
-  use lane_flags Optics_4_Lanes tx_fault 135 9 0x01
+  use lane_flags Optics_4_Status tx_fault 135 9 0x01
 end
 rule Optics_4_Rx_Los
-  use lane_flags Optics_4_Lanes rx_los 147 10 0x02
+  use lane_flags Optics_4_Status rx_los 147 10 0x02
 end
 rule Optics_4_Tx_Power
-  use lane_power Optics_4_Lanes tx_power 154 0x02
+  use lane_power Optics_4_Status tx_power 154 0x02
 end
 rule Optics_4_Rx_Power
-  use lane_power Optics_4_Lanes rx_power 186 0x04
+  use lane_power Optics_4_Status rx_power 186 0x04
+end
+rule Optics_4_Tx_Bias
+  use lane_bias Optics_4_Status tx_bias 170
+end
+rule Optics_4_Supply_Voltage
+  use optics_supply_voltage Optics_4
+end
+rule Optics_4_Temp_Alarm
+  use optics_temp_alarm Optics_4
+end
+rule Optics_4_Voltage_Alarm
+  use optics_voltage_alarm Optics_4
 end
 
 # Module paths: mux channel mask, expander address, input, output and direction registers
 group Optics_0
+  setup
+  use optics_monitor_setup 0x01 0x00 0x74 0 2 6
+  cleanup
+  use optics_monitor_cleanup
+end
+group Optics_0_Status
   setup
   use optics_setup 0x01 0x00 0x74 0 2 6
   cleanup
@@ -286,11 +414,23 @@ group Optics_0
 end
 group Optics_1
   setup
+  use optics_monitor_setup 0x02 0x00 0x74 1 3 7
+  cleanup
+  use optics_monitor_cleanup
+end
+group Optics_1_Status
+  setup
   use optics_setup 0x02 0x00 0x74 1 3 7
   cleanup
   use optics_cleanup
 end
 group Optics_2
+  setup
+  use optics_monitor_setup 0x08 0x00 0x74 0 2 6
+  cleanup
+  use optics_monitor_cleanup
+end
+group Optics_2_Status
   setup
   use optics_setup 0x08 0x00 0x74 0 2 6
   cleanup
@@ -298,41 +438,23 @@ group Optics_2
 end
 group Optics_3
   setup
+  use optics_monitor_setup 0x10 0x00 0x74 1 3 7
+  cleanup
+  use optics_monitor_cleanup
+end
+group Optics_3_Status
+  setup
   use optics_setup 0x10 0x00 0x74 1 3 7
   cleanup
   use optics_cleanup
 end
 group Optics_4
   setup
-  use optics_setup 0x04 0x04 0x70 0 1 3
+  use optics_monitor_setup 0x04 0x04 0x70 0 1 3
   cleanup
-  use optics_cleanup
+  use optics_monitor_cleanup
 end
-group Optics_0_Lanes
-  setup
-  use optics_setup 0x01 0x00 0x74 0 2 6
-  cleanup
-  use optics_cleanup
-end
-group Optics_1_Lanes
-  setup
-  use optics_setup 0x02 0x00 0x74 1 3 7
-  cleanup
-  use optics_cleanup
-end
-group Optics_2_Lanes
-  setup
-  use optics_setup 0x08 0x00 0x74 0 2 6
-  cleanup
-  use optics_cleanup
-end
-group Optics_3_Lanes
-  setup
-  use optics_setup 0x10 0x00 0x74 1 3 7
-  cleanup
-  use optics_cleanup
-end
-group Optics_4_Lanes
+group Optics_4_Status
   setup
   use optics_setup 0x04 0x04 0x70 0 1 3
   cleanup
