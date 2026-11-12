@@ -227,6 +227,16 @@ void NsmGPUSWInventoryDriverVersionAndStatus::updateValue(
 requester::Coroutine NsmGPUSWInventoryDriverVersionAndStatus::update(
     std::shared_ptr<NsmDevice> nsmDevice)
 {
+    // Cache the EID once at the top of the coroutine so the diagnostic log
+    // sites below all share a single, immutable snapshot (the NsmDevice's
+    // EID is stable for the lifetime of this call but accessing it via a
+    // local keeps each lg2 call site concise and avoids repeated
+    // nsmDevice->getEid() lookups). Required for the diagnostic log lines
+    // in this function, which reference `eid` as a free name. Replaces the
+    // pre-port release-branch convention where `update()` received `eid`
+    // directly as a parameter.
+    auto eid = nsmDevice->getEid();
+
     Request request(sizeof(nsm_msg_hdr) + sizeof(nsm_common_req));
     auto requestMsg = reinterpret_cast<struct nsm_msg*>(request.data());
     auto rc = encode_get_driver_info_req(0, requestMsg);
@@ -234,7 +244,7 @@ requester::Coroutine NsmGPUSWInventoryDriverVersionAndStatus::update(
     {
         lg2::debug(
             "encode_get_driverVersion_req failed for GPU eid={EID} rc={RC}",
-            "EID", nsmDevice->getEid(), "RC", rc);
+            "EID", eid, "RC", rc);
         // coverity[missing_return]
         co_return rc;
     }
@@ -296,8 +306,15 @@ requester::Coroutine NsmGPUSWInventoryDriverVersionAndStatus::update(
         lg2::info(
             "NsmGPUSWInventoryDriverVersionAndStatus: state changed eid={EID}",
             "EID", eid);
-        DeviceManager& deviceManager = DeviceManager::getInstance();
-        co_await deviceManager.updateNsmDevice(nsmDeviceFound, eid);
+        // Develop-branch API: NsmDevice owns both updateNsmDevice() and
+        // refreshCapabilitySensor() directly, so there is no standalone
+        // DeviceManager. The release-branch port erroneously carried the
+        // old `DeviceManager::getInstance().updateNsmDevice(dev, eid)`
+        // pattern forward; it fails to compile on develop because the
+        // DeviceManager class no longer exists in this repo. Call the
+        // equivalent NsmDevice member coroutines directly.
+        co_await nsmDevice->updateNsmDevice();
+        co_await nsmDevice->refreshCapabilitySensor();
     }
 
     switch (static_cast<DriverStateEnum>(driverState))
@@ -316,7 +333,12 @@ requester::Coroutine NsmGPUSWInventoryDriverVersionAndStatus::update(
 
     // Driver is Loaded: query the P-state. Cmd 0x0E has completed above, so
     // ordering is guaranteed within this coroutine.
-    if (!nsmDeviceFound || !nsmDeviceFound->isDeviceActive)
+    // Develop-branch API: NsmDevice's online status is exposed through the
+    // isOnline() accessor; the isDeviceActive data member was moved to
+    // private visibility on develop. We also drop the release-era
+    // `nsmDeviceFound` local (which was a redundant cache of nsmDevice) in
+    // favour of using the shared_ptr parameter directly.
+    if (!nsmDevice || !nsmDevice->isOnline())
     {
         publishPState(PStateType::Unknown);
         // coverity[missing_return]
@@ -354,8 +376,13 @@ requester::Coroutine NsmGPUSWInventoryDriverVersionAndStatus::update(
     // The driver is confirmed Loaded by Cmd 0x0E, but the capability matrix
     // may not list Cmd 0x42 on this branch, so the capability check is
     // bypassed for this call only (device-active is verified above).
-    rc = co_await manager.SendRecvNsmMsg(eid, pstateRequest, pstateResponseMsg,
-                                         pstateResponseLen, true);
+    // Develop-branch API: issue Cmd 0x42 via the NsmDevice's own sensor-IO
+    // coroutine (same path the Cmd 0x0E request above uses at line ~242),
+    // not via a non-existent `manager` object. SensorManager has no
+    // SendRecvNsmMsg on develop — that call site shape belongs to the
+    // release-branch code and did not survive the forward port.
+    rc = co_await nsmDevice->sensorIO(eid, pstateRequest, pstateResponseMsg,
+                                      pstateResponseLen, true);
     if (rc)
     {
         if (shouldLog("pstate_sendrecv", nsm_sw_codes(rc)))
