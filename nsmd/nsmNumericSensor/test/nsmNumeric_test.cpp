@@ -63,6 +63,7 @@ struct NumericFixtureBase :
 using NsmNumericSensorDbusValueFixture = NumericFixtureBase;
 using NsmNumericSensorDbusValueTimestampFixture = NumericFixtureBase;
 using SMBPBIPowerSMBusSensorBytesConverterFixture = NumericFixtureBase;
+using SMBPBIVoltageSMBusSensorBytesConverterFixture = NumericFixtureBase;
 using Uint64SMBusSensorBytesConverterFixture = NumericFixtureBase;
 using SFxP24F8SMBusSensorBytesConverterFixture = NumericFixtureBase;
 using NsmNumericSensorShmemFixture = NumericFixtureBase;
@@ -161,6 +162,53 @@ TEST_F(SMBPBIPowerSMBusSensorBytesConverterFixture, GoodTest)
         const double power = val / 1000.0;
         EXPECT_DOUBLE_EQ(sensorVal, power);
     }
+}
+
+TEST_F(SMBPBIVoltageSMBusSensorBytesConverterFixture, GoodTest)
+{
+    nsm::SMBPBIVoltageSMBusSensorBytesConverter converter;
+
+    const std::vector<double> sensorVals{3.300, 12.000, 0.825};
+
+    for (const auto& sensorVal : sensorVals)
+    {
+        std::vector<uint8_t> data = converter.convert(sensorVal);
+        EXPECT_EQ(data.size(), sizeof(uint32_t));
+
+        uint32_t val;
+        std::memcpy(&val, data.data(), 4);
+        val = le32toh(val);
+
+        const double voltage = val / 1000.0;
+        EXPECT_DOUBLE_EQ(sensorVal, voltage);
+    }
+}
+
+TEST_F(SMBPBIVoltageSMBusSensorBytesConverterFixture, ValidReadingBytes)
+{
+    nsm::SMBPBIVoltageSMBusSensorBytesConverter converter;
+
+    // 49.760976 V truncates to 49760 mV = 0x0000C260, little endian.
+    EXPECT_EQ(converter.convert(49.760976),
+              (std::vector<uint8_t>{0x60, 0xC2, 0x00, 0x00}));
+    EXPECT_EQ(converter.convert(0.0),
+              (std::vector<uint8_t>{0x00, 0x00, 0x00, 0x00}));
+}
+
+TEST_F(SMBPBIVoltageSMBusSensorBytesConverterFixture,
+       UnrepresentableReadingIsTombstone)
+{
+    nsm::SMBPBIVoltageSMBusSensorBytesConverter converter;
+    const std::vector<uint8_t> tombstone(sizeof(uint32_t), 0xFF);
+
+    EXPECT_EQ(converter.convert(std::numeric_limits<double>::quiet_NaN()),
+              tombstone);
+    EXPECT_EQ(converter.convert(std::numeric_limits<double>::infinity()),
+              tombstone);
+    EXPECT_EQ(converter.convert(-std::numeric_limits<double>::infinity()),
+              tombstone);
+    EXPECT_EQ(converter.convert(-0.5), tombstone);
+    EXPECT_EQ(converter.convert(5'000'000.0), tombstone);
 }
 
 TEST_F(Uint64SMBusSensorBytesConverterFixture, GoodTest)

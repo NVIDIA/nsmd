@@ -33,6 +33,7 @@ namespace nsm
 NsmVoltage::NsmVoltage(sdbusplus::bus_t& bus, const std::string& name,
                        const std::string& type, uint8_t sensorId,
                        const std::vector<utils::Association>& association,
+                       [[maybe_unused]] const std::string& chassis_association,
                        const std::string& physicalContext,
                        const std::string* implementation,
                        const double maxAllowableValue, const double maxValue,
@@ -41,6 +42,11 @@ NsmVoltage::NsmVoltage(sdbusplus::bus_t& bus, const std::string& name,
     NsmNumericSensor(
         name, type, sensorId,
         std::make_shared<NsmNumericSensorValueAggregate>(
+#ifdef NVIDIA_SHMEM
+            std::make_unique<NsmNumericSensorShmem>(
+                name, getSensorType(), chassis_association,
+                std::make_unique<SMBPBIVoltageSMBusSensorBytesConverter>()),
+#endif
             std::make_unique<NsmNumericSensorDbusValue>(
                 bus, name, getSensorType(), SensorUnit::Volts, association,
                 physicalContext, implementation, maxAllowableValue, maxValue,
@@ -99,9 +105,9 @@ class VoltageSensorFactory : public NumericSensorBuilder
     {
         return std::make_shared<NsmVoltage>(
             bus, info.name, info.type, info.sensorId, info.associations,
-            info.physicalContext, info.implementation.get(),
-            info.maxAllowableValue, info.maxValue, info.minValue,
-            info.readingBasis.get(), info.description.get());
+            info.chassis_association, info.physicalContext,
+            info.implementation.get(), info.maxAllowableValue, info.maxValue,
+            info.minValue, info.readingBasis.get(), info.description.get());
     };
 
     std::shared_ptr<NsmNumericAggregator>
