@@ -28,6 +28,7 @@ class NsmVoltage : public NsmNumericSensor
     NsmVoltage(sdbusplus::bus::bus& bus, const std::string& name,
                const std::string& type, uint8_t sensorId,
                const std::vector<utils::Association>& association,
+               const std::string& chassis_association,
                const std::string& physicalContext,
                const std::string* implementation,
                const double maxAllowableValue, const double maxValue,

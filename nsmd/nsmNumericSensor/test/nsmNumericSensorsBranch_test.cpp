@@ -167,11 +167,13 @@ TEST(nsmEnergyBranch, HandleResponseMsg_DecodeSuccessNonZeroCC_UpdatesNaN)
 
 TEST(nsmVoltageBranch, HandleResponseMsg_DecodeSuccessNonZeroCC_UpdatesNaN)
 {
-    NsmVoltage sensor{
-        bus,     sensorName,   sensorType,
-        1,       associations, physCtx,
-        nullptr, maxVal,       std::numeric_limits<double>::infinity(),
-        0.0,     &readBasis,   &descr};
+    NsmVoltage sensor{bus,          sensorName,
+                      sensorType,   1,
+                      associations, associations[0].absolutePath,
+                      physCtx,      nullptr,
+                      maxVal,       std::numeric_limits<double>::infinity(),
+                      0.0,          &readBasis,
+                      &descr};
     auto value = std::make_shared<MockNsmNumericSensorValueAggregate>();
     sensor.sensorValue = value;
 

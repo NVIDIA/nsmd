@@ -37,6 +37,9 @@
 #include "nsmTemp.hpp"
 #include "nsmThreshold.hpp"
 #include "nsmVoltage.hpp"
+#ifdef NVIDIA_SHMEM
+#include "sharedMemCommon.hpp"
+#endif
 
 static auto& bus = utils::DBusHandler::getBus();
 static const std::string sensorName("dummy_sensor");
@@ -485,10 +488,19 @@ TEST(nsmEnergy, BadHandleResp)
 
 TEST(nsmVoltage, GoodGenReq)
 {
-    nsm::NsmVoltage sensor{bus,      sensorName,        sensorType,
-                           1,        associations,      physicalContexnt,
-                           nullptr,  maxAllowableValue, maxValue,
-                           minValue, &readingBasis,     &description};
+    nsm::NsmVoltage sensor{bus,
+                           sensorName,
+                           sensorType,
+                           1,
+                           associations,
+                           associations[0].absolutePath,
+                           physicalContexnt,
+                           nullptr,
+                           maxAllowableValue,
+                           maxValue,
+                           minValue,
+                           &readingBasis,
+                           &description};
 
     EXPECT_EQ(sensor.sensorId, 1);
 
@@ -508,10 +520,19 @@ TEST(nsmVoltage, GoodGenReq)
 
 TEST(nsmVoltage, GoodHandleResp)
 {
-    nsm::NsmVoltage sensor{bus,      sensorName,        sensorType,
-                           1,        associations,      physicalContexnt,
-                           nullptr,  maxAllowableValue, maxValue,
-                           minValue, &readingBasis,     &description};
+    nsm::NsmVoltage sensor{bus,
+                           sensorName,
+                           sensorType,
+                           1,
+                           associations,
+                           associations[0].absolutePath,
+                           physicalContexnt,
+                           nullptr,
+                           maxAllowableValue,
+                           maxValue,
+                           minValue,
+                           &readingBasis,
+                           &description};
 
     auto value = std::make_shared<MockNsmNumericSensorValueAggregate>();
 
@@ -538,10 +559,19 @@ TEST(nsmVoltage, GoodHandleResp)
 
 TEST(nsmVoltage, BadHandleResp)
 {
-    nsm::NsmVoltage sensor{bus,      sensorName,        sensorType,
-                           1,        associations,      physicalContexnt,
-                           nullptr,  maxAllowableValue, maxValue,
-                           minValue, &readingBasis,     &description};
+    nsm::NsmVoltage sensor{bus,
+                           sensorName,
+                           sensorType,
+                           1,
+                           associations,
+                           associations[0].absolutePath,
+                           physicalContexnt,
+                           nullptr,
+                           maxAllowableValue,
+                           maxValue,
+                           minValue,
+                           &readingBasis,
+                           &description};
 
     auto value = std::make_shared<MockNsmNumericSensorValueAggregate>();
 
@@ -568,6 +598,175 @@ TEST(nsmVoltage, BadHandleResp)
     cc = sensor.handleResponseMsg(msg, msg_size);
     EXPECT_EQ(cc, NSM_ERR_NOT_READY);
 }
+
+// Regression for nvbug 7092153: the shared-memory producer must be keyed on
+// the caller-supplied chassis_association (mirroring NsmPower), not an empty
+// string. An empty key caused the first valid sample to be rejected by
+// nv-shmem for sensors/voltage/* paths.
+TEST(nsmVoltage, GoodHandleResp_WithChassisAssociation)
+{
+    const std::string chassisAssoc{
+        "/xyz/openbmc_project/inventory/chassis/HGX_Chassis_0"};
+#ifdef NVIDIA_SHMEM
+    nsm_shmem_utils::SharedMemoryManager::telemetryData.clear();
+#endif
+    nsm::NsmVoltage sensor{bus,
+                           sensorName,
+                           sensorType,
+                           1,
+                           associations,
+                           chassisAssoc,
+                           physicalContexnt,
+                           nullptr,
+                           maxAllowableValue,
+                           maxValue,
+                           minValue,
+                           &readingBasis,
+                           &description};
+
+#ifdef NVIDIA_SHMEM
+    // NsmVoltage builds an internal NsmNumericSensorShmem whose ctor emits an
+    // initial NaN sample keyed on chassisAssoc. Asserting the TAL cache entry
+    // directly catches regressions where chassis_association is silently
+    // dropped — the mock-based updateReading() assertions below cannot detect
+    // that because replacing sensorValue with a mock removes the shmem child.
+    ASSERT_FALSE(nsm_shmem_utils::SharedMemoryManager::telemetryData.empty());
+    EXPECT_EQ(nsm_shmem_utils::SharedMemoryManager::telemetryData.back()
+                  .associatedEntityPath,
+              chassisAssoc);
+#endif
+
+    auto value = std::make_shared<MockNsmNumericSensorValueAggregate>();
+    sensor.sensorValue = value;
+
+    static constexpr size_t msg_size = sizeof(nsm_msg_hdr) +
+                                       sizeof(nsm_get_voltage_resp);
+    std::array<char, msg_size> request{};
+    auto msg = reinterpret_cast<nsm_msg*>(request.data());
+    const uint8_t instance_id{30};
+    const uint32_t reading{4345787};
+
+    auto rc = encode_get_voltage_resp(instance_id, NSM_SUCCESS, ERR_NULL,
+                                      reading, msg);
+    EXPECT_EQ(rc, NSM_SW_SUCCESS);
+
+    EXPECT_CALL(*value, updateReading(reading / 1'000'000.0, testing::Gt(0)))
+        .Times(1);
+
+    sensor.handleResponseMsg(msg, msg_size);
+}
+
+TEST(nsmVoltage, BadHandleResp_WithChassisAssociation_WritesNaN)
+{
+    const std::string chassisAssoc{
+        "/xyz/openbmc_project/inventory/chassis/HGX_Chassis_0"};
+#ifdef NVIDIA_SHMEM
+    nsm_shmem_utils::SharedMemoryManager::telemetryData.clear();
+#endif
+    nsm::NsmVoltage sensor{bus,
+                           sensorName,
+                           sensorType,
+                           1,
+                           associations,
+                           chassisAssoc,
+                           physicalContexnt,
+                           nullptr,
+                           maxAllowableValue,
+                           maxValue,
+                           minValue,
+                           &readingBasis,
+                           &description};
+
+#ifdef NVIDIA_SHMEM
+    // See sibling GoodHandleResp_WithChassisAssociation for rationale —
+    // replacing sensorValue with a mock removes the shmem child, so the
+    // ctor-time TAL cache entry is the only direct evidence that
+    // chassis_association was threaded through.
+    ASSERT_FALSE(nsm_shmem_utils::SharedMemoryManager::telemetryData.empty());
+    EXPECT_EQ(nsm_shmem_utils::SharedMemoryManager::telemetryData.back()
+                  .associatedEntityPath,
+              chassisAssoc);
+#endif
+
+    auto value = std::make_shared<MockNsmNumericSensorValueAggregate>();
+    sensor.sensorValue = value;
+
+    static constexpr size_t msg_size = sizeof(nsm_msg_hdr) +
+                                       sizeof(nsm_get_voltage_resp);
+    std::array<char, msg_size> request{};
+    auto msg = reinterpret_cast<nsm_msg*>(request.data());
+    const uint8_t instance_id{30};
+    const uint32_t reading{4345787};
+
+    auto rc = encode_get_voltage_resp(instance_id, NSM_ERR_NOT_READY,
+                                      ERR_TIMEOUT, reading, msg);
+    EXPECT_EQ(rc, NSM_SW_SUCCESS);
+
+    EXPECT_CALL(*value,
+                updateReading(testing::NanSensitiveDoubleEq(
+                                  std::numeric_limits<double>::quiet_NaN()),
+                              testing::Gt(0)))
+        .Times(1);
+
+    sensor.handleResponseMsg(msg, msg_size);
+}
+
+#ifdef NVIDIA_SHMEM
+// Uses the real shared-memory observer (no mock): the startup and error
+// samples must publish NaN with rc=1 and tombstone bytes, never a cast of NaN.
+TEST(nsmVoltage, ShmemPublishesTombstoneForInvalidReadings)
+{
+    const std::string chassisAssoc{
+        "/xyz/openbmc_project/inventory/chassis/HGX_Chassis_0"};
+    const std::vector<uint8_t> tombstone(sizeof(uint32_t), 0xFF);
+    auto& telemetry = nsm_shmem_utils::SharedMemoryManager::telemetryData;
+    telemetry.clear();
+
+    nsm::NsmVoltage sensor{bus,
+                           sensorName,
+                           sensorType,
+                           1,
+                           associations,
+                           chassisAssoc,
+                           physicalContexnt,
+                           nullptr,
+                           maxAllowableValue,
+                           maxValue,
+                           minValue,
+                           &readingBasis,
+                           &description};
+
+    ASSERT_EQ(telemetry.size(), 1u);
+    EXPECT_EQ(telemetry.back().rc, 1);
+    EXPECT_EQ(telemetry.back().rawData, tombstone);
+    EXPECT_TRUE(std::isnan(std::get<double>(telemetry.back().value)));
+
+    static constexpr size_t msg_size = sizeof(nsm_msg_hdr) +
+                                       sizeof(nsm_get_voltage_resp);
+    std::array<char, msg_size> request{};
+    auto msg = reinterpret_cast<nsm_msg*>(request.data());
+
+    // 49760976 uV = 49.760976 V -> 49760 mV = 0x0000C260
+    telemetry.clear();
+    ASSERT_EQ(encode_get_voltage_resp(30, NSM_SUCCESS, ERR_NULL, 49760976, msg),
+              NSM_SW_SUCCESS);
+    EXPECT_EQ(sensor.handleResponseMsg(msg, msg_size), NSM_SUCCESS);
+    ASSERT_EQ(telemetry.size(), 1u);
+    EXPECT_EQ(telemetry.back().rc, 0);
+    EXPECT_EQ(telemetry.back().rawData,
+              (std::vector<uint8_t>{0x60, 0xC2, 0x00, 0x00}));
+
+    telemetry.clear();
+    ASSERT_EQ(
+        encode_get_voltage_resp(30, NSM_ERR_NOT_READY, ERR_TIMEOUT, 0, msg),
+        NSM_SW_SUCCESS);
+    EXPECT_EQ(sensor.handleResponseMsg(msg, msg_size), NSM_ERR_NOT_READY);
+    ASSERT_EQ(telemetry.size(), 1u);
+    EXPECT_EQ(telemetry.back().rc, 1);
+    EXPECT_EQ(telemetry.back().rawData, tombstone);
+    EXPECT_TRUE(std::isnan(std::get<double>(telemetry.back().value)));
+}
+#endif
 
 TEST(nsmAltitudePressure, GoodGenReq)
 {
@@ -893,10 +1092,19 @@ TEST(nsmEnergy, GetSensorType)
 
 TEST(nsmVoltage, GetSensorType)
 {
-    nsm::NsmVoltage sensor{bus,      sensorName,        sensorType,
-                           1,        associations,      physicalContexnt,
-                           nullptr,  maxAllowableValue, maxValue,
-                           minValue, &readingBasis,     &description};
+    nsm::NsmVoltage sensor{bus,
+                           sensorName,
+                           sensorType,
+                           1,
+                           associations,
+                           associations[0].absolutePath,
+                           physicalContexnt,
+                           nullptr,
+                           maxAllowableValue,
+                           maxValue,
+                           minValue,
+                           &readingBasis,
+                           &description};
     EXPECT_EQ(sensor.getSensorType(), "voltage");
 }
 
@@ -1014,10 +1222,19 @@ TEST(nsmTemp, BadGenReq_InvalidInstanceId_ReturnsNullopt)
 // Covers lines 57,59-60 in nsmVoltage.cpp.
 TEST(nsmVoltage, BadGenReq_InvalidInstanceId_ReturnsNullopt)
 {
-    nsm::NsmVoltage sensor{bus,      sensorName,        sensorType,
-                           1,        associations,      physicalContexnt,
-                           nullptr,  maxAllowableValue, maxValue,
-                           minValue, &readingBasis,     &description};
+    nsm::NsmVoltage sensor{bus,
+                           sensorName,
+                           sensorType,
+                           1,
+                           associations,
+                           associations[0].absolutePath,
+                           physicalContexnt,
+                           nullptr,
+                           maxAllowableValue,
+                           maxValue,
+                           minValue,
+                           &readingBasis,
+                           &description};
     auto request = sensor.genRequestMsg(1, NSM_INSTANCE_MAX + 1);
     EXPECT_FALSE(request.has_value());
 }

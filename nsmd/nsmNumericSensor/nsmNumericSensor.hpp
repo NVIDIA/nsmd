@@ -319,6 +319,12 @@ class SMBPBIEnergySMBusSensorBytesConverter : public SMBusSensorBytesConverter
     std::vector<uint8_t> convert(double val) final;
 };
 
+class SMBPBIVoltageSMBusSensorBytesConverter : public SMBusSensorBytesConverter
+{
+  public:
+    std::vector<uint8_t> convert(double val) final;
+};
+
 class Uint64SMBusSensorBytesConverter : public SMBusSensorBytesConverter
 {
   public:

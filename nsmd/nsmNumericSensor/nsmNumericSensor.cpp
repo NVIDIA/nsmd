@@ -316,6 +316,25 @@ std::vector<uint8_t> SMBPBIEnergySMBusSensorBytesConverter::convert(double val)
     return data;
 }
 
+std::vector<uint8_t> SMBPBIVoltageSMBusSensorBytesConverter::convert(double val)
+{
+    const double millivolts = val * 1000.0;
+    // Casting NaN or an out-of-range value to uint32_t is undefined; publish
+    // the all-0xFF tombstone that TAL uses for an unavailable reading instead.
+    if (!(millivolts >= 0.0 &&
+          millivolts <=
+              static_cast<double>(std::numeric_limits<uint32_t>::max())))
+    {
+        return std::vector<uint8_t>(sizeof(uint32_t), 0xFF);
+    }
+    std::vector<uint8_t> data(sizeof(uint32_t));
+    auto smbusVal = static_cast<uint32_t>(millivolts);
+    smbusVal = htole32(smbusVal);
+    std::memcpy(data.data(), &smbusVal, data.size());
+
+    return data;
+}
+
 std::vector<uint8_t> SFxP24F8SMBusSensorBytesConverter::convert(double val)
 {
     std::vector<uint8_t> data(4);
