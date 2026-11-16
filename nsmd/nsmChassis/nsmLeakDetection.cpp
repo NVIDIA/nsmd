@@ -92,6 +92,14 @@ NsmLeakDetection::NsmLeakDetection(
             std::make_shared<SensorThresholdCriticalIntf>(
                 bus, leakDetectorSensorObjPath.c_str());
 
+        auto sensorStatusIntf = std::make_shared<LeakSensorStatusIntf>(
+            bus, leakDetectorSensorObjPath.c_str());
+        // No valid reading has been received yet.
+        sensorStatusIntf->available(false);
+        sensorStatusIntf->functional(false);
+        sensorStatusIntfMap.emplace(static_cast<uint8_t>(sensorId),
+                                    std::move(sensorStatusIntf));
+
         // Initialize interface values
         leakDetectorInventoryIntf->leakDetectorType(
             LeakDetectorIntf::convertLeakDetectorTypeEnumFromString(
@@ -249,6 +257,13 @@ void NsmLeakDetection::updateSensorValue(
     auto& [sensorValueIntf, sensorAssociationIntf,
            sensorThresholdIntf] = sensorValueIntfMap[sensorId];
 
+    const bool valid = sensor->leak_state == NSM_LEAK_STATE_NOMINAL_READING ||
+                       sensor->leak_state == NSM_LEAK_STATE_LEAK;
+    auto& sensorStatusIntf = sensorStatusIntfMap.at(sensorId);
+    sensorStatusIntf->available(valid);
+    sensorStatusIntf->functional(valid);
+
+    // Preserve the raw voltage for diagnostics, including short/open faults.
     // All the reading values are in mV, so convert to Volts for DBus
     sensorValueIntf->value(static_cast<double>(sensor->adc_reading) / 1000.0);
 
@@ -278,10 +293,10 @@ void NsmLeakDetection::evaluateCriticalLowThreshold(
         return;
     }
 
-    // Reading unavailable for this poll (sensor-side short/open) — freeze
-    // CriticalAlarmLow at its last value, do not evaluate, no signal.
-    if (sensor->leak_state == NSM_LEAK_STATE_SENSOR_SHORT ||
-        sensor->leak_state == NSM_LEAK_STATE_SENSOR_OPEN)
+    // Only valid readings may assert or clear a liquid-leak alarm.
+    // Preserve the last alarm through short/open and unknown states.
+    if (sensor->leak_state != NSM_LEAK_STATE_NOMINAL_READING &&
+        sensor->leak_state != NSM_LEAK_STATE_LEAK)
     {
         return;
     }
