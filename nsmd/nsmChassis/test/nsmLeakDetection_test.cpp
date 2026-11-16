@@ -29,6 +29,8 @@ using namespace ::testing;
 #include "features/feature.hpp"
 #include "nsmLeakDetection.hpp"
 
+#include <initializer_list>
+
 using namespace nsm;
 
 struct NsmLeakDetectionTest :
@@ -2461,4 +2463,99 @@ TEST_F(NsmLeakDetectionCreateTest, goodTestCreateWithShortPhysicalContextMap)
 
     EXPECT_EQ(rc.data(), NSM_SUCCESS);
     EXPECT_GT(sensorCount(), initialTotal);
+}
+
+// Voltage status must be on the sensor object consumed by Redfish Sensor GET.
+TEST_F(NsmLeakDetectionTest, VoltageStatusStartsUnavailable)
+{
+    auto& bus = utils::DBusHandler::getBus();
+    std::string sensorName = "VoltageStatus";
+    NsmLeakDetection sensor(sensorName, type, bus, {1}, {"VoltageStatus"},
+                            chassisPath, 3.3, 0.0);
+    const auto& status = sensor.sensorStatusIntfMap.at(1);
+    EXPECT_FALSE(status->available());
+    EXPECT_FALSE(status->functional());
+}
+
+TEST_F(NsmLeakDetectionTest, VoltageStatusTracksFaultsAndRecovery)
+{
+    auto& bus = utils::DBusHandler::getBus();
+    std::string sensorName = "VoltageStatus";
+    NsmLeakDetection sensor(sensorName, type, bus, {1}, {"VoltageStatus"},
+                            chassisPath, 3.3, 0.0);
+    auto [value, threshold] = sensor.getSensorInterfaces(1).value();
+    threshold->criticalLow(1.5);
+    const auto& status = sensor.sensorStatusIntfMap.at(1);
+    nsm_leak_detection_sensors_data sample = {};
+    sample.sensor_id = 1;
+    for (uint8_t state : std::initializer_list<uint8_t>{
+             NSM_LEAK_STATE_NOMINAL_READING, NSM_LEAK_STATE_SENSOR_SHORT,
+             NSM_LEAK_STATE_SENSOR_OPEN, 0xFF, NSM_LEAK_STATE_LEAK,
+             NSM_LEAK_STATE_NOMINAL_READING})
+    {
+        SCOPED_TRACE(static_cast<int>(state));
+        sample.leak_state = state;
+        sample.adc_reading = state == NSM_LEAK_STATE_LEAK ? 1000 : 2000;
+        sensor.updateSensorValue(1, &sample, 0);
+        sensor.evaluateCriticalLowThreshold(1, &sample);
+        const bool valid = state == NSM_LEAK_STATE_NOMINAL_READING ||
+                           state == NSM_LEAK_STATE_LEAK;
+        EXPECT_EQ(status->available(), valid);
+        EXPECT_EQ(status->functional(), valid);
+        EXPECT_DOUBLE_EQ(value->value(), sample.adc_reading / 1000.0);
+        EXPECT_EQ(threshold->criticalAlarmLow(), state == NSM_LEAK_STATE_LEAK);
+    }
+}
+
+TEST_F(NsmLeakDetectionTest, VoltageFaultsPreserveExistingLeakAlarm)
+{
+    auto& bus = utils::DBusHandler::getBus();
+    std::string sensorName = "VoltageStatus";
+    NsmLeakDetection sensor(sensorName, type, bus, {1}, {"VoltageStatus"},
+                            chassisPath, 3.3, 0.0);
+    auto [value, threshold] = sensor.getSensorInterfaces(1).value();
+    threshold->criticalLow(1.5);
+    nsm_leak_detection_sensors_data sample = {};
+    sample.sensor_id = 1;
+    sample.leak_state = NSM_LEAK_STATE_LEAK;
+    sample.adc_reading = 1000;
+    sensor.updateSensorValue(1, &sample, 0);
+    sensor.evaluateCriticalLowThreshold(1, &sample);
+    ASSERT_TRUE(threshold->criticalAlarmLow());
+    for (uint8_t state : std::initializer_list<uint8_t>{
+             NSM_LEAK_STATE_SENSOR_SHORT, NSM_LEAK_STATE_SENSOR_OPEN, 0xFF})
+    {
+        sample.leak_state = state;
+        sample.adc_reading = 3300;
+        sensor.updateSensorValue(1, &sample, 0);
+        sensor.evaluateCriticalLowThreshold(1, &sample);
+        EXPECT_FALSE(sensor.sensorStatusIntfMap.at(1)->functional());
+        EXPECT_TRUE(threshold->criticalAlarmLow());
+    }
+    sample.leak_state = NSM_LEAK_STATE_NOMINAL_READING;
+    sensor.updateSensorValue(1, &sample, 0);
+    sensor.evaluateCriticalLowThreshold(1, &sample);
+    EXPECT_TRUE(sensor.sensorStatusIntfMap.at(1)->functional());
+    EXPECT_FALSE(threshold->criticalAlarmLow());
+}
+
+TEST_F(NsmLeakDetectionTest, VoltageStatusIsIndependentForEachSensor)
+{
+    auto& bus = utils::DBusHandler::getBus();
+    std::string sensorName = "VoltageStatus";
+    NsmLeakDetection sensor(sensorName, type, bus, {1, 2},
+                            {"VoltageStatus1", "VoltageStatus2"}, chassisPath,
+                            3.3, 0.0);
+    nsm_leak_detection_sensors_data sample = {};
+    sample.leak_state = NSM_LEAK_STATE_NOMINAL_READING;
+    sample.adc_reading = 2000;
+    sensor.updateSensorValue(1, &sample, 0);
+    sample.leak_state = NSM_LEAK_STATE_SENSOR_SHORT;
+    sensor.updateSensorValue(2, &sample, 0);
+    EXPECT_TRUE(sensor.sensorStatusIntfMap.at(1)->available());
+    EXPECT_TRUE(sensor.sensorStatusIntfMap.at(1)->functional());
+    EXPECT_FALSE(sensor.sensorStatusIntfMap.at(2)->available());
+    EXPECT_FALSE(sensor.sensorStatusIntfMap.at(2)->functional());
+    sensor.updateSensorValue(99, &sample, 0);
+    EXPECT_EQ(sensor.sensorStatusIntfMap.size(), 2);
 }

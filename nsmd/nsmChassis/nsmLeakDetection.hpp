@@ -27,6 +27,7 @@
 #include <xyz/openbmc_project/Inventory/Item/LeakDetector/server.hpp>
 #include <xyz/openbmc_project/Sensor/Threshold/Critical/server.hpp>
 #include <xyz/openbmc_project/Sensor/Value/server.hpp>
+#include <xyz/openbmc_project/State/Decorator/Availability/server.hpp>
 #include <xyz/openbmc_project/State/Decorator/OperationalStatus/server.hpp>
 #include <xyz/openbmc_project/State/LeakDetector/server.hpp>
 
@@ -46,6 +47,10 @@ using StateLeakDetectorIntf = object_t<State::server::LeakDetector>;
 using SensorValueIntf = object_t<Sensor::server::Value>;
 using SensorThresholdCriticalIntf =
     object_t<Sensor::Threshold::server::Critical>;
+
+using LeakSensorStatusIntf =
+    object_t<State::Decorator::server::Availability,
+             State::Decorator::server::OperationalStatus>;
 
 constexpr uint8_t expectedNumberOfThresholdLevels = 3;
 
@@ -119,6 +124,9 @@ class NsmLeakDetection : public NsmSensor
                                  std::shared_ptr<AssociationDefinitionsInft>,
                                  std::shared_ptr<SensorThresholdCriticalIntf>>>
         sensorValueIntfMap;
+
+    std::map<uint8_t, std::shared_ptr<LeakSensorStatusIntf>>
+        sensorStatusIntfMap;
 };
 
 /** @class NsmLeakDetectionThresholdsPatch
