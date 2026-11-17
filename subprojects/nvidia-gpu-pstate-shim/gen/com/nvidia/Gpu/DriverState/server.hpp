@@ -41,9 +41,11 @@ class DriverState : public sdbusplus::common::com::nvidia::gpu::DriverState
         _sdbusplus_bus(bus)
     {}
 
-    DriverState(sdbusplus::bus_t& bus, const sdbusplus::object_path& path) :
-        DriverState(bus, path.str.c_str())
-    {}
+    /* object_path ctor overload intentionally removed: nsmd only ever
+     * constructs this type via the (bus, const char*) overload, and the
+     * sdbusplus found on PATH for this build does not expose the
+     * top-level `sdbusplus::object_path` alias used by newer sdbus++
+     * code generators. */
 
     /** @brief Constructor to initialize the object from a map of
      *         properties.
@@ -62,11 +64,8 @@ class DriverState : public sdbusplus::common::com::nvidia::gpu::DriverState
         }
     }
 
-    DriverState(sdbusplus::bus_t& bus, const sdbusplus::object_path& path,
-                const std::map<std::string, PropertiesVariant>& vals,
-                bool skipSignal = false) :
-        DriverState(bus, path.str.c_str(), vals, skipSignal)
-    {}
+    /* Second object_path ctor overload intentionally removed — see note
+     * above. */
 
     /** Get value of DriverState */
     virtual DriverStateType driverState() const;

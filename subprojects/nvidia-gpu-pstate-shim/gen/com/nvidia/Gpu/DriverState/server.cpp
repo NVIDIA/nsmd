@@ -169,17 +169,9 @@ void from_json(const nlohmann::json& j, DriverState::properties_t& v)
 }
 } // namespace sdbusplus::common::com::nvidia::gpu
 
-namespace sdbusplus::exception::details
-{
-template <typename T>
-void extend(std::map<std::string, std::string>& extensions,
-            std::string_view interface, const T& v)
-    requires has_interface_type<T>
-{
-    extensions[std::string(interface)] = nlohmann::json(v).dump();
-}
-
-template void extend<common::com::nvidia::gpu::DriverState::properties_t>(
-    std::map<std::string, std::string>&, std::string_view,
-    const common::com::nvidia::gpu::DriverState::properties_t&);
-} // namespace sdbusplus::exception::details
+/* `sdbusplus::exception::details::extend<T>` block intentionally removed:
+ * the `has_interface_type` concept and `extend<>` template are provided
+ * only by newer sdbusplus revisions than what this build sees on PATH,
+ * and nsmd has no code paths that throw a typed sdbusplus exception
+ * embedding DriverState::properties_t. Grep for `has_interface_type` /
+ * `sdbusplus::exception::details::extend` in nsmd returns zero hits. */

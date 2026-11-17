@@ -164,7 +164,13 @@ inline std::string
 
     if (i == std::end(details::mappingDriverStateDriverStateType))
     {
-        throw std::invalid_argument(std::to_string(std::to_underlying(v)));
+        /* C++17-compatible equivalent of `std::to_underlying(v)` (C++23)
+         * so the shim stays compilable under any cpp_std from c++17 up,
+         * matching the oldest sdbusplus this static library may link
+         * against in the openbmc-build-scripts docker image. */
+        throw std::invalid_argument(std::to_string(
+            static_cast<std::underlying_type_t<DriverState::DriverStateType>>(
+                v)));
     }
     return std::string(std::get<0>(*i));
 }
