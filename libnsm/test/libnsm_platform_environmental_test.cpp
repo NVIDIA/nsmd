@@ -7380,18 +7380,24 @@ TEST(getPState, testBadDecodeResponseNonSuccess)
 {
 	// Completion code != NSM_SUCCESS. decode_get_pstate_resp must return
 	// early (rc = NSM_SW_SUCCESS, cc = NSM_ERROR) without touching pstate.
+	//
+	// Buffer layout for a non-success response is tighter than a success
+	// response: decode_reason_code_and_cc requires exactly
+	//   sizeof(nsm_msg_hdr) + sizeof(nsm_common_non_success_resp)
+	//   = 5 + 4 = 9 bytes
+	// (command, completion_code, reason_code uint16_t) — not the 11-byte
+	// success layout with a data_size field. A longer buffer returns
+	// NSM_SW_ERROR_LENGTH, not SUCCESS, so pad or shrink precisely to 9.
 	std::vector<uint8_t> responseMsg{
 	    0x10,
 	    0xDE,
 	    0x00,
 	    0x89,
-	    NSM_TYPE_PLATFORM_ENVIRONMENTAL,
-	    NSM_GET_PSTATE_INFORMATION,
-	    NSM_ERROR, // completion code = non-success
+	    NSM_TYPE_PLATFORM_ENVIRONMENTAL, // nsm_msg_hdr (5 bytes)
+	    NSM_GET_PSTATE_INFORMATION,	     // command
+	    NSM_ERROR,			     // completion_code = non-success
 	    0,
-	    0, // reserved
-	    0,
-	    0, // data size = 0 (typical for error responses)
+	    0, // reason_code = 0 (uint16 LE)
 	};
 
 	auto response = reinterpret_cast<nsm_msg *>(responseMsg.data());

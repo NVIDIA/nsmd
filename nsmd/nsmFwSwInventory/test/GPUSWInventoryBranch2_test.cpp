@@ -98,6 +98,17 @@ struct GPUSWInventoryBranch2Test :
             0, cc, ERR_NULL, driverInfoData.size(), driverInfoData.data(), msg);
         return resp;
     }
+
+    // Helper for mocking the second sensorIO call that update() makes
+    // whenever the driver state resolves to Loaded (Cmd 0x42 GetPState).
+    Response pstateResponse(uint8_t cc, uint32_t pstate)
+    {
+        Response resp(sizeof(nsm_msg_hdr) + sizeof(nsm_get_pstate_resp), 0);
+        auto msg = reinterpret_cast<nsm_msg*>(resp.data());
+        [[maybe_unused]] auto rc = encode_get_pstate_resp(0, cc, ERR_NULL,
+                                                          pstate, msg);
+        return resp;
+    }
 };
 
 // ============================================================================
@@ -156,7 +167,10 @@ TEST_F(GPUSWInventoryBranch2Test,
     EXPECT_FALSE(sensor->operationalStatus->functional());
 
     auto resp = driverInfoResponse(NSM_SUCCESS, DriverLoaded, "555.42.02");
-    EXPECT_CALL(*gpu, sensorIO).WillOnce(mockSensorIO(resp, Response{}));
+    auto pResp = pstateResponse(NSM_SUCCESS, /*pstate=*/0);
+    EXPECT_CALL(*gpu, sensorIO)
+        .WillOnce(mockSensorIO(resp, Response{}))   // Cmd 0x0E driver info
+        .WillOnce(mockSensorIO(pResp, Response{})); // Cmd 0x42 P-state
     EXPECT_CALL(*gpu, updateNsmDevice()).WillOnce([]() -> requester::Coroutine {
         co_return NSM_SUCCESS;
     });
