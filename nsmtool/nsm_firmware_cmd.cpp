@@ -27,8 +27,10 @@
 #include <CLI/CLI.hpp>
 
 #include <algorithm>
+#include <format>
 #include <fstream>
 #include <iomanip>
+#include <memory>
 #include <sstream>
 
 namespace nsmtool::firmware
@@ -273,7 +275,8 @@ class GetRotInformation : public CommandInterface
         {6, "Failed authentication"},
         {7, "Pending image copy"},
         {8, "Image copy in progress"},
-        {9, "Failed image copy"}};
+        {9, "Failed image copy"},
+        {10, "Failed ISSU"}};
 
     const std::unordered_map<uint32_t, std::string> dotAuthStateMap = {
         {0, "DOT Not Installed"},
@@ -788,6 +791,123 @@ class UpdateMinSecurityVersion : public CommandInterface
     uint8_t requestType;
     uint64_t nonce;
     uint16_t reqMinSecVersion;
+};
+
+class QueryIssuSubcomponentInfo : public CommandInterface
+{
+  public:
+    ~QueryIssuSubcomponentInfo() = default;
+    QueryIssuSubcomponentInfo() = delete;
+    QueryIssuSubcomponentInfo(const QueryIssuSubcomponentInfo&) = delete;
+    QueryIssuSubcomponentInfo(QueryIssuSubcomponentInfo&&) = default;
+    QueryIssuSubcomponentInfo&
+        operator=(const QueryIssuSubcomponentInfo&) = delete;
+    QueryIssuSubcomponentInfo& operator=(QueryIssuSubcomponentInfo&&) = default;
+
+    explicit QueryIssuSubcomponentInfo(const char* type, const char* name,
+                                       CLI::App* app) :
+        CommandInterface(type, name, app)
+    {
+        auto ccOptionGroup = app->add_option_group(
+            "Required",
+            "Query one page of the ISSU subcomponent inventory of a firmware component");
+        ccOptionGroup
+            ->add_option("-c,--classification", classification,
+                         "Component classification")
+            ->required();
+        ccOptionGroup
+            ->add_option("-i,--identifier", identifier, "Component identifier")
+            ->required();
+        ccOptionGroup->add_option("-d,--index", index, "Component index")
+            ->required();
+        app->add_option(
+            "-t,--token", sequenceToken,
+            "Sequence token: 0 for the first page, else the token returned by the previous page");
+    }
+
+    std::pair<int, std::vector<uint8_t>> createRequestMsg() override
+    {
+        std::vector<uint8_t> requestMsg(
+            sizeof(nsm_msg_hdr) +
+            sizeof(nsm_firmware_query_issu_subcomponent_info_req));
+        nsm_firmware_issu_subcomponent_info_req nsm_req{};
+        nsm_req.sequence_token = sequenceToken;
+        nsm_req.component_classification = classification;
+        nsm_req.component_identifier = identifier;
+        nsm_req.component_classification_index = index;
+        auto request = reinterpret_cast<nsm_msg*>(requestMsg.data());
+        auto rc = encode_nsm_query_issu_subcomponent_info_req(
+            instanceId, &nsm_req, request);
+        return std::make_pair(rc, requestMsg);
+    }
+
+    void parseResponseMsg(nsm_msg* responsePtr, size_t payloadLength) override
+    {
+        uint8_t cc = NSM_SUCCESS;
+        uint16_t reason_code = ERR_NULL;
+        auto page = std::make_unique<nsm_issu_subcomponent_info_page>();
+
+        auto rc = decode_nsm_query_issu_subcomponent_info_resp(
+            responsePtr, payloadLength, sequenceToken == 0, &cc, &reason_code,
+            page.get());
+        if (rc != NSM_SW_SUCCESS || cc != NSM_SUCCESS)
+        {
+            std::cerr << "Response message error: " << "rc=" << rc
+                      << ", cc=" << (int)cc
+                      << ", reasonCode=" << (int)reason_code << "\n";
+            return;
+        }
+
+        ordered_json result;
+        result["Completion code"] = cc;
+        result["Reason code"] = reason_code;
+        if (page->has_count)
+        {
+            result["Subcomponent count"] =
+                static_cast<uint32_t>(page->subcomponent_count);
+        }
+
+        std::vector<ordered_json> groups;
+        for (uint8_t i = 0; i < page->group_count; i++)
+        {
+            const auto& group = page->groups[i];
+            ordered_json entry;
+            entry["Subcomponent identifier"] = std::format("0x{:04X}",
+                                                           group.identifier);
+            entry["Subcomponent identifier index"] =
+                static_cast<uint32_t>(group.identifier_index);
+            // The decoder accepts the two defined capability values only
+            entry["ISSU capability"] = group.issu_capability == NSM_ISSU_CAPABLE
+                                           ? "ISSU-capable"
+                                           : "Not ISSU-capable";
+            entry["ISSU compatibility version"] =
+                static_cast<uint32_t>(group.issu_compatibility_version);
+            entry["Compatibility digest size"] =
+                static_cast<uint32_t>(group.digest_size);
+            std::string digest;
+            for (uint16_t j = 0; j < group.digest_size; j++)
+            {
+                digest += std::format("{:02x}", group.digest[j]);
+            }
+            entry["Compatibility digest"] = digest;
+            entry["Digest encoded length"] =
+                static_cast<uint32_t>(group.digest_field_length);
+            entry["Digest exact length (B)"] = group.digest_exact_length;
+            groups.push_back(std::move(entry));
+        }
+        result["Subcomponents"] = std::move(groups);
+        result["Sequence token"] = std::format("0x{:08X}",
+                                               page->sequence_token);
+        result["More pages"] = page->sequence_token != 0;
+
+        DisplayInJson(result);
+    }
+
+  private:
+    uint16_t classification{};
+    uint16_t identifier{};
+    uint8_t index{};
+    uint32_t sequenceToken{};
 };
 
 class IrreversibleConfig : public CommandInterface
@@ -3131,5 +3251,10 @@ void registerCommand(CLI::App& app)
         "DotRecovery", "Recover corrupted DOT data using backup data");
     commands.push_back(
         std::make_unique<DotRecovery>("firmware", "DotRecovery", dotRecovery));
+    auto queryIssuSubcomponentInfo = firmware->add_subcommand(
+        "QueryIssuSubcomponentInfo",
+        "Query one page of the ISSU subcomponent inventory of a firmware component");
+    commands.push_back(std::make_unique<QueryIssuSubcomponentInfo>(
+        "firmware", "QueryIssuSubcomponentInfo", queryIssuSubcomponentInfo));
 }
 } // namespace nsmtool::firmware

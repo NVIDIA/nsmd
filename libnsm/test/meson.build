@@ -27,6 +27,7 @@ tests = [
     'libnsm_firmware_utils_null_test',
     'libnsm_firmware_utils_pack_fail_test',
     'libnsm_firmware_aggregate_test',
+    'libnsm_firmware_issu_subcomponent_test',
     'libnsm_platform_environmental_test',
     'libnsm_platform_environmental_sensors_test',
     'libnsm_platform_environmental_branch_test',

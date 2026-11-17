@@ -35,6 +35,7 @@ enum nsm_firmware_commands {
 	NSM_FW_UPDATE_MIN_SECURITY_VERSION_NUMBER = 0x06,
 	NSM_FW_SET_ROT_PROPERTY = 0x08,
 	NSM_FW_IMAGE_COPY_CONTROL = 0x09,
+	NSM_FW_QUERY_ISSU_SUBCOMPONENT_INFORMATION = 0x0A,
 	NSM_FW_DOT_GET_INFO = 0x20,
 	NSM_FW_DOT_CAK_INSTALL = 0x21,
 	NSM_FW_DOT_LOCK = 0x22,
@@ -256,6 +257,168 @@ struct nsm_firmware_get_erot_state_info_resp {
 	struct nsm_common_telemetry_resp hdr;
 	uint8_t payload[1];
 } __attribute__((packed));
+
+/** @brief Record tags of the Query ISSU Subcomponent Information v1
+ *  response (NSM Type 6 Firmware 0.53, section 7.1.2)
+ */
+enum nsm_issu_subcomponent_info_tags {
+	NSM_ISSU_SUBCOMPONENT_COUNT = 1,
+	NSM_ISSU_SUBCOMPONENT_IDENTIFIER = 2,
+	NSM_ISSU_SUBCOMPONENT_IDENTIFIER_INDEX = 3,
+	NSM_ISSU_SUBCOMPONENT_ISSU_CAPABILITY = 4,
+	NSM_ISSU_SUBCOMPONENT_ISSU_COMPATIBILITY_VERSION = 5,
+	NSM_ISSU_SUBCOMPONENT_COMPATIBILITY_DIGEST_SIZE = 6,
+	NSM_ISSU_SUBCOMPONENT_COMPATIBILITY_DIGEST = 7,
+};
+
+/** @brief Metadata tags of the paginated aggregate response variant
+ *  (NSM Base Specification 1.2.1, section 7.4.1.3)
+ */
+enum nsm_paginated_aggregate_metadata_tags {
+	NSM_PAGINATED_AGGREGATE_SEQUENCE_TOKEN = 0xFD,
+	NSM_PAGINATED_AGGREGATE_UUID = 0xFE,
+	NSM_PAGINATED_AGGREGATE_TIMESTAMP = 0xFF,
+};
+
+/** @brief ISSU Capability values (tag 4) */
+enum nsm_issu_capability {
+	NSM_ISSU_NOT_CAPABLE = 0,
+	NSM_ISSU_CAPABLE = 1,
+};
+
+/* A paginated aggregate page is at most 1 KiB including headers */
+#define NSM_PAGINATED_AGGREGATE_MAX_PAGE_SIZE 1024
+/* Largest compact length (B = 0) that fits a 1 KiB page: 2^10 bytes */
+#define NSM_PAGINATED_AGGREGATE_MAX_COMPACT_LENGTH 10
+/* Largest compatibility digest kept per subcomponent (SHA-512) */
+#define NSM_ISSU_SUBCOMPONENT_DIGEST_MAX_SIZE 64
+/* The smallest group is 19 bytes: tags 2 to 6 always add up to 17 and
+ * tag 7 with B = 1 and an empty digest is its 2-byte header. A 1 KiB
+ * page keeps (1024 - 9 header - 6 Sequence Token) / 19 = 53 groups */
+#define NSM_ISSU_SUBCOMPONENT_MAX_GROUPS_PER_PAGE 53
+
+/** @struct nsm_firmware_issu_subcomponent_info_req
+ *
+ *  Structure representing the payload of the msg type 6, command 0xA
+ *  (Query ISSU Subcomponent Information v1) request
+ */
+struct nsm_firmware_issu_subcomponent_info_req {
+	uint32_t sequence_token;
+	uint16_t component_classification;
+	uint16_t component_identifier;
+	uint8_t component_classification_index;
+} __attribute__((packed));
+
+/** @struct nsm_firmware_query_issu_subcomponent_info_req
+ *
+ *  Structure representing the msg type 6, command 0xA request
+ */
+struct nsm_firmware_query_issu_subcomponent_info_req {
+	struct nsm_common_req hdr;
+	struct nsm_firmware_issu_subcomponent_info_req fq_req;
+} __attribute__((packed));
+
+/** @struct nsm_firmware_query_issu_subcomponent_info_resp
+ *
+ *  Structure representing the payload of the msg type 6, command 0xA
+ *  response (one page of the paginated aggregate variant)
+ */
+struct nsm_firmware_query_issu_subcomponent_info_resp {
+	struct nsm_common_telemetry_resp hdr;
+	uint8_t payload[1];
+} __attribute__((packed));
+
+/** @struct nsm_issu_subcomponent_group
+ *
+ *  One decoded subcomponent group (tags 2 to 7) of command 0xA
+ */
+struct nsm_issu_subcomponent_group {
+	uint16_t identifier;
+	uint8_t identifier_index;
+	uint8_t issu_capability;
+	uint8_t issu_compatibility_version;
+	/* Number of digest bytes that count (tag 6) */
+	uint16_t digest_size;
+	/* Encoded data length of the digest record (tag 7) */
+	uint16_t digest_field_length;
+	/* Tag 7 is encoded with B = 1 (exact length, no padding) */
+	bool digest_exact_length;
+	/* The first digest_size bytes of the digest record */
+	uint8_t digest[NSM_ISSU_SUBCOMPONENT_DIGEST_MAX_SIZE];
+};
+
+/** @struct nsm_issu_subcomponent_info_page
+ *
+ *  One decoded page of the command 0xA response. The cross-page
+ *  assembly and the inventory-level validation belong to the caller.
+ */
+struct nsm_issu_subcomponent_info_page {
+	/* Subcomponent Count (tag 1) present on this page: the initial page
+	 * carries it, a continuation page does not */
+	bool has_count;
+	uint8_t subcomponent_count;
+	uint8_t group_count;
+	struct nsm_issu_subcomponent_group
+	    groups[NSM_ISSU_SUBCOMPONENT_MAX_GROUPS_PER_PAGE];
+	/* Sequence Token (tag 0xFD): nonzero = more pages, 0 = final page */
+	uint32_t sequence_token;
+};
+
+/** @brief NSM Type 6 (Firmware) event identifiers */
+enum nsm_firmware_events {
+	NSM_ISSU_STATE_CHANGE_EVENT = 0x02,
+};
+
+/** @brief Firmware state values of the Get RoT State Information slot
+ *  field (NSM Type 6 Firmware 0.53)
+ */
+enum nsm_firmware_state {
+	NSM_FIRMWARE_STATE_UNKNOWN = 0,
+	NSM_FIRMWARE_STATE_ACTIVATED = 1,
+	NSM_FIRMWARE_STATE_PENDING_ACTIVATION = 2,
+	NSM_FIRMWARE_STATE_STAGED = 3,
+	NSM_FIRMWARE_STATE_WRITE_IN_PROGRESS = 4,
+	NSM_FIRMWARE_STATE_INACTIVE = 5,
+	NSM_FIRMWARE_STATE_FAILED_AUTHENTICATION = 6,
+	NSM_FIRMWARE_STATE_PENDING_IMAGE_COPY = 7,
+	NSM_FIRMWARE_STATE_IMAGE_COPY_IN_PROGRESS = 8,
+	NSM_FIRMWARE_STATE_FAILED_IMAGE_COPY = 9,
+	NSM_FIRMWARE_STATE_FAILED_ISSU = 10,
+};
+
+/** @brief Transition field of the ISSU State Change Event */
+enum nsm_issu_transition {
+	NSM_ISSU_TRANSITION_STARTING = 0,
+	NSM_ISSU_TRANSITION_ENDED = 1,
+};
+
+/* An ISSU State Change Event names at most 49 parent components (251 bytes) */
+#define NSM_ISSU_EVENT_MAX_COMPONENTS 49
+
+/** @struct nsm_issu_component_identity
+ *
+ *  One parent component identity of the ISSU State Change Event
+ */
+struct nsm_issu_component_identity {
+	uint16_t classification;
+	uint16_t identifier;
+	uint8_t index;
+} __attribute__((packed));
+
+/** @struct nsm_issu_state_change_event_payload
+ *
+ *  Payload of the msg type 6, event ID 0x02 (ISSU State Change Event):
+ *  transition, operation identifier and the complete parent set
+ */
+struct nsm_issu_state_change_event_payload {
+	uint8_t transition;
+	uint32_t operation_id;
+	uint8_t component_count;
+	struct nsm_issu_component_identity components[1];
+} __attribute__((packed));
+
+/* Fixed part of the event payload before the component identities */
+#define NSM_ISSU_STATE_CHANGE_EVENT_FIXED_LEN 6
 
 /* Security Version Number Request and Response Structure */
 /**
@@ -959,6 +1122,59 @@ struct nsm_firmware_aggregate_tag {
 	uint8_t data[1];
 } __attribute__((packed));
 
+/** @struct nsm_paginated_aggregate_tag
+ *
+ *  Record header of the paginated aggregate response variant (NSM Base
+ *  Specification 1.2.1, section 7.4.1.3): V at bit 0, a 6-bit Length at
+ *  bits 6..1 and B at bit 7 of the second byte. B = 0: the data is
+ *  2^Length bytes; B = 1: the data is exactly Length bytes.
+ */
+struct nsm_paginated_aggregate_tag {
+	uint8_t tag;
+	uint8_t valid : 1;
+	uint8_t length : 6;
+	uint8_t byte_length : 1;
+	uint8_t data[1];
+} __attribute__((packed));
+
+/**
+ * @brief Decode one paginated aggregate record header and advance the
+ * buffer past the record. The data is not copied.
+ *
+ * @param[in,out] buffer - Pointer to buffer pointer
+ * @param[in,out] buffer_size - Pointer to remaining buffer size
+ * @param[out] tag - Tag value
+ * @param[out] valid - Valid flag (V)
+ * @param[out] byte_length - Exact byte length flag (B)
+ * @param[out] data - Pointer to the record data inside the buffer
+ * @param[out] data_length - Length of the record data in bytes
+ * @return NSM_SW_SUCCESS on success, NSM_SW_ERROR_LENGTH when the record
+ * does not fit the buffer, NSM_SW_ERROR_DATA when a compact length
+ * exceeds a page
+ */
+int decode_nsm_paginated_aggregate_tag(uint8_t **buffer, uint16_t *buffer_size,
+				       uint8_t *tag, uint8_t *valid,
+				       uint8_t *byte_length, uint8_t **data,
+				       uint16_t *data_length);
+
+/**
+ * @brief Encode one paginated aggregate record (V = 1) and advance the
+ * buffer past it.
+ *
+ * @param[in,out] buffer - Pointer to buffer pointer
+ * @param[in,out] buffer_size - Pointer to remaining buffer size
+ * @param[in] tag - Tag value
+ * @param[in] byte_length - true: exact length (B = 1); false: compact
+ * length (B = 0), data_length must then be a power of two
+ * @param[in] data - Record data
+ * @param[in] data_length - Length of the record data in bytes
+ * @return NSM_SW_SUCCESS on success, otherwise NSM error codes
+ */
+int encode_nsm_paginated_aggregate_tag(uint8_t **buffer, uint16_t *buffer_size,
+				       uint8_t tag, bool byte_length,
+				       const uint8_t *data,
+				       uint16_t data_length);
+
 /**
  * @brief Encode nsm firmware aggregate tag with uint8 value
  *
@@ -1168,6 +1384,120 @@ int encode_nsm_query_get_erot_state_parameters_resp(
 int decode_nsm_query_get_erot_state_parameters_resp(
     const struct nsm_msg *msg, size_t msg_len, uint8_t *cc,
     uint16_t *reason_code, struct nsm_firmware_erot_state_info_resp *fw_resp);
+
+/**
+ * @brief Encode a Query ISSU Subcomponent Information v1 request.
+ *
+ * @param[in] instance_id - NSM instance ID
+ * @param[in] fw_req - Sequence token and parent firmware component tuple
+ * @param[out] msg - Pointer to NSM message
+ *
+ * @return 0 on success, otherwise NSM error codes.
+ */
+int encode_nsm_query_issu_subcomponent_info_req(
+    uint8_t instance_id,
+    const struct nsm_firmware_issu_subcomponent_info_req *fw_req,
+    struct nsm_msg *msg);
+
+/**
+ * @brief Decode a Query ISSU Subcomponent Information v1 request.
+ *
+ * @param[in] msg - Pointer to NSM message
+ * @param[in] msg_len - Length of the received message
+ * @param[out] fw_req - Sequence token and parent firmware component tuple
+ *
+ * @return 0 on success, otherwise NSM error codes.
+ */
+int decode_nsm_query_issu_subcomponent_info_req(
+    const struct nsm_msg *msg, size_t msg_len,
+    struct nsm_firmware_issu_subcomponent_info_req *fw_req);
+
+/**
+ * @brief Encode one page of a Query ISSU Subcomponent Information v1
+ * response: the count record when page->has_count is set, the groups,
+ * then the Sequence Token record.
+ *
+ * @param[in] instance_id - NSM instance ID
+ * @param[in] cc - NSM Completion Code
+ * @param[in] reason_code - Reason Code
+ * @param[in] page - Page descriptor (ignored when cc != NSM_SUCCESS)
+ * @param[out] msg - Pointer to NSM message
+ * @param[in,out] msg_len - In: capacity of msg in bytes; out: encoded
+ * length of msg in bytes
+ *
+ * @return 0 on success, otherwise NSM error codes.
+ */
+int encode_nsm_query_issu_subcomponent_info_resp(
+    uint8_t instance_id, uint8_t cc, uint16_t reason_code,
+    const struct nsm_issu_subcomponent_info_page *page, struct nsm_msg *msg,
+    size_t *msg_len);
+
+/**
+ * @brief Decode one page of a Query ISSU Subcomponent Information v1
+ * response. Structural validation only: the initial page (the answer to
+ * sequence token 0) must carry the Subcomponent Count record once, as
+ * its first data record (metadata and unknown records may precede it),
+ * and a continuation page must not carry it; tags 2 to 7 must form
+ * complete groups in order; the ISSU Capability must be a known value;
+ * the Sequence Token record must be the last record, with B = 0 and a
+ * 4-byte value; records with V = 0 among tags 1 to 7 and 0xFD
+ * invalidate the page; unknown and metadata tags are skipped.
+ *
+ * @param[in] msg - Pointer to NSM message
+ * @param[in] msg_len - Length of the received message
+ * @param[in] initial_page - true when the sequence token of the request
+ * was 0
+ * @param[out] cc - NSM Completion Code
+ * @param[out] reason_code - Reason Code
+ * @param[out] page - Decoded page
+ *
+ * @return 0 on success, otherwise NSM error codes.
+ */
+int decode_nsm_query_issu_subcomponent_info_resp(
+    const struct nsm_msg *msg, size_t msg_len, bool initial_page, uint8_t *cc,
+    uint16_t *reason_code, struct nsm_issu_subcomponent_info_page *page);
+
+/**
+ * @brief Encode an ISSU State Change Event (msg type 6, event ID 0x02)
+ *
+ * @param[in] instance_id - NSM instance ID
+ * @param[in] ackr - acknowledgement request flag
+ * @param[in] transition - nsm_issu_transition value
+ * @param[in] operation_id - nonzero operation identifier
+ * @param[in] component_count - number of parent identities, 1 to 49
+ * @param[in] components - parent identities, unique and sorted by
+ * classification, identifier, index
+ * @param[out] msg - Message will be written to this
+ * @return nsm_sw_codes
+ */
+int encode_nsm_issu_state_change_event(
+    uint8_t instance_id, bool ackr, uint8_t transition, uint32_t operation_id,
+    uint8_t component_count,
+    const struct nsm_issu_component_identity *components, struct nsm_msg *msg);
+
+/**
+ * @brief Decode an ISSU State Change Event (msg type 6, event ID 0x02)
+ *
+ * Structural validation only: the event version must be
+ * NSM_EVENT_VERSION and the event state 0, the transition Starting or
+ * Ended, the operation identifier nonzero, the component count 1 to 49,
+ * the payload length exactly 6 + 5 * count and the identities unique and
+ * sorted by classification, identifier, index. Whether the identities
+ * belong to the configured parent set is checked by the caller.
+ *
+ * @param[in] msg - event message
+ * @param[in] msg_len - Length of the event message
+ * @param[out] transition - nsm_issu_transition value
+ * @param[out] operation_id - operation identifier
+ * @param[out] component_count - number of parent identities
+ * @param[out] components - array of NSM_ISSU_EVENT_MAX_COMPONENTS entries
+ * @return nsm_sw_codes: NSM_SW_ERROR_LENGTH on a length violation,
+ *         NSM_SW_ERROR_DATA on a value violation
+ */
+int decode_nsm_issu_state_change_event(
+    const struct nsm_msg *msg, size_t msg_len, uint8_t *transition,
+    uint32_t *operation_id, uint8_t *component_count,
+    struct nsm_issu_component_identity *components);
 
 /**
  * @brief Encode nsm firmware Irreversible config request

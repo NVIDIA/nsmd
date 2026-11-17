@@ -907,6 +907,652 @@ int decode_nsm_query_get_erot_state_parameters_resp(
 	return NSM_SW_SUCCESS;
 }
 
+/* Size of the paginated aggregate record header (tag + length byte) */
+#define NSM_PAGINATED_AGGREGATE_TAG_HDR_SIZE                                   \
+	offsetof(struct nsm_paginated_aggregate_tag, data)
+
+int decode_nsm_paginated_aggregate_tag(uint8_t **buffer, uint16_t *buffer_size,
+				       uint8_t *tag, uint8_t *valid,
+				       uint8_t *byte_length, uint8_t **data,
+				       uint16_t *data_length)
+{
+	if (buffer == NULL || *buffer == NULL || buffer_size == NULL ||
+	    tag == NULL || valid == NULL || byte_length == NULL ||
+	    data == NULL || data_length == NULL) {
+		return NSM_SW_ERROR_NULL;
+	}
+
+	if (*buffer_size < NSM_PAGINATED_AGGREGATE_TAG_HDR_SIZE) {
+		return NSM_SW_ERROR_LENGTH;
+	}
+
+	struct nsm_paginated_aggregate_tag *field =
+	    (struct nsm_paginated_aggregate_tag *)*buffer;
+	uint16_t length;
+	if (field->byte_length) {
+		length = field->length;
+	} else {
+		if (field->length >
+		    NSM_PAGINATED_AGGREGATE_MAX_COMPACT_LENGTH) {
+			return NSM_SW_ERROR_DATA;
+		}
+		length = (uint16_t)(1u << field->length);
+	}
+
+	size_t consumed = NSM_PAGINATED_AGGREGATE_TAG_HDR_SIZE + length;
+	if (*buffer_size < consumed) {
+		return NSM_SW_ERROR_LENGTH;
+	}
+
+	*tag = field->tag;
+	*valid = field->valid;
+	*byte_length = field->byte_length;
+	*data = field->data;
+	*data_length = length;
+	*buffer += consumed;
+	*buffer_size -= (uint16_t)consumed;
+	return NSM_SW_SUCCESS;
+}
+
+int encode_nsm_paginated_aggregate_tag(uint8_t **buffer, uint16_t *buffer_size,
+				       uint8_t tag, bool byte_length,
+				       const uint8_t *data,
+				       uint16_t data_length)
+{
+	if (buffer == NULL || *buffer == NULL || buffer_size == NULL ||
+	    (data == NULL && data_length != 0)) {
+		return NSM_SW_ERROR_NULL;
+	}
+
+	uint8_t length_field;
+	if (byte_length) {
+		/* The 6-bit field carries the exact length */
+		if (data_length > 63) {
+			return NSM_SW_ERROR_DATA;
+		}
+		length_field = (uint8_t)data_length;
+	} else {
+		/* The 6-bit field carries log2 of the length */
+		if (data_length == 0 ||
+		    (data_length & (data_length - 1)) != 0 ||
+		    data_length >
+			(1u << NSM_PAGINATED_AGGREGATE_MAX_COMPACT_LENGTH)) {
+			return NSM_SW_ERROR_DATA;
+		}
+		length_field = 0;
+		while ((1u << length_field) < data_length) {
+			length_field++;
+		}
+	}
+
+	size_t consumed = NSM_PAGINATED_AGGREGATE_TAG_HDR_SIZE + data_length;
+	if (*buffer_size < consumed) {
+		return NSM_SW_ERROR_LENGTH;
+	}
+
+	struct nsm_paginated_aggregate_tag *field =
+	    (struct nsm_paginated_aggregate_tag *)*buffer;
+	field->tag = tag;
+	field->valid = 1;
+	field->length = length_field & 0x3F;
+	field->byte_length = byte_length ? 1 : 0;
+	if (data_length != 0) {
+		memcpy(field->data, data, data_length);
+	}
+	*buffer += consumed;
+	*buffer_size -= (uint16_t)consumed;
+	return NSM_SW_SUCCESS;
+}
+
+int encode_nsm_query_issu_subcomponent_info_req(
+    uint8_t instance_id,
+    const struct nsm_firmware_issu_subcomponent_info_req *fw_req,
+    struct nsm_msg *msg)
+{
+	if (msg == NULL || fw_req == NULL) {
+		return NSM_SW_ERROR_NULL;
+	}
+
+	struct nsm_header_info header = {0};
+	header.nsm_msg_type = NSM_REQUEST;
+	header.instance_id = instance_id;
+	header.nvidia_msg_type = NSM_TYPE_FIRMWARE;
+
+	uint8_t rc = pack_nsm_header(&header, &msg->hdr);
+	if (rc != NSM_SUCCESS) {
+		return rc;
+	}
+
+	struct nsm_firmware_query_issu_subcomponent_info_req *request =
+	    (struct nsm_firmware_query_issu_subcomponent_info_req *)
+		msg->payload;
+	request->hdr.command = NSM_FW_QUERY_ISSU_SUBCOMPONENT_INFORMATION;
+	request->hdr.data_size =
+	    sizeof(struct nsm_firmware_issu_subcomponent_info_req);
+
+	// Convert multi-byte fields to little-endian for wire format
+	request->fq_req.sequence_token = htole32(fw_req->sequence_token);
+	request->fq_req.component_classification =
+	    htole16(fw_req->component_classification);
+	request->fq_req.component_identifier =
+	    htole16(fw_req->component_identifier);
+	request->fq_req.component_classification_index =
+	    fw_req->component_classification_index;
+
+	return NSM_SW_SUCCESS;
+}
+
+int decode_nsm_query_issu_subcomponent_info_req(
+    const struct nsm_msg *msg, size_t msg_len,
+    struct nsm_firmware_issu_subcomponent_info_req *fw_req)
+{
+	if (msg == NULL || fw_req == NULL) {
+		return NSM_SW_ERROR_NULL;
+	}
+
+	if (msg_len <
+	    sizeof(struct nsm_msg_hdr) +
+		sizeof(struct nsm_firmware_query_issu_subcomponent_info_req)) {
+		return NSM_SW_ERROR_LENGTH;
+	}
+
+	struct nsm_firmware_query_issu_subcomponent_info_req *request =
+	    (struct nsm_firmware_query_issu_subcomponent_info_req *)
+		msg->payload;
+	if (request->hdr.data_size < sizeof(*fw_req)) {
+		return NSM_SW_ERROR_DATA;
+	}
+
+	// Convert multi-byte fields from little-endian wire format to host byte
+	// order
+	fw_req->sequence_token = le32toh(request->fq_req.sequence_token);
+	fw_req->component_classification =
+	    le16toh(request->fq_req.component_classification);
+	fw_req->component_identifier =
+	    le16toh(request->fq_req.component_identifier);
+	fw_req->component_classification_index =
+	    request->fq_req.component_classification_index;
+
+	return NSM_SW_SUCCESS;
+}
+
+/* Encode one little-endian scalar as a compact (B = 0) record */
+static int encode_issu_scalar_record(uint8_t **ptr, uint16_t *remaining,
+				     uint8_t tag, uint64_t value, uint16_t size)
+{
+	uint8_t data[sizeof(uint64_t)];
+	value = htole64(value);
+	memcpy(data, &value, sizeof(data));
+	return encode_nsm_paginated_aggregate_tag(ptr, remaining, tag, false,
+						  data, size);
+}
+
+int encode_nsm_query_issu_subcomponent_info_resp(
+    uint8_t instance_id, uint8_t cc, uint16_t reason_code,
+    const struct nsm_issu_subcomponent_info_page *page, struct nsm_msg *msg,
+    size_t *msg_len)
+{
+	if (msg == NULL || msg_len == NULL) {
+		return NSM_SW_ERROR_NULL;
+	}
+
+	/* Nothing is written before the buffer is known to hold the header */
+	if (*msg_len < sizeof(struct nsm_msg_hdr)) {
+		return NSM_SW_ERROR_LENGTH;
+	}
+
+	struct nsm_header_info header = {0};
+	header.nsm_msg_type = NSM_RESPONSE;
+	header.instance_id = instance_id;
+	header.nvidia_msg_type = NSM_TYPE_FIRMWARE;
+
+	uint8_t rc = pack_nsm_header(&header, &msg->hdr);
+	if (rc != NSM_SW_SUCCESS) {
+		return rc;
+	}
+
+	if (cc != NSM_SUCCESS) {
+		if (*msg_len < sizeof(struct nsm_msg_hdr) +
+				   sizeof(struct nsm_common_non_success_resp)) {
+			return NSM_SW_ERROR_LENGTH;
+		}
+		*msg_len = sizeof(struct nsm_msg_hdr) +
+			   sizeof(struct nsm_common_non_success_resp);
+		return encode_reason_code(
+		    cc, reason_code, NSM_FW_QUERY_ISSU_SUBCOMPONENT_INFORMATION,
+		    msg);
+	}
+
+	if (page == NULL) {
+		return NSM_SW_ERROR_NULL;
+	}
+
+	if (page->group_count > NSM_ISSU_SUBCOMPONENT_MAX_GROUPS_PER_PAGE) {
+		return NSM_SW_ERROR_DATA;
+	}
+
+	const size_t hdr_size = sizeof(struct nsm_msg_hdr) +
+				sizeof(struct nsm_common_telemetry_resp);
+	if (*msg_len < hdr_size || *msg_len - hdr_size > UINT16_MAX) {
+		return NSM_SW_ERROR_LENGTH;
+	}
+
+	struct nsm_firmware_query_issu_subcomponent_info_resp *response =
+	    (struct nsm_firmware_query_issu_subcomponent_info_resp *)
+		msg->payload;
+	response->hdr.command = NSM_FW_QUERY_ISSU_SUBCOMPONENT_INFORMATION;
+	response->hdr.completion_code = cc;
+
+	/* A page is at most 1 KiB including the headers, whatever spare
+	 * capacity the caller offers */
+	size_t capacity = *msg_len;
+	if (capacity > NSM_PAGINATED_AGGREGATE_MAX_PAGE_SIZE) {
+		capacity = NSM_PAGINATED_AGGREGATE_MAX_PAGE_SIZE;
+	}
+
+	uint8_t *ptr = &(response->payload[0]);
+	uint16_t remaining = (uint16_t)(capacity - hdr_size);
+	uint16_t telemetry_count = 0;
+	int ret;
+
+	if (page->has_count) {
+		ret = encode_issu_scalar_record(
+		    &ptr, &remaining, NSM_ISSU_SUBCOMPONENT_COUNT,
+		    page->subcomponent_count, sizeof(uint8_t));
+		if (ret != NSM_SW_SUCCESS) {
+			return ret;
+		}
+		telemetry_count++;
+	}
+
+	for (uint8_t i = 0; i < page->group_count; i++) {
+		const struct nsm_issu_subcomponent_group *group =
+		    &page->groups[i];
+		if (group->digest_size >
+		    NSM_ISSU_SUBCOMPONENT_DIGEST_MAX_SIZE) {
+			return NSM_SW_ERROR_DATA;
+		}
+
+		ret = encode_issu_scalar_record(
+		    &ptr, &remaining, NSM_ISSU_SUBCOMPONENT_IDENTIFIER,
+		    group->identifier, sizeof(uint16_t));
+		if (ret != NSM_SW_SUCCESS) {
+			return ret;
+		}
+		ret = encode_issu_scalar_record(
+		    &ptr, &remaining, NSM_ISSU_SUBCOMPONENT_IDENTIFIER_INDEX,
+		    group->identifier_index, sizeof(uint8_t));
+		if (ret != NSM_SW_SUCCESS) {
+			return ret;
+		}
+		ret = encode_issu_scalar_record(
+		    &ptr, &remaining, NSM_ISSU_SUBCOMPONENT_ISSU_CAPABILITY,
+		    group->issu_capability, sizeof(uint8_t));
+		if (ret != NSM_SW_SUCCESS) {
+			return ret;
+		}
+		ret = encode_issu_scalar_record(
+		    &ptr, &remaining,
+		    NSM_ISSU_SUBCOMPONENT_ISSU_COMPATIBILITY_VERSION,
+		    group->issu_compatibility_version, sizeof(uint8_t));
+		if (ret != NSM_SW_SUCCESS) {
+			return ret;
+		}
+		ret = encode_issu_scalar_record(
+		    &ptr, &remaining,
+		    NSM_ISSU_SUBCOMPONENT_COMPATIBILITY_DIGEST_SIZE,
+		    group->digest_size, sizeof(uint16_t));
+		if (ret != NSM_SW_SUCCESS) {
+			return ret;
+		}
+
+		if (group->digest_exact_length) {
+			/* B = 1: Length equals Digest Size, no padding */
+			ret = encode_nsm_paginated_aggregate_tag(
+			    &ptr, &remaining,
+			    NSM_ISSU_SUBCOMPONENT_COMPATIBILITY_DIGEST, true,
+			    group->digest, group->digest_size);
+		} else {
+			/* B = 0: smallest power of two that holds the
+			 * digest, zero padded */
+			uint8_t padded[NSM_ISSU_SUBCOMPONENT_DIGEST_MAX_SIZE] =
+			    {0};
+			uint16_t padded_len = 1;
+			while (padded_len < group->digest_size) {
+				padded_len <<= 1;
+			}
+			memcpy(padded, group->digest, group->digest_size);
+			ret = encode_nsm_paginated_aggregate_tag(
+			    &ptr, &remaining,
+			    NSM_ISSU_SUBCOMPONENT_COMPATIBILITY_DIGEST, false,
+			    padded, padded_len);
+		}
+		if (ret != NSM_SW_SUCCESS) {
+			return ret;
+		}
+		telemetry_count += 6;
+	}
+
+	/* The Sequence Token record ends every page */
+	ret = encode_issu_scalar_record(&ptr, &remaining,
+					NSM_PAGINATED_AGGREGATE_SEQUENCE_TOKEN,
+					page->sequence_token, sizeof(uint32_t));
+	if (ret != NSM_SW_SUCCESS) {
+		return ret;
+	}
+	telemetry_count++;
+
+	response->hdr.telemetry_count = htole16(telemetry_count);
+	*msg_len = (size_t)(ptr - (uint8_t *)msg);
+	return NSM_SW_SUCCESS;
+}
+
+int decode_nsm_query_issu_subcomponent_info_resp(
+    const struct nsm_msg *msg, size_t msg_len, bool initial_page, uint8_t *cc,
+    uint16_t *reason_code, struct nsm_issu_subcomponent_info_page *page)
+{
+	if (msg == NULL || cc == NULL || reason_code == NULL || page == NULL) {
+		return NSM_SW_ERROR_NULL;
+	}
+
+	DBG1(printf("Received Resp buffer (size = %zi):\n", msg_len);)
+	DBG1(printArrayAsHex(&(msg->payload[0]), msg_len);)
+
+	int rc = decode_reason_code_and_cc(msg, msg_len, cc, reason_code);
+	if (rc != NSM_SW_SUCCESS || *cc != NSM_SUCCESS) {
+		return rc;
+	}
+
+	const size_t hdr_size = sizeof(struct nsm_msg_hdr) +
+				sizeof(struct nsm_common_telemetry_resp);
+	if (msg_len < hdr_size || msg_len - hdr_size > UINT16_MAX) {
+		return NSM_SW_ERROR_LENGTH;
+	}
+
+	memset(page, 0, sizeof(*page));
+
+	struct nsm_firmware_query_issu_subcomponent_info_resp *resp =
+	    (struct nsm_firmware_query_issu_subcomponent_info_resp *)
+		msg->payload;
+	uint8_t *ptr = &(resp->payload[0]);
+	uint16_t telemetry_count = le16toh(resp->hdr.telemetry_count);
+	uint16_t payload_size = (uint16_t)(msg_len - hdr_size);
+	DBG2(printf("Telemetry count = %u, payload size = %u\n",
+		    (uint32_t)telemetry_count, (uint32_t)payload_size);)
+
+	bool group_open = false;
+	bool have_token = false;
+	/* A record of tags 1 to 7 was decoded */
+	bool data_seen = false;
+	uint8_t expected_tag = NSM_ISSU_SUBCOMPONENT_IDENTIFIER;
+	struct nsm_issu_subcomponent_group *group = NULL;
+
+	for (uint16_t i = 0; i < telemetry_count; i++) {
+		uint8_t tag, valid, byte_length;
+		uint8_t *data;
+		uint16_t data_len;
+		rc = decode_nsm_paginated_aggregate_tag(
+		    &ptr, &payload_size, &tag, &valid, &byte_length, &data,
+		    &data_len);
+		if (rc != NSM_SW_SUCCESS) {
+			DBGE(printf("Record %u does not fit the page\n", i);)
+			return rc;
+		}
+		const bool last = (i + 1 == telemetry_count);
+
+		switch (tag) {
+		case NSM_ISSU_SUBCOMPONENT_COUNT:
+			/* First data record of the initial page, never on a
+			 * continuation page */
+			if (!initial_page || data_seen || !valid ||
+			    data_len < sizeof(uint8_t)) {
+				return NSM_SW_ERROR_DATA;
+			}
+			data_seen = true;
+			page->has_count = true;
+			page->subcomponent_count = data[0];
+			break;
+		case NSM_ISSU_SUBCOMPONENT_IDENTIFIER:
+			/* Starts a group; the previous one must be complete */
+			if (group_open || !valid ||
+			    data_len < sizeof(uint16_t)) {
+				return NSM_SW_ERROR_DATA;
+			}
+			if (page->group_count >=
+			    NSM_ISSU_SUBCOMPONENT_MAX_GROUPS_PER_PAGE) {
+				return NSM_SW_ERROR_LENGTH;
+			}
+			data_seen = true;
+			group = &page->groups[page->group_count];
+			memcpy(&group->identifier, data, sizeof(uint16_t));
+			group->identifier = le16toh(group->identifier);
+			group_open = true;
+			expected_tag = NSM_ISSU_SUBCOMPONENT_IDENTIFIER_INDEX;
+			break;
+		case NSM_ISSU_SUBCOMPONENT_IDENTIFIER_INDEX:
+		case NSM_ISSU_SUBCOMPONENT_ISSU_CAPABILITY:
+		case NSM_ISSU_SUBCOMPONENT_ISSU_COMPATIBILITY_VERSION:
+		case NSM_ISSU_SUBCOMPONENT_COMPATIBILITY_DIGEST_SIZE:
+		case NSM_ISSU_SUBCOMPONENT_COMPATIBILITY_DIGEST:
+			/* Tags 3 to 7 follow tag 2 in order, each once */
+			if (!group_open || tag != expected_tag || !valid) {
+				return NSM_SW_ERROR_DATA;
+			}
+			if (tag == NSM_ISSU_SUBCOMPONENT_IDENTIFIER_INDEX) {
+				if (data_len < sizeof(uint8_t)) {
+					return NSM_SW_ERROR_DATA;
+				}
+				group->identifier_index = data[0];
+			} else if (tag ==
+				   NSM_ISSU_SUBCOMPONENT_ISSU_CAPABILITY) {
+				/* An unknown capability invalidates the
+				 * inventory */
+				if (data_len < sizeof(uint8_t) ||
+				    data[0] > NSM_ISSU_CAPABLE) {
+					return NSM_SW_ERROR_DATA;
+				}
+				group->issu_capability = data[0];
+			} else if (
+			    tag ==
+			    NSM_ISSU_SUBCOMPONENT_ISSU_COMPATIBILITY_VERSION) {
+				if (data_len < sizeof(uint8_t)) {
+					return NSM_SW_ERROR_DATA;
+				}
+				group->issu_compatibility_version = data[0];
+			} else if (
+			    tag ==
+			    NSM_ISSU_SUBCOMPONENT_COMPATIBILITY_DIGEST_SIZE) {
+				if (data_len < sizeof(uint16_t)) {
+					return NSM_SW_ERROR_DATA;
+				}
+				memcpy(&group->digest_size, data,
+				       sizeof(uint16_t));
+				group->digest_size =
+				    le16toh(group->digest_size);
+			} else {
+				/* B = 0: encoded length >= Digest Size, only
+				 * the first Digest Size bytes are the digest.
+				 * B = 1: Length equals Digest Size (an empty
+				 * digest is Length 0) */
+				if (group->digest_size > data_len ||
+				    group->digest_size >
+					NSM_ISSU_SUBCOMPONENT_DIGEST_MAX_SIZE ||
+				    (byte_length != 0 &&
+				     data_len != group->digest_size)) {
+					return NSM_SW_ERROR_DATA;
+				}
+				group->digest_field_length = data_len;
+				group->digest_exact_length = byte_length != 0;
+				memcpy(group->digest, data, group->digest_size);
+				group_open = false;
+				page->group_count++;
+			}
+			expected_tag++;
+			break;
+		case NSM_PAGINATED_AGGREGATE_SEQUENCE_TOKEN:
+			/* Last record of every page, never inside a group:
+			 * B = 0 and a 4-byte value */
+			if (!last || group_open || !valid || byte_length != 0 ||
+			    data_len != sizeof(uint32_t)) {
+				return NSM_SW_ERROR_DATA;
+			}
+			memcpy(&page->sequence_token, data, sizeof(uint32_t));
+			page->sequence_token = le32toh(page->sequence_token);
+			have_token = true;
+			break;
+		default:
+			/* UUID, Timestamp and unknown tags are skipped */
+			DBG2(printf("Skipping record tag 0x%02x (len %u)\n",
+				    tag, data_len);)
+			break;
+		}
+	}
+
+	/* The token is refused inside a group and is the last record, so a
+	 * page that has it does not end inside a group */
+	if (!have_token) {
+		DBGE(printf("Page without Sequence Token\n");)
+		return NSM_SW_ERROR_DATA;
+	}
+	if (initial_page && !page->has_count) {
+		DBGE(printf("Initial page without Subcomponent Count\n");)
+		return NSM_SW_ERROR_DATA;
+	}
+	if (payload_size != 0) {
+		/* The Sequence Token record ends the page */
+		DBGE(printf("%u bytes after the Sequence Token\n",
+			    (uint32_t)payload_size);)
+		return NSM_SW_ERROR_DATA;
+	}
+
+	return NSM_SW_SUCCESS;
+}
+
+/* True when a sorts before b by classification, identifier, index */
+static bool issu_identity_precedes(const struct nsm_issu_component_identity *a,
+				   const struct nsm_issu_component_identity *b)
+{
+	if (a->classification != b->classification) {
+		return a->classification < b->classification;
+	}
+	if (a->identifier != b->identifier) {
+		return a->identifier < b->identifier;
+	}
+	return a->index < b->index;
+}
+
+int encode_nsm_issu_state_change_event(
+    uint8_t instance_id, bool ackr, uint8_t transition, uint32_t operation_id,
+    uint8_t component_count,
+    const struct nsm_issu_component_identity *components, struct nsm_msg *msg)
+{
+	if (msg == NULL || components == NULL) {
+		return NSM_SW_ERROR_NULL;
+	}
+	if (transition > NSM_ISSU_TRANSITION_ENDED || operation_id == 0 ||
+	    component_count == 0 ||
+	    component_count > NSM_ISSU_EVENT_MAX_COMPONENTS) {
+		return NSM_SW_ERROR_DATA;
+	}
+	/* The identities are unique and sorted */
+	for (size_t i = 1; i < component_count; i++) {
+		if (!issu_identity_precedes(&components[i - 1],
+					    &components[i])) {
+			return NSM_SW_ERROR_DATA;
+		}
+	}
+
+	uint8_t data[NSM_ISSU_STATE_CHANGE_EVENT_FIXED_LEN +
+		     NSM_ISSU_EVENT_MAX_COMPONENTS *
+			 sizeof(struct nsm_issu_component_identity)];
+	struct nsm_issu_state_change_event_payload *payload =
+	    (struct nsm_issu_state_change_event_payload *)data;
+	payload->transition = transition;
+	payload->operation_id = htole32(operation_id);
+	payload->component_count = component_count;
+	for (size_t i = 0; i < component_count; i++) {
+		payload->components[i].classification =
+		    htole16(components[i].classification);
+		payload->components[i].identifier =
+		    htole16(components[i].identifier);
+		payload->components[i].index = components[i].index;
+	}
+
+	const uint8_t data_size =
+	    NSM_ISSU_STATE_CHANGE_EVENT_FIXED_LEN +
+	    component_count * sizeof(struct nsm_issu_component_identity);
+	return encode_nsm_event(instance_id, NSM_TYPE_FIRMWARE, ackr,
+				NSM_EVENT_VERSION, NSM_ISSU_STATE_CHANGE_EVENT,
+				NSM_GENERAL_EVENT_CLASS, 0, data_size, data,
+				msg);
+}
+
+int decode_nsm_issu_state_change_event(
+    const struct nsm_msg *msg, size_t msg_len, uint8_t *transition,
+    uint32_t *operation_id, uint8_t *component_count,
+    struct nsm_issu_component_identity *components)
+{
+	if (msg == NULL || transition == NULL || operation_id == NULL ||
+	    component_count == NULL || components == NULL) {
+		return NSM_SW_ERROR_NULL;
+	}
+
+	uint16_t event_state = 0;
+	uint8_t data_size = 0;
+	uint8_t data[NSM_EVENT_DATA_MAX_LEN];
+	int rc = decode_nsm_event_with_data(
+	    msg, msg_len, NSM_ISSU_STATE_CHANGE_EVENT, NSM_GENERAL_EVENT_CLASS,
+	    &event_state, &data_size, data);
+	if (rc != NSM_SW_SUCCESS) {
+		return rc;
+	}
+	/* A General-class event of this version carries no event state */
+	const struct nsm_event *event = (const struct nsm_event *)msg->payload;
+	if (event->version != NSM_EVENT_VERSION || event_state != 0) {
+		return NSM_SW_ERROR_DATA;
+	}
+	if (data_size < NSM_ISSU_STATE_CHANGE_EVENT_FIXED_LEN) {
+		return NSM_SW_ERROR_LENGTH;
+	}
+
+	const struct nsm_issu_state_change_event_payload *payload =
+	    (const struct nsm_issu_state_change_event_payload *)data;
+	if (payload->component_count == 0 ||
+	    payload->component_count > NSM_ISSU_EVENT_MAX_COMPONENTS) {
+		return NSM_SW_ERROR_DATA;
+	}
+	if (data_size != NSM_ISSU_STATE_CHANGE_EVENT_FIXED_LEN +
+			     payload->component_count *
+				 sizeof(struct nsm_issu_component_identity)) {
+		return NSM_SW_ERROR_LENGTH;
+	}
+	if (payload->transition > NSM_ISSU_TRANSITION_ENDED) {
+		return NSM_SW_ERROR_DATA;
+	}
+	const uint32_t id = le32toh(payload->operation_id);
+	if (id == 0) {
+		return NSM_SW_ERROR_DATA;
+	}
+
+	for (size_t i = 0; i < payload->component_count; i++) {
+		components[i].classification =
+		    le16toh(payload->components[i].classification);
+		components[i].identifier =
+		    le16toh(payload->components[i].identifier);
+		components[i].index = payload->components[i].index;
+		/* The identities are unique and sorted */
+		if (i > 0 && !issu_identity_precedes(&components[i - 1],
+						     &components[i])) {
+			return NSM_SW_ERROR_DATA;
+		}
+	}
+	*transition = payload->transition;
+	*operation_id = id;
+	*component_count = payload->component_count;
+
+	return NSM_SW_SUCCESS;
+}
+
 int encode_nsm_firmware_irreversible_config_req(
     uint8_t instance_id,
     const struct nsm_firmware_irreversible_config_req *fw_req,

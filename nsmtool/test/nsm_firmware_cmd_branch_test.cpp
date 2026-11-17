@@ -236,8 +236,8 @@ TEST_F(FwBranchTest, GetRotInformation_FailoverNotDefined)
 // All firmware_state enum values
 TEST_F(FwBranchTest, GetRotInformation_AllFirmwareStates)
 {
-    // Test firmware states 0-9 (each in a separate slot)
-    for (uint8_t state = 0; state <= 9; ++state)
+    // Test firmware states 0-10 (each in a separate slot)
+    for (uint8_t state = 0; state <= NSM_FIRMWARE_STATE_FAILED_ISSU; ++state)
     {
         CLI::App app;
         setupFirmwareCommands(app);

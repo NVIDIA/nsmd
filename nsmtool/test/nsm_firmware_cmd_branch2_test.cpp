@@ -47,6 +47,7 @@
 //   [16] DotDisable
 //   [17] DotOverride
 //   [18] DotRecovery
+//   [19] QueryIssuSubcomponentInfo
 
 namespace nsmtool::firmware
 {
@@ -1899,6 +1900,300 @@ TEST_F(FwBranch2Test, ImageCopyControl_CreateRequest_CountMismatch)
                     {"-r", "1", "-n", "2", "-c", "1", "-i", "0", "-d", "0"});
     auto [rc, reqMsg] = commands[9]->createRequestMsg();
     EXPECT_EQ(rc, -1);
+}
+
+// ===========================================================================
+// [19] QueryIssuSubcomponentInfo
+// ===========================================================================
+
+// One group of an ISSU subcomponent page; digest byte i is seed + i
+static void fillIssuGroup(nsm_issu_subcomponent_group& group,
+                          uint16_t identifier, uint8_t index,
+                          uint8_t capability, uint8_t version,
+                          uint16_t digestSize, bool exactLength, uint8_t seed)
+{
+    group = {};
+    group.identifier = identifier;
+    group.identifier_index = index;
+    group.issu_capability = capability;
+    group.issu_compatibility_version = version;
+    group.digest_size = digestSize;
+    group.digest_exact_length = exactLength;
+    for (uint16_t i = 0; i < digestSize; i++)
+    {
+        group.digest[i] = static_cast<uint8_t>(seed + i);
+    }
+}
+
+// The encoded response carrying the page, sized to the encoded length
+static std::vector<uint8_t>
+    encodeIssuPage(const nsm_issu_subcomponent_info_page& page)
+{
+    std::vector<uint8_t> buf(NSM_PAGINATED_AGGREGATE_MAX_PAGE_SIZE, 0);
+    size_t len = buf.size();
+    EXPECT_EQ(encode_nsm_query_issu_subcomponent_info_resp(
+                  0, NSM_SUCCESS, ERR_NULL, &page,
+                  reinterpret_cast<nsm_msg*>(buf.data()), &len),
+              NSM_SW_SUCCESS);
+    buf.resize(len);
+    return buf;
+}
+
+// Whether the output holds the JSON document of a decoded page (libnsm may
+// print decode diagnostics to stdout as well)
+static bool printsInventory(const std::string& out)
+{
+    return out.find("\"Subcomponents\"") != std::string::npos;
+}
+
+// Runs parseResponseMsg of the command and returns what it wrote to stdout
+// and stderr
+static std::pair<std::string, std::string>
+    parseIssuResponse(std::vector<uint8_t>& response)
+{
+    testing::internal::CaptureStdout();
+    testing::internal::CaptureStderr();
+    commands[19]->parseResponseMsg(reinterpret_cast<nsm_msg*>(response.data()),
+                                   response.size());
+    std::string err = testing::internal::GetCapturedStderr();
+    std::string out = testing::internal::GetCapturedStdout();
+    return {out, err};
+}
+
+TEST_F(FwBranch2Test, QueryIssuSubcomponentInfo_IsTheLastRegisteredCommand)
+{
+    CLI::App app;
+    setupFirmwareCommands(app);
+    ASSERT_EQ(commands.size(), 20U);
+    auto* sub = app.get_subcommand("firmware")
+                    ->get_subcommand("QueryIssuSubcomponentInfo");
+    ASSERT_NE(sub, nullptr);
+    // Classification, identifier and index are required; the token is not
+    EXPECT_THROW(sub->parse(std::vector<std::string>{"1", "-m"}),
+                 CLI::RequiredError);
+}
+
+TEST_F(FwBranch2Test, QueryIssuSubcomponentInfo_CreateRequestCarriesArguments)
+{
+    CLI::App app;
+    setupFirmwareCommands(app);
+    parseSubcmdArgs(app, "QueryIssuSubcomponentInfo",
+                    {"-c", "10", "-i", "49152", "-d", "2", "-t", "3"});
+    auto [rc, reqMsg] = commands[19]->createRequestMsg();
+    ASSERT_EQ(rc, NSM_SW_SUCCESS);
+    ASSERT_EQ(reqMsg.size(),
+              sizeof(nsm_msg_hdr) +
+                  sizeof(nsm_firmware_query_issu_subcomponent_info_req));
+
+    auto* msg = reinterpret_cast<const nsm_msg*>(reqMsg.data());
+    EXPECT_EQ(msg->hdr.nvidia_msg_type, NSM_TYPE_FIRMWARE);
+    EXPECT_EQ(msg->payload[0], NSM_FW_QUERY_ISSU_SUBCOMPONENT_INFORMATION);
+    nsm_firmware_issu_subcomponent_info_req decoded = {};
+    ASSERT_EQ(decode_nsm_query_issu_subcomponent_info_req(msg, reqMsg.size(),
+                                                          &decoded),
+              NSM_SW_SUCCESS);
+    EXPECT_EQ(decoded.sequence_token, 3U);
+    EXPECT_EQ(decoded.component_classification, 10);
+    EXPECT_EQ(decoded.component_identifier, 0xC000);
+    EXPECT_EQ(decoded.component_classification_index, 2);
+}
+
+TEST_F(FwBranch2Test,
+       QueryIssuSubcomponentInfo_CreateRequestDefaultsToTokenZero)
+{
+    CLI::App app;
+    setupFirmwareCommands(app);
+    parseSubcmdArgs(app, "QueryIssuSubcomponentInfo",
+                    {"-c", "10", "-i", "49152", "-d", "0"});
+    auto [rc, reqMsg] = commands[19]->createRequestMsg();
+    ASSERT_EQ(rc, NSM_SW_SUCCESS);
+    nsm_firmware_issu_subcomponent_info_req decoded = {};
+    decoded.sequence_token = 0xFFFFFFFF;
+    ASSERT_EQ(decode_nsm_query_issu_subcomponent_info_req(
+                  reinterpret_cast<const nsm_msg*>(reqMsg.data()),
+                  reqMsg.size(), &decoded),
+              NSM_SW_SUCCESS);
+    EXPECT_EQ(decoded.sequence_token, 0U);
+}
+
+TEST_F(FwBranch2Test, QueryIssuSubcomponentInfo_ParseInitialPagePrintsInventory)
+{
+    CLI::App app;
+    setupFirmwareCommands(app);
+    parseSubcmdArgs(app, "QueryIssuSubcomponentInfo",
+                    {"-c", "10", "-i", "49152", "-d", "0"});
+
+    nsm_issu_subcomponent_info_page page = {};
+    page.has_count = true;
+    page.subcomponent_count = 3;
+    page.group_count = 2;
+    // A 3-byte digest padded to 4 bytes, and a 2-byte digest of exact length
+    fillIssuGroup(page.groups[0], 0xC001, 0, NSM_ISSU_CAPABLE, 1, 3, false,
+                  0xA0);
+    fillIssuGroup(page.groups[1], 0xC002, 5, NSM_ISSU_NOT_CAPABLE, 7, 2, true,
+                  0x0E);
+    page.sequence_token = 1;
+    auto response = encodeIssuPage(page);
+
+    const auto [out, err] = parseIssuResponse(response);
+    EXPECT_TRUE(err.empty()) << err;
+    const auto result = nlohmann::json::parse(out);
+    EXPECT_EQ(result["Completion code"], NSM_SUCCESS);
+    EXPECT_EQ(result["Reason code"], ERR_NULL);
+    EXPECT_EQ(result["Subcomponent count"], 3);
+    EXPECT_EQ(result["Sequence token"], "0x00000001");
+    EXPECT_EQ(result["More pages"], true);
+
+    const auto& groups = result["Subcomponents"];
+    ASSERT_EQ(groups.size(), 2U);
+    EXPECT_EQ(groups[0]["Subcomponent identifier"], "0xC001");
+    EXPECT_EQ(groups[0]["Subcomponent identifier index"], 0);
+    EXPECT_EQ(groups[0]["ISSU capability"], "ISSU-capable");
+    EXPECT_EQ(groups[0]["ISSU compatibility version"], 1);
+    EXPECT_EQ(groups[0]["Compatibility digest size"], 3);
+    EXPECT_EQ(groups[0]["Compatibility digest"], "a0a1a2");
+    EXPECT_EQ(groups[0]["Digest encoded length"], 4);
+    EXPECT_EQ(groups[0]["Digest exact length (B)"], false);
+
+    EXPECT_EQ(groups[1]["Subcomponent identifier"], "0xC002");
+    EXPECT_EQ(groups[1]["Subcomponent identifier index"], 5);
+    EXPECT_EQ(groups[1]["ISSU capability"], "Not ISSU-capable");
+    EXPECT_EQ(groups[1]["ISSU compatibility version"], 7);
+    EXPECT_EQ(groups[1]["Compatibility digest"], "0e0f");
+    EXPECT_EQ(groups[1]["Digest encoded length"], 2);
+    EXPECT_EQ(groups[1]["Digest exact length (B)"], true);
+}
+
+TEST_F(FwBranch2Test, QueryIssuSubcomponentInfo_ParseFinalPageHasNoCount)
+{
+    CLI::App app;
+    setupFirmwareCommands(app);
+    // A non-zero token asks for a continuation page
+    parseSubcmdArgs(app, "QueryIssuSubcomponentInfo",
+                    {"-c", "10", "-i", "49152", "-d", "0", "-t", "1"});
+
+    nsm_issu_subcomponent_info_page page = {};
+    page.group_count = 1;
+    fillIssuGroup(page.groups[0], 0xC001, 1, NSM_ISSU_CAPABLE, 2, 0, true, 0);
+    page.sequence_token = 0;
+    auto response = encodeIssuPage(page);
+
+    const auto [out, err] = parseIssuResponse(response);
+    EXPECT_TRUE(err.empty()) << err;
+    const auto result = nlohmann::json::parse(out);
+    EXPECT_FALSE(result.contains("Subcomponent count"));
+    ASSERT_EQ(result["Subcomponents"].size(), 1U);
+    EXPECT_EQ(result["Subcomponents"][0]["Compatibility digest size"], 0);
+    EXPECT_EQ(result["Subcomponents"][0]["Compatibility digest"], "");
+    EXPECT_EQ(result["Sequence token"], "0x00000000");
+    EXPECT_EQ(result["More pages"], false);
+}
+
+TEST_F(FwBranch2Test, QueryIssuSubcomponentInfo_ParseEmptyInventory)
+{
+    CLI::App app;
+    setupFirmwareCommands(app);
+    parseSubcmdArgs(app, "QueryIssuSubcomponentInfo",
+                    {"-c", "10", "-i", "49152", "-d", "0"});
+
+    nsm_issu_subcomponent_info_page page = {};
+    page.has_count = true;
+    auto response = encodeIssuPage(page);
+
+    const auto [out, err] = parseIssuResponse(response);
+    EXPECT_TRUE(err.empty()) << err;
+    const auto result = nlohmann::json::parse(out);
+    EXPECT_EQ(result["Subcomponent count"], 0);
+    EXPECT_TRUE(result["Subcomponents"].empty());
+    EXPECT_EQ(result["More pages"], false);
+}
+
+TEST_F(FwBranch2Test, QueryIssuSubcomponentInfo_ParseErrorCompletionCode)
+{
+    CLI::App app;
+    setupFirmwareCommands(app);
+    parseSubcmdArgs(app, "QueryIssuSubcomponentInfo",
+                    {"-c", "10", "-i", "49152", "-d", "0"});
+
+    std::vector<uint8_t> response(NSM_PAGINATED_AGGREGATE_MAX_PAGE_SIZE, 0);
+    size_t len = response.size();
+    ASSERT_EQ(encode_nsm_query_issu_subcomponent_info_resp(
+                  0, NSM_ERR_INVALID_DATA, ERR_NOT_SUPPORTED, nullptr,
+                  reinterpret_cast<nsm_msg*>(response.data()), &len),
+              NSM_SW_SUCCESS);
+    response.resize(len);
+
+    // The device's refusal is reported and no inventory is printed
+    const auto [out, err] = parseIssuResponse(response);
+    EXPECT_FALSE(printsInventory(out)) << out;
+    EXPECT_NE(err.find("rc=" + std::to_string(NSM_SW_SUCCESS)),
+              std::string::npos)
+        << err;
+    EXPECT_NE(err.find("cc=" + std::to_string(NSM_ERR_INVALID_DATA)),
+              std::string::npos)
+        << err;
+    EXPECT_NE(err.find("reasonCode=" + std::to_string(ERR_NOT_SUPPORTED)),
+              std::string::npos)
+        << err;
+}
+
+TEST_F(FwBranch2Test, QueryIssuSubcomponentInfo_ParseDecodeFailure)
+{
+    CLI::App app;
+    setupFirmwareCommands(app);
+    parseSubcmdArgs(app, "QueryIssuSubcomponentInfo",
+                    {"-c", "10", "-i", "49152", "-d", "0"});
+
+    nsm_issu_subcomponent_info_page page = {};
+    page.has_count = true;
+    page.subcomponent_count = 1;
+    page.group_count = 1;
+    fillIssuGroup(page.groups[0], 0xC001, 0, NSM_ISSU_CAPABLE, 1, 4, true,
+                  0x10);
+    const auto valid = encodeIssuPage(page);
+
+    // A page cut inside its last record
+    auto response = valid;
+    response.pop_back();
+    auto [out, err] = parseIssuResponse(response);
+    EXPECT_FALSE(printsInventory(out)) << out;
+    EXPECT_NE(err.find("rc=" + std::to_string(NSM_SW_ERROR_LENGTH)),
+              std::string::npos)
+        << err;
+
+    // A continuation page (no count) answering the initial request
+    page.has_count = false;
+    response = encodeIssuPage(page);
+    std::tie(out, err) = parseIssuResponse(response);
+    EXPECT_FALSE(printsInventory(out)) << out;
+    EXPECT_NE(err.find("rc=" + std::to_string(NSM_SW_ERROR_DATA)),
+              std::string::npos)
+        << err;
+
+    // Too short for a completion code
+    response.assign(sizeof(nsm_msg_hdr), 0);
+    std::tie(out, err) = parseIssuResponse(response);
+    EXPECT_FALSE(printsInventory(out)) << out;
+    EXPECT_NE(err.find("Response message error"), std::string::npos) << err;
+}
+
+TEST_F(FwBranch2Test, QueryIssuSubcomponentInfo_ParseInitialPageForTokenIsError)
+{
+    CLI::App app;
+    setupFirmwareCommands(app);
+    // The count record belongs to the answer of token 0 only
+    parseSubcmdArgs(app, "QueryIssuSubcomponentInfo",
+                    {"-c", "10", "-i", "49152", "-d", "0", "-t", "2"});
+
+    nsm_issu_subcomponent_info_page page = {};
+    page.has_count = true;
+    auto response = encodeIssuPage(page);
+
+    const auto [out, err] = parseIssuResponse(response);
+    EXPECT_FALSE(printsInventory(out)) << out;
+    EXPECT_NE(err.find("rc=" + std::to_string(NSM_SW_ERROR_DATA)),
+              std::string::npos)
+        << err;
 }
 
 } // namespace nsmtool::firmware
