@@ -92,7 +92,9 @@ uint8_t NsmSensorAggregator::handleResponseMsg(const nsm_msg* responseMsg,
                     "VALID", valid);
             }
 
-            continue;
+            // The next sample boundary is unknown after a failed decode.
+            returnValue = rc;
+            break;
         }
         sampleTags.push_back(tag);
         rc = handleSample(
