@@ -1,4 +1,4 @@
-## Overview of nsmMockup responder
+# Overview of nsmMockup responder
 
 A mockup NSM responder is developed for developing nsmd on QEMU. The mockup NSM
 responder is based on the work of PLDM mockup responder project. The  mockup
@@ -10,16 +10,15 @@ the request from nsmd/nsmtool and returning the respond to nsmd through
 modified MCTP demux daemon.
 
 Please refer the NSM design doc for more details.
-https://gitlab-master.nvidia.com/dgx/bmc/docs/-/blob/develop/designs/oem/Nvidia/nsmd.md?ref_type=heads#nsm-endpoint-mockup-responder
-
+<https://gitlab-master.nvidia.com/dgx/bmc/docs/-/blob/develop/designs/oem/Nvidia/nsmd.md?ref_type=heads#nsm-endpoint-mockup-responder>
 
 ## Arguments details
 
 Mockup will need below CLI arguments:
 
 EID {-e}        Eid to be assigned to the mockup device
-DeviceType {-d} Which device mockup will mock 
-                [possible values: GPU, Switch, PCIeBridge and Baseboard] 
+DeviceType {-d} Which device mockup will mock
+                [possible values: GPU, Switch, PCIeBridge and Baseboard]
                 (this field is not case-sensitive)
 InstanceId {-i} instanceID of the mock device.
                 (default value is 0)
@@ -30,8 +29,8 @@ Please refer the help for more details.
 
 User can see the required arguments for nsmMockup with the **-h** help option as shown below:
 
-```
-root@umbriel:~# nsmMockupResponder -h
+```text
+root@bmc:~# nsmMockupResponder -h
 Usage: nsmMockupResponder [options]
 Options:
  [--verbose] - would enable verbosity
@@ -39,16 +38,17 @@ Options:
  [--instanceId <InstanceID>] - assign instanceId to mockup responder [default - 0]
  [--deviceType <DeviceType>] - assign DeviceType to mockup responder [GPU, Switch, PCIeBridge, Baseboard, ERot and MCTPBridge]
  [--failure_cycle] - replay the built-in dump-command failure cycle [default - off]
-root@umbriel:~# 
+root@bmc:~#
 
 ```
+
 For running the nsmMockup user can runn command as shown below.
 
-```
-root@umbriel:~# nsmMockupResponder -e 30 -d "gpu" -i 1 -v
+```text
+root@bmc:~# nsmMockupResponder -e 30 -d "gpu" -i 1 -v
 <6> start a Mockup Responder EID=30 DeviceType=gpu (0) InstanceID=1
 <6> connect to Mockup EID
-<6> Rx: 00 1e 7e 10 de 87 89 01 01 01 0b 
+<6> Rx: 00 1e 7e 10 de 87 89 01 01 01 0b
 <3> received NSM request length=11
 ...........
 ```
@@ -94,7 +94,7 @@ case index, case id, page, completion code, reason code, and the
 ### The cycle (in walk order)
 
 | # | Case id | Device response | Expected `AsyncOperationStatus` |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | 0 | `SUCCESS` | `cc=NSM_SUCCESS`, single page, END handle | `Success` |
 | 1 | `CC_UNSUPPORTED_COMMAND_CODE` | `cc=0x05` | `UnsupportedRequest` |
 | 2 | `CC_UNSUPPORTED_MSG_TYPE` | `cc=0x06` | `UnsupportedRequest` |
@@ -193,6 +193,83 @@ produced by nsmd / the dump manager, not by device response bytes, which is why
 the device-side mockup cycle does not cover them.
 
 ## MockupResponder events examples
+
+### genIssuStateChangeEvent / genIssuActivationCycle (NSM Type 6, event ID 2)
+
+`genIssuStateChangeEvent` sends one ISSU State Change Event: `eid`, `ackr`,
+`transition` (0 Starting, 1 Ended), `operationId` (nonzero) and the parent
+component identities as an array of (classification, identifier, index).
+`genIssuActivationCycle` simulates one live activation: Starting now and the
+matching Ended after `endedDelaySeconds` (0 = never, so the nsmd safety
+timer closes the window). A cycle that cannot send its Starting (no
+destination, `operationId` 0, no or more than 49 identities) is rejected as
+a whole: no Ended is scheduled and a pending cycle is left as it is. Only
+one cycle runs at a time: a new `genIssuActivationCycle` cancels the Ended
+of the cycle that is still pending. Overlapping operations are produced
+with individual `genIssuStateChangeEvent` calls, one Starting and one Ended
+per operation. Both methods send the identities sorted by classification,
+identifier and index, each one once, whatever the order of the array. nsmd
+opens the activation window of the device for any well-formed Starting.
+The identities that are firmware components of the device's RoT chassis
+entity-manager entry (the `NSM_RoT_Slot` entries of the `NSM_Chassis` or
+`NSM_ChassisRoT` entry that sets `ISSUEnabled`), e.g. the mock GPU parent
+(classification 10, identifier 0xC000, index 0), are tracked per component;
+nsmd logs the other ones and skips them.
+
+`eid` is the destination of the event: the endpoint nsmd receives events on,
+not the EID of the mock. Pass `0` to send to the event receiver nsmd
+registered with Set Event Subscription. When the mock and nsmd share one
+MCTP interface (loopback), an event addressed to the mock's own EID is
+delivered back to the mock; give the interface a second local address and
+use that as the destination, so nsmd sees the event with the mock's EID as
+its source:
+
+```text
+mctp addr add 99 dev lo
+busctl call xyz.openbmc_project.NSM.eid_40 /xyz/openbmc_project/NSM/40 xyz.openbmc_project.NSM.Device genIssuActivationCycle yuua\(qqy\) 99 1 30 1 10 49152 0
+busctl call xyz.openbmc_project.NSM.eid_40 /xyz/openbmc_project/NSM/40 xyz.openbmc_project.NSM.Device genIssuStateChangeEvent ybyua\(qqy\) 0 true 1 1 1 10 49152 0
+```
+
+The mock reports event ID 2 among its supported Type 6 event sources, so
+nsmd enables it at discovery.
+
+### Firmware answer knobs (NSM Type 6)
+
+The answers to Query ISSU Subcomponent Information (command 0xA) and Get RoT
+State Information (command 0x1) can be changed while the mock runs, through
+methods of the same `xyz.openbmc_project.NSM.Device` interface.
+
+| Method | Signature | Effect |
+| --- | --- | --- |
+| `setIssuSubcomponentInventory` | `a(qyyyqb)y` → `b` | Replace the subcomponent inventory. Each entry is identifier, identifier index, ISSU capability, ISSU compatibility version, digest size (0 to 64) and whether the digest is encoded with its exact length (B = 1) instead of zero padded. The last argument is the number of groups per page, `0` for as many as a 1 KB page holds. An empty array answers Subcomponent Count 0. Returns `false` and keeps the inventory for more than 255 entries or a digest above 64 bytes. |
+| `resetIssuSubcomponentInventory` | | Back to the built-in inventory: three subcomponents on two pages. |
+| `setIssuSubcomponentFault` | `y` → `b` | `0` none, `1` the request is not answered, `2` Subcomponent Count is one more than the groups sent, `3` the last of several pages is refused (invalid data), `4` the last of several pages repeats the token it was asked for, `5` the command is refused as unsupported and no longer advertised in Get Supported Command Codes. |
+| `setFirmwareSlot` | `yyy` | For the slot at the given position (`0` = first) of every Get RoT State Information answer, report this slot ID and this firmware state (for example `10`, Failed ISSU). |
+| `clearFirmwareSlots` | | Back to the built-in slots. |
+
+Page n of the inventory is requested with sequence token n and the last
+page carries token 0. Digest byte i of the entry at position p is
+`0x10 + 3 * p + i` (modulo 256). Entries are sent as given: a repeated
+identifier and index, or a capability other than 0 and 1, reaches nsmd,
+which rejects that inventory.
+
+nsmd reads the inventory when the endpoint comes online and when an
+activation window closes, so re-announce the endpoint (or run an activation
+cycle) after changing it.
+
+The built-in answer for a component the mock has no data for carries slot
+IDs 0x40 and 0x50; bmcweb lists a protected component through its slot 0,
+so give the slots the IDs 0 and 1 to see them on Redfish.
+
+Three entries on one page, then slot 0 Activated and slot 1 Failed ISSU:
+
+```text
+busctl call xyz.openbmc_project.NSM.eid_40 /xyz/openbmc_project/NSM/40 xyz.openbmc_project.NSM.Device setIssuSubcomponentInventory 'a(qyyyqb)y' 3 49153 0 1 1 48 true 49153 1 1 1 48 true 49154 0 0 1 32 false 0
+busctl call xyz.openbmc_project.NSM.eid_40 /xyz/openbmc_project/NSM/40 xyz.openbmc_project.NSM.Device setFirmwareSlot yyy 0 0 1
+busctl call xyz.openbmc_project.NSM.eid_40 /xyz/openbmc_project/NSM/40 xyz.openbmc_project.NSM.Device setFirmwareSlot yyy 1 1 10
+```
+
+While the window is open `busctl get-property xyz.openbmc_project.NSM /xyz/openbmc_project/software/<RoTChassisName>/ISSUActivationState com.nvidia.Software.ISSUActivationState ActivationInProgress` reads `true`. nsmd keeps polling the device; only its subcomponent inventory query waits for the window to close.
 
 ### genThreasholdEvent
 

@@ -45,6 +45,10 @@ using ::testing::Test;
 #define private public
 #define protected public
 #include "mockupResponder.hpp"
+
+// After the mock header: <linux/if.h> must follow the <net/if.h> of asio
+#include <linux/mctp.h>
+
 class MockupResponderTest : public Test
 {
   private:
@@ -617,6 +621,52 @@ TEST_F(MockupResponderTest, testGetEventSubscriptionHandler)
     EXPECT_TRUE(resp.has_value());
     EXPECT_EQ(resp.value().size(),
               sizeof(nsm_msg_hdr) + sizeof(nsm_get_event_subscription_resp));
+}
+
+TEST_F(MockupResponderTest, GetEventSubscriptionWithoutAReceiverIsDecodable)
+{
+    // nsmd reads the subscription first and sends Set Event Subscription
+    // when the receiver is not itself. With no receiver registered the mock
+    // answers success and receiver EID 0; nsmd's decoder rejected the
+    // earlier error answer, so it never registered and events sent to
+    // destination 0 had no receiver.
+    Request request(sizeof(nsm_msg_hdr) + sizeof(nsm_common_req));
+    auto requestMsg = reinterpret_cast<nsm_msg*>(request.data());
+    ASSERT_EQ(encode_nsm_get_event_subscription_req(instanceId, requestMsg),
+              NSM_SW_SUCCESS);
+
+    mockupResponder->eventReceiverEid = 0;
+    auto resp = mockupResponder->getEventSubscription(requestMsg,
+                                                      request.size());
+    ASSERT_TRUE(resp.has_value());
+    uint8_t cc = NSM_ERROR;
+    uint16_t reasonCode = ERR_NULL;
+    uint8_t receiverEid = 0xFF;
+    EXPECT_EQ(decode_nsm_get_event_subscription_resp(
+                  reinterpret_cast<const nsm_msg*>(resp->data()), resp->size(),
+                  &cc, &reasonCode, &receiverEid),
+              NSM_SW_SUCCESS);
+    EXPECT_EQ(cc, NSM_SUCCESS);
+    EXPECT_EQ(receiverEid, 0);
+
+    // After Set Event Subscription the registered receiver is reported, and
+    // it is the destination an event sent to 0 resolves to
+    Request setRequest(sizeof(nsm_msg_hdr) +
+                       sizeof(nsm_set_event_subscription_req));
+    auto setMsg = reinterpret_cast<nsm_msg*>(setRequest.data());
+    ASSERT_EQ(encode_nsm_set_event_subscription_req(
+                  instanceId, GLOBAL_EVENT_GENERATION_ENABLE_PUSH, 8, setMsg),
+              NSM_SW_SUCCESS);
+    ASSERT_TRUE(mockupResponder->setEventSubscription(setMsg, setRequest.size())
+                    .has_value());
+    resp = mockupResponder->getEventSubscription(requestMsg, request.size());
+    ASSERT_TRUE(resp.has_value());
+    EXPECT_EQ(decode_nsm_get_event_subscription_resp(
+                  reinterpret_cast<const nsm_msg*>(resp->data()), resp->size(),
+                  &cc, &reasonCode, &receiverEid),
+              NSM_SW_SUCCESS);
+    EXPECT_EQ(receiverEid, 8);
+    EXPECT_EQ(mockupResponder->eventDestination(0), 8);
 }
 
 TEST_F(MockupResponderTest, testSetEventSubscriptionHandler)
@@ -9002,11 +9052,8 @@ TEST_F(MockupResponderTest, testSetPciePortConfigHandlerNotValidSample)
 {
     // flags byte = 0x00: valid=0 (bit 0=0), length=0 (bits 1-3=0)
     // → data_len=1<<0=1 byte → decode sets valid=false → if(valid) false path
-    std::vector<uint8_t> sampleData = {
-        0x00,
-        0x00,
-        0x12, // tag=0, valid=0, length=0, data=0x12
-    };
+    // sample bytes: tag=0, valid=0, length=0, data=0x12
+    std::vector<uint8_t> sampleData = {0x00, 0x00, 0x12};
     Request request(sizeof(nsm_msg_hdr) +
                         sizeof(nsm_set_port_config_aggregate_req) - 1 +
                         sampleData.size(),
@@ -11645,6 +11692,270 @@ TEST_F(MockupResponderTest, CovMctpSockSendDeliversFrameOverInjectedSocket)
     close(devNull);
 }
 
+// ---- ISSU State Change Event (Type 6, event ID 2) ---------------------------
+
+namespace
+{
+// Receives one datagram the mock wrote with the demux prefix and decodes the
+// ISSU State Change Event behind it; returns the destination EID of the
+// prefix, 0 when nothing was sent.
+uint8_t receiveIssuEvent(int fd, uint8_t& transition, uint32_t& operationId,
+                         std::vector<nsm_issu_component_identity>& components)
+{
+    std::array<uint8_t, 512> rx{};
+    ssize_t n = recv(fd, rx.data(), rx.size(), 0);
+    if (n <= 3)
+    {
+        return 0;
+    }
+    uint8_t count = 0;
+    components.assign(NSM_ISSU_EVENT_MAX_COMPONENTS, {});
+    EXPECT_EQ(decode_nsm_issu_state_change_event(
+                  reinterpret_cast<const nsm_msg*>(rx.data() + 3),
+                  static_cast<size_t>(n) - 3, &transition, &operationId, &count,
+                  components.data()),
+              NSM_SW_SUCCESS);
+    components.resize(count);
+    return rx[1];
+}
+} // namespace
+
+TEST_F(MockupResponderTest, IssuStateChangeEventIsASupportedType6EventSource)
+{
+    // nsmd validates event ID 2 against Get Supported Event Sources before
+    // it enables the ISSU State Change Event of a device.
+    const auto& supported =
+        MockupResponder::MockupResponder::supportedEventSources;
+    ASSERT_TRUE(supported.contains(NSM_TYPE_FIRMWARE));
+    EXPECT_EQ(supported.at(NSM_TYPE_FIRMWARE).events[0].byte,
+              1U << NSM_ISSU_STATE_CHANGE_EVENT);
+
+    // Set Current Event Sources keeps the bit: it is masked by the supported
+    // set, which dropped it before.
+    bitfield8_t eventSources[EVENT_SOURCES_LENGTH] = {};
+    eventSources[0].byte = 0xFF;
+    Request request(sizeof(nsm_msg_hdr) +
+                    sizeof(nsm_set_current_event_source_req));
+    auto requestMsg = reinterpret_cast<nsm_msg*>(request.data());
+    ASSERT_EQ(encode_nsm_set_current_event_sources_req(
+                  instanceId, NSM_TYPE_FIRMWARE, eventSources, requestMsg),
+              NSM_SW_SUCCESS);
+    auto resp = mockupResponder->setCurrentEventSources(requestMsg,
+                                                        request.size());
+    ASSERT_TRUE(resp.has_value());
+    EXPECT_EQ(mockupResponder->state.eventSources[NSM_TYPE_FIRMWARE][0].byte,
+              1U << NSM_ISSU_STATE_CHANGE_EVENT);
+}
+
+TEST_F(MockupResponderTest, IssuStateChangeEventGoesToTheGivenDestination)
+{
+    CovSocketPair sp;
+    ASSERT_GE(sp.fds[0], 0);
+    CovSockFdGuard guard(*mockupResponder, sp.fds[0]);
+    // The mock itself is another EID; the event is addressed to the receiver
+    mockupResponder->eventReceiverEid = 8;
+    // Out of order and with one identity twice: sent sorted, each once
+    const std::vector<std::tuple<uint16_t, uint16_t, uint8_t>> parents{
+        {10, 0xC000, 0}, {10, 0x0201, 1}, {10, 0xC000, 0}};
+
+    mockupResponder->sendIssuStateChangeEvent(
+        99, true, NSM_ISSU_TRANSITION_STARTING, 7, parents);
+
+    uint8_t transition = 0xFF;
+    uint32_t operationId = 0;
+    std::vector<nsm_issu_component_identity> components;
+    EXPECT_EQ(receiveIssuEvent(sp.fds[1], transition, operationId, components),
+              99);
+    EXPECT_EQ(transition, NSM_ISSU_TRANSITION_STARTING);
+    EXPECT_EQ(operationId, 7U);
+    ASSERT_EQ(components.size(), 2U);
+    EXPECT_EQ(components[0].identifier, 0x0201);
+    EXPECT_EQ(components[0].index, 1);
+    EXPECT_EQ(components[1].identifier, 0xC000);
+    EXPECT_EQ(sp.drain(), 0);
+}
+
+TEST_F(MockupResponderTest, IssuEventDestinationZeroSelectsTheEventReceiver)
+{
+    CovSocketPair sp;
+    ASSERT_GE(sp.fds[0], 0);
+    CovSockFdGuard guard(*mockupResponder, sp.fds[0]);
+    const std::vector<std::tuple<uint16_t, uint16_t, uint8_t>> parents{
+        {10, 0xC000, 0}};
+    uint8_t transition = 0xFF;
+    uint32_t operationId = 0;
+    std::vector<nsm_issu_component_identity> components;
+
+    // No receiver registered and no destination given: nothing is sent
+    mockupResponder->eventReceiverEid = 0;
+    EXPECT_EQ(mockupResponder->eventDestination(0), 0);
+    mockupResponder->sendIssuStateChangeEvent(
+        0, true, NSM_ISSU_TRANSITION_STARTING, 1, parents);
+    EXPECT_EQ(sp.drain(), 0);
+
+    // Set Event Subscription registered EID 77
+    mockupResponder->eventReceiverEid = 77;
+    EXPECT_EQ(mockupResponder->eventDestination(0), 77);
+    EXPECT_EQ(mockupResponder->eventDestination(99), 99);
+    mockupResponder->sendIssuStateChangeEvent(
+        0, true, NSM_ISSU_TRANSITION_ENDED, 1, parents);
+    EXPECT_EQ(receiveIssuEvent(sp.fds[1], transition, operationId, components),
+              77);
+    EXPECT_EQ(transition, NSM_ISSU_TRANSITION_ENDED);
+
+    // The activation cycle resolves the destination the same way; with no
+    // Ended delay only the Starting is sent
+    mockupResponder->startIssuActivationCycle(0, 2, 0, parents);
+    EXPECT_EQ(receiveIssuEvent(sp.fds[1], transition, operationId, components),
+              77);
+    EXPECT_EQ(transition, NSM_ISSU_TRANSITION_STARTING);
+    EXPECT_EQ(operationId, 2U);
+    EXPECT_EQ(sp.drain(), 0);
+}
+
+TEST_F(MockupResponderTest, IssuActivationCycleWithoutAReceiverIsNotArmed)
+{
+    CovSocketPair sp;
+    ASSERT_GE(sp.fds[0], 0);
+    CovSockFdGuard guard(*mockupResponder, sp.fds[0]);
+    const std::vector<std::tuple<uint16_t, uint16_t, uint8_t>> parents{
+        {10, 0xC000, 0}};
+
+    // No receiver registered and no destination given: the Starting cannot
+    // be sent, so no Ended is scheduled either
+    mockupResponder->eventReceiverEid = 0;
+    mockupResponder->startIssuActivationCycle(0, 5, 30, parents);
+    EXPECT_EQ(sp.drain(), 0);
+    EXPECT_EQ(mockupResponder->issuTimerSource, nullptr);
+
+    // A receiver that registers afterwards gets no orphan Ended
+    mockupResponder->eventReceiverEid = 77;
+    EXPECT_EQ(sp.drain(), 0);
+
+    // With the receiver registered the cycle is armed, and its Ended goes
+    // where its Starting went although the receiver changed in between
+    uint8_t transition = 0xFF;
+    uint32_t operationId = 0;
+    std::vector<nsm_issu_component_identity> components;
+    mockupResponder->startIssuActivationCycle(0, 6, 30, parents);
+    EXPECT_EQ(receiveIssuEvent(sp.fds[1], transition, operationId, components),
+              77);
+    EXPECT_EQ(transition, NSM_ISSU_TRANSITION_STARTING);
+    EXPECT_EQ(operationId, 6U);
+    ASSERT_NE(mockupResponder->issuTimerSource, nullptr);
+    mockupResponder->eventReceiverEid = 88;
+    mockupResponder->sendIssuCycleEnded();
+    EXPECT_EQ(mockupResponder->issuTimerSource, nullptr);
+    EXPECT_EQ(receiveIssuEvent(sp.fds[1], transition, operationId, components),
+              77);
+    EXPECT_EQ(transition, NSM_ISSU_TRANSITION_ENDED);
+    EXPECT_EQ(operationId, 6U);
+    EXPECT_EQ(sp.drain(), 0);
+}
+
+TEST_F(MockupResponderTest, RejectedIssuActivationCycleKeepsThePendingEnded)
+{
+    CovSocketPair sp;
+    ASSERT_GE(sp.fds[0], 0);
+    CovSockFdGuard guard(*mockupResponder, sp.fds[0]);
+    const std::vector<std::tuple<uint16_t, uint16_t, uint8_t>> parents{
+        {10, 0xC000, 0}};
+    uint8_t transition = 0xFF;
+    uint32_t operationId = 0;
+    std::vector<nsm_issu_component_identity> components;
+
+    // A valid cycle with a pending Ended
+    mockupResponder->startIssuActivationCycle(99, 3, 30, parents);
+    EXPECT_EQ(receiveIssuEvent(sp.fds[1], transition, operationId, components),
+              99);
+    EXPECT_EQ(transition, NSM_ISSU_TRANSITION_STARTING);
+    auto* pending = mockupResponder->issuTimerSource;
+    ASSERT_NE(pending, nullptr);
+
+    // Replacement cycles that cannot send their Starting: an empty and an
+    // oversize component list, operation identifier 0, and no destination.
+    // Each one is rejected before the pending Ended is cancelled.
+    const std::vector<std::tuple<uint16_t, uint16_t, uint8_t>> oversize(
+        NSM_ISSU_EVENT_MAX_COMPONENTS + 1, {10, 0xC000, 0});
+    mockupResponder->startIssuActivationCycle(99, 4, 30, {});
+    mockupResponder->startIssuActivationCycle(99, 4, 30, oversize);
+    mockupResponder->startIssuActivationCycle(99, 0, 30, parents);
+    mockupResponder->eventReceiverEid = 0;
+    mockupResponder->startIssuActivationCycle(0, 4, 30, parents);
+    EXPECT_EQ(sp.drain(), 0);
+    EXPECT_EQ(mockupResponder->issuTimerSource, pending);
+
+    // The timer of the first cycle still sends its Ended
+    mockupResponder->sendIssuCycleEnded();
+    EXPECT_EQ(mockupResponder->issuTimerSource, nullptr);
+    EXPECT_EQ(receiveIssuEvent(sp.fds[1], transition, operationId, components),
+              99);
+    EXPECT_EQ(transition, NSM_ISSU_TRANSITION_ENDED);
+    EXPECT_EQ(operationId, 3U);
+    ASSERT_EQ(components.size(), 1U);
+    EXPECT_EQ(components[0].identifier, 0xC000);
+
+    // A valid replacement cancels the pending Ended of the cycle before it
+    mockupResponder->startIssuActivationCycle(99, 7, 30, parents);
+    EXPECT_EQ(receiveIssuEvent(sp.fds[1], transition, operationId, components),
+              99);
+    mockupResponder->startIssuActivationCycle(99, 8, 30, parents);
+    EXPECT_EQ(receiveIssuEvent(sp.fds[1], transition, operationId, components),
+              99);
+    EXPECT_EQ(operationId, 8U);
+    mockupResponder->sendIssuCycleEnded();
+    EXPECT_EQ(receiveIssuEvent(sp.fds[1], transition, operationId, components),
+              99);
+    EXPECT_EQ(transition, NSM_ISSU_TRANSITION_ENDED);
+    EXPECT_EQ(operationId, 8U);
+    EXPECT_EQ(sp.drain(), 0);
+}
+
+TEST_F(MockupResponderTest, EventsOnAnInKernelMctpSocketCarryADestination)
+{
+    // The address an event is sent to on the AF_MCTP socket of initSocket():
+    // the destination EID, the NSM message type and an owner tag the kernel
+    // allocates; no demux prefix is involved.
+    sockaddr_mctp addr;
+    MockupResponder::MockupResponder::eventDestinationAddress(99, addr);
+    EXPECT_EQ(addr.smctp_family, AF_MCTP);
+    EXPECT_EQ(addr.smctp_network, static_cast<unsigned int>(MCTP_NET_ANY));
+    EXPECT_EQ(addr.smctp_addr.s_addr, 99);
+    EXPECT_EQ(addr.smctp_type, MockupResponder::MCTP_MSG_TYPE_VDM);
+    EXPECT_EQ(addr.smctp_tag, MCTP_TAG_OWNER);
+
+    // The framing follows the socket domain
+    CovSocketPair sp;
+    ASSERT_GE(sp.fds[0], 0);
+    EXPECT_FALSE(
+        MockupResponder::MockupResponder::isInKernelMctpSocket(sp.fds[0]));
+    int devNull = open("/dev/null", O_WRONLY);
+    ASSERT_GE(devNull, 0);
+    EXPECT_FALSE(
+        MockupResponder::MockupResponder::isInKernelMctpSocket(devNull));
+    close(devNull);
+
+    int mctpFd = socket(AF_MCTP, SOCK_DGRAM, 0);
+    if (mctpFd < 0)
+    {
+        // Kernel without AF_MCTP (most build hosts)
+        return;
+    }
+    EXPECT_TRUE(MockupResponder::MockupResponder::isInKernelMctpSocket(mctpFd));
+    // The send takes the address path, with no demux prefix. Whether it
+    // succeeds depends on the host having a route to EID 99, so only the
+    // absence of a crash is checked.
+    CovSockFdGuard guard(*mockupResponder, mctpFd);
+    std::vector<uint8_t> payload = {0x10, 0xDE, 0x80, 0x89, 0x06, 0x02};
+    for (bool verbose : {true, false})
+    {
+        mockupResponder->verbose = verbose;
+        int rc = mockupResponder->mctpSockSend(99, payload);
+        EXPECT_TRUE(rc == NSM_SUCCESS || rc == NSM_ERROR);
+    }
+    close(mctpFd);
+}
+
 TEST_F(MockupResponderTest, CovEventSendersSucceedOverInjectedSocket)
 {
     CovSocketPair sp;
@@ -11969,4 +12280,733 @@ TEST_F(MockupResponderTest, ProcessRxMsg_Diag_SelectiveDataWipe)
     auto resp = mockupResponder->processRxMsg(request, longRunningEvent);
     ASSERT_TRUE(resp.has_value());
     EXPECT_EQ(respCompletionCode(*resp), NSM_SUCCESS);
+}
+
+// ---- knobs of the simulated firmware (NSM Type 6) answers ----
+
+namespace
+{
+using IssuEntry = MockupResponder::MockupResponder::IssuSubcomponentEntry;
+using IssuFault = MockupResponder::MockupResponder::IssuSubcomponentFault;
+
+/** One command 0xA request for the mock GPU parent with the given token. */
+static std::optional<std::vector<uint8_t>>
+    queryIssuPage(MockupResponder::MockupResponder& mock, uint32_t token,
+                  uint16_t classification = 0x000A)
+{
+    std::vector<uint8_t> request(
+        sizeof(nsm_msg_hdr) +
+            sizeof(nsm_firmware_query_issu_subcomponent_info_req),
+        0);
+    auto requestMsg = reinterpret_cast<nsm_msg*>(request.data());
+    struct nsm_firmware_issu_subcomponent_info_req fwReq = {};
+    fwReq.sequence_token = token;
+    fwReq.component_classification = classification;
+    fwReq.component_identifier = 0xC000;
+    EXPECT_EQ(
+        encode_nsm_query_issu_subcomponent_info_req(0, &fwReq, requestMsg),
+        NSM_SW_SUCCESS);
+    return mock.queryIssuSubcomponentInfo(requestMsg, request.size());
+}
+
+/** Walk the pages of the inventory the way nsmd does; returns the completion
+ *  code of the page that ended the walk. */
+static uint8_t
+    walkIssuInventory(MockupResponder::MockupResponder& mock,
+                      std::vector<nsm_issu_subcomponent_group>& groups,
+                      uint8_t& count, size_t& pages)
+{
+    groups.clear();
+    count = 0;
+    pages = 0;
+    uint32_t token = 0;
+    for (;;)
+    {
+        auto resp = queryIssuPage(mock, token);
+        if (!resp)
+        {
+            ADD_FAILURE() << "no answer for token " << token;
+            return NSM_ERROR;
+        }
+        EXPECT_LE(resp->size(),
+                  sizeof(nsm_msg_hdr) + NSM_PAGINATED_AGGREGATE_MAX_PAGE_SIZE);
+        uint8_t cc = NSM_ERROR;
+        uint16_t reasonCode = 0;
+        struct nsm_issu_subcomponent_info_page page = {};
+        EXPECT_EQ(decode_nsm_query_issu_subcomponent_info_resp(
+                      reinterpret_cast<const nsm_msg*>(resp->data()),
+                      resp->size(), token == 0, &cc, &reasonCode, &page),
+                  NSM_SW_SUCCESS);
+        if (cc != NSM_SUCCESS)
+        {
+            return cc;
+        }
+        pages++;
+        if (page.has_count)
+        {
+            count = page.subcomponent_count;
+        }
+        groups.insert(groups.end(), page.groups,
+                      page.groups + page.group_count);
+        if (page.sequence_token == 0)
+        {
+            return NSM_SUCCESS;
+        }
+        if (page.sequence_token == token || pages > 255)
+        {
+            ADD_FAILURE() << "token " << token << " does not advance";
+            return NSM_ERROR;
+        }
+        token = page.sequence_token;
+    }
+}
+} // namespace
+
+TEST_F(MockupResponderTest, IssuSubcomponentBuiltInInventoryIsTwoPages)
+{
+    std::vector<nsm_issu_subcomponent_group> groups;
+    uint8_t count = 0;
+    size_t pages = 0;
+    ASSERT_EQ(walkIssuInventory(*mockupResponder, groups, count, pages),
+              NSM_SUCCESS);
+    EXPECT_EQ(pages, 2U);
+    EXPECT_EQ(count, 3);
+    ASSERT_EQ(groups.size(), 3U);
+    EXPECT_EQ(groups[0].identifier, 0xC001);
+    EXPECT_EQ(groups[0].identifier_index, 0);
+    EXPECT_EQ(groups[0].digest_size, 48);
+    EXPECT_EQ(groups[0].digest[0], 0x10);
+    EXPECT_EQ(groups[1].identifier, 0xC002);
+    EXPECT_EQ(groups[1].issu_capability, NSM_ISSU_NOT_CAPABLE);
+    EXPECT_EQ(groups[2].identifier, 0xC001);
+    EXPECT_EQ(groups[2].identifier_index, 1);
+    EXPECT_EQ(groups[2].digest[31], static_cast<uint8_t>(0x80 + 31));
+}
+
+TEST_F(MockupResponderTest, IssuSubcomponentInventoryKnobPaginatesManyInstances)
+{
+    // Vera SBIOS: up to 32 instances of one subcomponent identifier
+    std::vector<IssuEntry> entries;
+    for (uint8_t index = 0; index < 32; index++)
+    {
+        entries.emplace_back(0xC001, index, NSM_ISSU_CAPABLE, 1, 48, true);
+    }
+    entries.emplace_back(0xC002, 0, NSM_ISSU_NOT_CAPABLE, 2, 32, false);
+    entries.emplace_back(0xC002, 1, NSM_ISSU_CAPABLE, 2, 0, false);
+    ASSERT_TRUE(mockupResponder->setIssuSubcomponentInventory(entries, 0));
+
+    std::vector<nsm_issu_subcomponent_group> groups;
+    uint8_t count = 0;
+    size_t pages = 0;
+    ASSERT_EQ(walkIssuInventory(*mockupResponder, groups, count, pages),
+              NSM_SUCCESS);
+    EXPECT_GT(pages, 1U); // 34 groups do not fit one 1 KB page
+    EXPECT_EQ(count, 34);
+    ASSERT_EQ(groups.size(), 34U);
+    for (size_t i = 0; i < groups.size(); i++)
+    {
+        EXPECT_EQ(groups[i].identifier, std::get<0>(entries[i])) << i;
+        EXPECT_EQ(groups[i].identifier_index, std::get<1>(entries[i])) << i;
+        EXPECT_EQ(groups[i].issu_capability, std::get<2>(entries[i])) << i;
+        EXPECT_EQ(groups[i].issu_compatibility_version, std::get<3>(entries[i]))
+            << i;
+        ASSERT_EQ(groups[i].digest_size, std::get<4>(entries[i])) << i;
+        for (uint16_t j = 0; j < groups[i].digest_size; j++)
+        {
+            ASSERT_EQ(groups[i].digest[j],
+                      static_cast<uint8_t>(0x10 + 3 * i + j))
+                << i << "/" << j;
+        }
+    }
+
+    // A fixed page size: 34 groups, 5 per page
+    ASSERT_TRUE(mockupResponder->setIssuSubcomponentInventory(entries, 5));
+    ASSERT_EQ(walkIssuInventory(*mockupResponder, groups, count, pages),
+              NSM_SUCCESS);
+    EXPECT_EQ(pages, 7U);
+    EXPECT_EQ(groups.size(), 34U);
+
+    // The largest inventory the count record can announce
+    std::vector<IssuEntry> many;
+    for (uint16_t i = 0; i < 255; i++)
+    {
+        many.emplace_back(static_cast<uint16_t>(0xC000 + i), 0,
+                          NSM_ISSU_CAPABLE, 1, 64, false);
+    }
+    ASSERT_TRUE(mockupResponder->setIssuSubcomponentInventory(many, 0));
+    ASSERT_EQ(walkIssuInventory(*mockupResponder, groups, count, pages),
+              NSM_SUCCESS);
+    EXPECT_EQ(count, 255);
+    EXPECT_EQ(groups.size(), 255U);
+
+    mockupResponder->resetIssuSubcomponentInventory();
+    ASSERT_EQ(walkIssuInventory(*mockupResponder, groups, count, pages),
+              NSM_SUCCESS);
+    EXPECT_EQ(groups.size(), 3U);
+}
+
+TEST_F(MockupResponderTest, IssuSubcomponentInventoryKnobEmptyAndRejected)
+{
+    std::vector<nsm_issu_subcomponent_group> groups;
+    uint8_t count = 0xFF;
+    size_t pages = 0;
+
+    // Subcomponent Count 0: one page with the count record only
+    ASSERT_TRUE(mockupResponder->setIssuSubcomponentInventory({}, 0));
+    ASSERT_EQ(walkIssuInventory(*mockupResponder, groups, count, pages),
+              NSM_SUCCESS);
+    EXPECT_EQ(pages, 1U);
+    EXPECT_EQ(count, 0);
+    EXPECT_TRUE(groups.empty());
+
+    // More than the count record holds, a digest above 64 bytes: refused,
+    // the inventory stays
+    std::vector<IssuEntry> tooMany(256, IssuEntry{0xC001, 0, 1, 1, 0, false});
+    EXPECT_FALSE(mockupResponder->setIssuSubcomponentInventory(tooMany, 0));
+    EXPECT_FALSE(mockupResponder->setIssuSubcomponentInventory(
+        {IssuEntry{0xC001, 0, 1, 1, 65, false}}, 0));
+    ASSERT_EQ(walkIssuInventory(*mockupResponder, groups, count, pages),
+              NSM_SUCCESS);
+    EXPECT_EQ(count, 0);
+
+    // A repeated identifier and index, and a capability out of range, are
+    // sent as given: rejecting them is the job of nsmd
+    ASSERT_TRUE(mockupResponder->setIssuSubcomponentInventory(
+        {IssuEntry{0xC001, 0, 1, 1, 32, false},
+         IssuEntry{0xC001, 0, 0, 1, 32, false}},
+        0));
+    ASSERT_EQ(walkIssuInventory(*mockupResponder, groups, count, pages),
+              NSM_SUCCESS);
+    ASSERT_EQ(groups.size(), 2U);
+    EXPECT_EQ(groups[1].identifier_index, 0);
+    EXPECT_EQ(groups[1].issu_capability, NSM_ISSU_NOT_CAPABLE);
+    ASSERT_TRUE(mockupResponder->setIssuSubcomponentInventory(
+        {IssuEntry{0xC001, 0, 7, 1, 32, false}}, 0));
+    auto resp = queryIssuPage(*mockupResponder, 0);
+    ASSERT_TRUE(resp.has_value());
+    EXPECT_EQ(respCompletionCode(*resp), NSM_SUCCESS);
+    {
+        // The page is sent; the decoder of the requester refuses it
+        uint8_t cc = NSM_ERROR;
+        uint16_t reasonCode = 0;
+        struct nsm_issu_subcomponent_info_page page = {};
+        EXPECT_EQ(decode_nsm_query_issu_subcomponent_info_resp(
+                      reinterpret_cast<const nsm_msg*>(resp->data()),
+                      resp->size(), true, &cc, &reasonCode, &page),
+                  NSM_SW_ERROR_DATA);
+    }
+
+    // Unknown token and unknown parent classification
+    resp = queryIssuPage(*mockupResponder, 9);
+    ASSERT_TRUE(resp.has_value());
+    EXPECT_EQ(respCompletionCode(*resp), NSM_ERR_INVALID_DATA);
+    resp = queryIssuPage(*mockupResponder, 0, 0x0001);
+    ASSERT_TRUE(resp.has_value());
+    EXPECT_EQ(respCompletionCode(*resp), NSM_ERR_INVALID_DATA);
+}
+
+TEST_F(MockupResponderTest, IssuSubcomponentFaultsSpoilTheAnswer)
+{
+    std::vector<nsm_issu_subcomponent_group> groups;
+    uint8_t count = 0;
+    size_t pages = 0;
+
+    EXPECT_FALSE(mockupResponder->setIssuSubcomponentFault(6));
+
+    ASSERT_TRUE(mockupResponder->setIssuSubcomponentFault(
+        static_cast<uint8_t>(IssuFault::NoResponse)));
+    EXPECT_FALSE(queryIssuPage(*mockupResponder, 0).has_value());
+
+    ASSERT_TRUE(mockupResponder->setIssuSubcomponentFault(
+        static_cast<uint8_t>(IssuFault::WrongCount)));
+    ASSERT_EQ(walkIssuInventory(*mockupResponder, groups, count, pages),
+              NSM_SUCCESS);
+    EXPECT_EQ(count, 4);
+    EXPECT_EQ(groups.size(), 3U);
+
+    ASSERT_TRUE(mockupResponder->setIssuSubcomponentFault(
+        static_cast<uint8_t>(IssuFault::MissingLastPage)));
+    EXPECT_EQ(walkIssuInventory(*mockupResponder, groups, count, pages),
+              NSM_ERR_INVALID_DATA);
+    EXPECT_EQ(pages, 1U);
+
+    ASSERT_TRUE(mockupResponder->setIssuSubcomponentFault(
+        static_cast<uint8_t>(IssuFault::RepeatedToken)));
+    auto resp = queryIssuPage(*mockupResponder, 1);
+    ASSERT_TRUE(resp.has_value());
+    uint8_t cc = NSM_ERROR;
+    uint16_t reasonCode = 0;
+    struct nsm_issu_subcomponent_info_page page = {};
+    ASSERT_EQ(decode_nsm_query_issu_subcomponent_info_resp(
+                  reinterpret_cast<const nsm_msg*>(resp->data()), resp->size(),
+                  false, &cc, &reasonCode, &page),
+              NSM_SW_SUCCESS);
+    EXPECT_EQ(cc, NSM_SUCCESS);
+    EXPECT_EQ(page.sequence_token, 1U);
+
+    // Unsupported: refused, and no longer among the supported command codes
+    auto commandAdvertised = [this]() {
+        Request request(sizeof(nsm_msg_hdr) +
+                            sizeof(nsm_get_supported_command_codes_req),
+                        0);
+        auto requestMsg = reinterpret_cast<nsm_msg*>(request.data());
+        EXPECT_EQ(encode_get_supported_command_codes_req(
+                      instanceId, NSM_TYPE_FIRMWARE, requestMsg),
+                  NSM_SW_SUCCESS);
+        auto codesResp = mockupResponder->getSupportCommandCodeHandler(
+            requestMsg, request.size());
+        EXPECT_TRUE(codesResp.has_value());
+        uint8_t codesCc = NSM_ERROR;
+        uint16_t codesReason = 0;
+        bitfield8_t codes[SUPPORTED_COMMAND_CODE_DATA_SIZE] = {};
+        EXPECT_EQ(decode_get_supported_command_codes_resp(
+                      reinterpret_cast<const nsm_msg*>(codesResp->data()),
+                      codesResp->size(), &codesCc, &codesReason, codes),
+                  NSM_SW_SUCCESS);
+        return (codes[NSM_FW_QUERY_ISSU_SUBCOMPONENT_INFORMATION / 8].byte &
+                (1 << (NSM_FW_QUERY_ISSU_SUBCOMPONENT_INFORMATION % 8))) != 0;
+    };
+    EXPECT_TRUE(commandAdvertised());
+    ASSERT_TRUE(mockupResponder->setIssuSubcomponentFault(
+        static_cast<uint8_t>(IssuFault::Unsupported)));
+    EXPECT_FALSE(commandAdvertised());
+    resp = queryIssuPage(*mockupResponder, 0);
+    ASSERT_TRUE(resp.has_value());
+    EXPECT_EQ(respCompletionCode(*resp), NSM_ERR_UNSUPPORTED_COMMAND_CODE);
+
+    ASSERT_TRUE(mockupResponder->setIssuSubcomponentFault(0));
+    EXPECT_TRUE(commandAdvertised());
+    ASSERT_EQ(walkIssuInventory(*mockupResponder, groups, count, pages),
+              NSM_SUCCESS);
+    EXPECT_EQ(count, 3);
+    EXPECT_EQ(pages, 2U);
+}
+
+TEST_F(MockupResponderTest, FirmwareSlotKnobOverridesSlotIdAndState)
+{
+    // (slot ID, firmware state) of every slot of one Get RoT State
+    // Information answer
+    auto slots = [this](uint16_t identifier) {
+        Request request(sizeof(nsm_msg_hdr) +
+                        sizeof(nsm_firmware_get_erot_state_info_req));
+        auto requestMsg = reinterpret_cast<nsm_msg*>(request.data());
+        struct nsm_firmware_erot_state_info_req fwReq = {0x000A, identifier, 0};
+        EXPECT_EQ(encode_nsm_query_get_erot_state_parameters_req(
+                      instanceId, &fwReq, requestMsg),
+                  NSM_SW_SUCCESS);
+        auto resp = mockupResponder->getRotInformation(requestMsg,
+                                                       request.size());
+        std::vector<std::pair<uint8_t, uint8_t>> result;
+        if (!resp)
+        {
+            ADD_FAILURE() << "no answer";
+            return result;
+        }
+        uint8_t cc = NSM_ERROR;
+        uint16_t reasonCode = 0;
+        struct nsm_firmware_erot_state_info_resp fwResp = {};
+        EXPECT_EQ(decode_nsm_query_get_erot_state_parameters_resp(
+                      reinterpret_cast<const nsm_msg*>(resp->data()),
+                      resp->size(), &cc, &reasonCode, &fwResp),
+                  NSM_SW_SUCCESS);
+        EXPECT_EQ(cc, NSM_SUCCESS);
+        for (uint8_t i = 0; i < fwResp.fq_resp_hdr.firmware_slot_count; i++)
+        {
+            result.emplace_back(fwResp.slot_info[i].slot_id,
+                                fwResp.slot_info[i].firmware_state);
+        }
+        free(fwResp.slot_info);
+        return result;
+    };
+
+    const auto builtIn = slots(0x9999);
+    ASSERT_EQ(builtIn.size(), 2U);
+    EXPECT_EQ(builtIn[0].first, 0x40); // no slot 0: not listed by bmcweb
+
+    // Slot at position 1 becomes slot 1 in Failed ISSU for every component;
+    // a position the answer does not have is ignored
+    mockupResponder->setFirmwareSlot(1, 1, NSM_FIRMWARE_STATE_FAILED_ISSU);
+    mockupResponder->setFirmwareSlot(7, 7, NSM_FIRMWARE_STATE_FAILED_ISSU);
+    for (uint16_t identifier : {0xff00, 0x0010, 0x0050, 0x9999})
+    {
+        const auto answer = slots(identifier);
+        ASSERT_EQ(answer.size(), 2U) << identifier;
+        EXPECT_EQ(answer[1].first, 1) << identifier;
+        EXPECT_EQ(answer[1].second, NSM_FIRMWARE_STATE_FAILED_ISSU)
+            << identifier;
+        EXPECT_NE(answer[0].second, NSM_FIRMWARE_STATE_FAILED_ISSU)
+            << identifier;
+    }
+    EXPECT_EQ(slots(0x9999)[0], builtIn[0]);
+
+    mockupResponder->setFirmwareSlot(0, 0, 1);
+    EXPECT_EQ(slots(0x9999)[0], (std::pair<uint8_t, uint8_t>{0, 1}));
+
+    mockupResponder->clearFirmwareSlots();
+    EXPECT_EQ(slots(0x9999), builtIn);
+}
+
+TEST_F(MockupResponderTest, FirmwareKnobsAreDbusMethods)
+{
+    const std::string service = systemBus->get_unique_name();
+    const std::string path = "/xyz/openbmc_project/NSM/30";
+    const std::string iface = "xyz.openbmc_project.NSM.Device";
+    int completed = 0;
+    auto onDone = [&completed](boost::system::error_code ec) {
+        EXPECT_FALSE(ec) << ec.message();
+        ++completed;
+    };
+    auto onAccepted = [&completed](boost::system::error_code ec,
+                                   bool accepted) {
+        EXPECT_FALSE(ec) << ec.message();
+        EXPECT_TRUE(accepted);
+        ++completed;
+    };
+    systemBus->async_method_call(
+        onAccepted, service, path, iface, "setIssuSubcomponentInventory",
+        std::vector<IssuEntry>{IssuEntry{0xC001, 0, 1, 1, 32, true},
+                               IssuEntry{0xC001, 1, 1, 1, 32, true}},
+        uint8_t{1});
+    systemBus->async_method_call(onAccepted, service, path, iface,
+                                 "setIssuSubcomponentFault", uint8_t{2});
+    systemBus->async_method_call(onDone, service, path, iface,
+                                 "setFirmwareSlot", uint8_t{0}, uint8_t{0},
+                                 uint8_t{NSM_FIRMWARE_STATE_FAILED_ISSU});
+    const int expected = 3;
+    auto drain = [this, &completed](int target) {
+        const auto deadline = std::chrono::steady_clock::now() +
+                              std::chrono::seconds(10);
+        while (completed < target &&
+               std::chrono::steady_clock::now() < deadline)
+        {
+            if (io.stopped())
+            {
+                io.restart();
+            }
+            io.run_for(std::chrono::milliseconds(50));
+        }
+    };
+    drain(expected);
+    ASSERT_EQ(completed, expected);
+
+    std::vector<nsm_issu_subcomponent_group> groups;
+    uint8_t count = 0;
+    size_t pages = 0;
+    ASSERT_EQ(walkIssuInventory(*mockupResponder, groups, count, pages),
+              NSM_SUCCESS);
+    EXPECT_EQ(pages, 2U);
+    EXPECT_EQ(count, 3); // two groups, count spoiled by fault 2
+    EXPECT_EQ(groups.size(), 2U);
+
+    systemBus->async_method_call(onDone, service, path, iface,
+                                 "resetIssuSubcomponentInventory");
+    systemBus->async_method_call(onAccepted, service, path, iface,
+                                 "setIssuSubcomponentFault", uint8_t{0});
+    systemBus->async_method_call(onDone, service, path, iface,
+                                 "clearFirmwareSlots");
+    drain(expected + 3);
+    ASSERT_EQ(completed, expected + 3);
+    ASSERT_EQ(walkIssuInventory(*mockupResponder, groups, count, pages),
+              NSM_SUCCESS);
+    EXPECT_EQ(count, 3);
+    EXPECT_EQ(groups.size(), 3U);
+}
+
+// ---- command 0xA handler and firmware knobs: refused inputs ----
+
+TEST_F(MockupResponderTest, IssuSubcomponentQueryIsDispatchedByProcessRxMsg)
+{
+    Request request(sizeof(nsm_msg_hdr) +
+                        sizeof(nsm_firmware_query_issu_subcomponent_info_req),
+                    0);
+    struct nsm_firmware_issu_subcomponent_info_req fwReq = {};
+    fwReq.component_classification = 0x000A;
+    fwReq.component_identifier = 0xC000;
+    ASSERT_EQ(
+        encode_nsm_query_issu_subcomponent_info_req(
+            instanceId, &fwReq, reinterpret_cast<nsm_msg*>(request.data())),
+        NSM_SW_SUCCESS);
+
+    std::optional<Request> longRunningEvent;
+    auto resp = mockupResponder->processRxMsg(request, longRunningEvent);
+    ASSERT_TRUE(resp.has_value());
+    EXPECT_FALSE(longRunningEvent.has_value());
+
+    // Page 1 of the built-in inventory
+    uint8_t cc = NSM_ERROR;
+    uint16_t reasonCode = 0;
+    struct nsm_issu_subcomponent_info_page page = {};
+    ASSERT_EQ(decode_nsm_query_issu_subcomponent_info_resp(
+                  reinterpret_cast<const nsm_msg*>(resp->data()), resp->size(),
+                  true, &cc, &reasonCode, &page),
+              NSM_SW_SUCCESS);
+    EXPECT_EQ(cc, NSM_SUCCESS);
+    EXPECT_TRUE(page.has_count);
+    EXPECT_EQ(page.subcomponent_count, 3);
+    EXPECT_EQ(page.group_count, 2);
+    EXPECT_EQ(page.sequence_token, 1U);
+}
+
+TEST_F(MockupResponderTest, IssuSubcomponentQueryWithAShortRequestIsNotAnswered)
+{
+    std::vector<uint8_t> request(
+        sizeof(nsm_msg_hdr) +
+            sizeof(nsm_firmware_query_issu_subcomponent_info_req),
+        0);
+    auto requestMsg = reinterpret_cast<nsm_msg*>(request.data());
+    struct nsm_firmware_issu_subcomponent_info_req fwReq = {};
+    fwReq.component_classification = 0x000A;
+    ASSERT_EQ(
+        encode_nsm_query_issu_subcomponent_info_req(0, &fwReq, requestMsg),
+        NSM_SW_SUCCESS);
+
+    // One byte short of the request
+    EXPECT_FALSE(mockupResponder
+                     ->queryIssuSubcomponentInfo(requestMsg, request.size() - 1)
+                     .has_value());
+    // The complete request is answered
+    auto resp = mockupResponder->queryIssuSubcomponentInfo(requestMsg,
+                                                           request.size());
+    ASSERT_TRUE(resp.has_value());
+    EXPECT_EQ(respCompletionCode(*resp), NSM_SUCCESS);
+}
+
+TEST_F(MockupResponderTest,
+       IssuSubcomponentInventoryKnobRefusesAGroupNoPageHolds)
+{
+    std::vector<nsm_issu_subcomponent_group> groups;
+    uint8_t count = 0;
+    size_t pages = 0;
+    ASSERT_TRUE(mockupResponder->setIssuSubcomponentInventory(
+        {IssuEntry{0xC011, 0, 1, 1, 8, true},
+         IssuEntry{0xC012, 0, 1, 1, 8, false}},
+        0));
+
+    // A 64-byte digest of exact length has no encoding: the length field
+    // of a B = 1 record ends at 63. Alone or behind a group that fits, it
+    // is refused and the inventory stays.
+    EXPECT_FALSE(mockupResponder->setIssuSubcomponentInventory(
+        {IssuEntry{0xC001, 0, 1, 1, 64, true}}, 0));
+    EXPECT_FALSE(mockupResponder->setIssuSubcomponentInventory(
+        {IssuEntry{0xC001, 0, 1, 1, 32, true},
+         IssuEntry{0xC001, 1, 1, 1, 64, true}},
+        0));
+    ASSERT_EQ(walkIssuInventory(*mockupResponder, groups, count, pages),
+              NSM_SUCCESS);
+    EXPECT_EQ(count, 2);
+    ASSERT_EQ(groups.size(), 2U);
+    EXPECT_EQ(groups[0].identifier, 0xC011);
+    EXPECT_EQ(groups[1].identifier, 0xC012);
+
+    // 63 bytes of exact length and 64 padded bytes are the largest digests
+    EXPECT_TRUE(mockupResponder->setIssuSubcomponentInventory(
+        {IssuEntry{0xC001, 0, 1, 1, 63, true},
+         IssuEntry{0xC001, 1, 1, 1, 64, false}},
+        0));
+    ASSERT_EQ(walkIssuInventory(*mockupResponder, groups, count, pages),
+              NSM_SUCCESS);
+    ASSERT_EQ(groups.size(), 2U);
+    EXPECT_EQ(groups[0].digest_size, 63);
+    EXPECT_EQ(groups[1].digest_size, 64);
+}
+
+TEST_F(MockupResponderTest,
+       IssuSubcomponentPageThatCannotBeEncodedIsNotAnswered)
+{
+    mockupResponder->resetIssuSubcomponentInventory();
+    ASSERT_TRUE(queryIssuPage(*mockupResponder, 0).has_value());
+
+    // A stored group beyond the digest capacity of a record: the page it
+    // is on has no encoding, the page behind it is still answered
+    mockupResponder->issuSubcomponents[0].digest_size =
+        NSM_ISSU_SUBCOMPONENT_DIGEST_MAX_SIZE + 1;
+    EXPECT_FALSE(queryIssuPage(*mockupResponder, 0).has_value());
+    auto resp = queryIssuPage(*mockupResponder, 1);
+    ASSERT_TRUE(resp.has_value());
+    EXPECT_EQ(respCompletionCode(*resp), NSM_SUCCESS);
+}
+
+TEST_F(MockupResponderTest, FirmwareSlotKnobSkipsSlotsTheAnswerDoesNotHave)
+{
+    mockupResponder->setFirmwareSlot(0, 5, NSM_FIRMWARE_STATE_FAILED_ISSU);
+    mockupResponder->setFirmwareSlot(1, 6, NSM_FIRMWARE_STATE_STAGED);
+
+    // An answer that announces slots but carries none is left alone
+    struct nsm_firmware_erot_state_info_resp noSlots = {};
+    noSlots.fq_resp_hdr.firmware_slot_count = 2;
+    mockupResponder->applyFirmwareSlots(noSlots);
+    EXPECT_EQ(noSlots.slot_info, nullptr);
+
+    // An answer with one slot takes the override of position 0 only
+    struct nsm_firmware_slot_info slots[2] = {};
+    slots[1].slot_id = 0x77;
+    slots[1].firmware_state = NSM_FIRMWARE_STATE_ACTIVATED;
+    struct nsm_firmware_erot_state_info_resp oneSlot = {};
+    oneSlot.fq_resp_hdr.firmware_slot_count = 1;
+    oneSlot.slot_info = slots;
+    mockupResponder->applyFirmwareSlots(oneSlot);
+    EXPECT_EQ(slots[0].slot_id, 5);
+    EXPECT_EQ(slots[0].firmware_state, NSM_FIRMWARE_STATE_FAILED_ISSU);
+    EXPECT_EQ(slots[1].slot_id, 0x77);
+    EXPECT_EQ(slots[1].firmware_state, NSM_FIRMWARE_STATE_ACTIVATED);
+}
+
+// ---- ISSU State Change Event: refused arguments and the cycle timer ----
+
+TEST_F(MockupResponderTest, IssuStateChangeEventValidatesItsArguments)
+{
+    CovSocketPair sp;
+    ASSERT_GE(sp.fds[0], 0);
+    CovSockFdGuard guard(*mockupResponder, sp.fds[0]);
+    const std::vector<std::tuple<uint16_t, uint16_t, uint8_t>> parents{
+        {10, 0xC000, 0}};
+    const std::vector<std::tuple<uint16_t, uint16_t, uint8_t>> oversize(
+        NSM_ISSU_EVENT_MAX_COMPONENTS + 1, {10, 0xC000, 0});
+
+    for (bool verbose : {true, false})
+    {
+        mockupResponder->verbose = verbose;
+        // No component, more components than one event holds
+        mockupResponder->sendIssuStateChangeEvent(
+            99, true, NSM_ISSU_TRANSITION_STARTING, 1, {});
+        mockupResponder->sendIssuStateChangeEvent(
+            99, true, NSM_ISSU_TRANSITION_STARTING, 1, oversize);
+        // A transition other than Starting and Ended, operation 0: the
+        // encoder refuses them
+        mockupResponder->sendIssuStateChangeEvent(
+            99, true, NSM_ISSU_TRANSITION_ENDED + 1, 1, parents);
+        mockupResponder->sendIssuStateChangeEvent(
+            99, true, NSM_ISSU_TRANSITION_STARTING, 0, parents);
+        EXPECT_EQ(sp.drain(), 0) << verbose;
+
+        // The same call with valid arguments is sent
+        uint8_t transition = 0xFF;
+        uint32_t operationId = 0;
+        std::vector<nsm_issu_component_identity> components;
+        mockupResponder->sendIssuStateChangeEvent(
+            99, false, NSM_ISSU_TRANSITION_ENDED, 21, parents);
+        EXPECT_EQ(
+            receiveIssuEvent(sp.fds[1], transition, operationId, components),
+            99)
+            << verbose;
+        EXPECT_EQ(transition, NSM_ISSU_TRANSITION_ENDED);
+        EXPECT_EQ(operationId, 21U);
+        ASSERT_EQ(components.size(), 1U);
+        EXPECT_EQ(components[0].classification, 10);
+        EXPECT_EQ(sp.drain(), 0);
+    }
+}
+
+TEST_F(MockupResponderTest, IssuEventWithoutASocketIsDropped)
+{
+    const std::vector<std::tuple<uint16_t, uint16_t, uint8_t>> parents{
+        {10, 0xC000, 0}};
+    ASSERT_LT(mockupResponder->sockFd, 0);
+    std::vector<uint8_t> payload = {0x10, 0xDE, 0x80, 0x89, 0x06, 0x02};
+    EXPECT_EQ(mockupResponder->mctpSockSend(99, payload), NSM_ERROR);
+
+    // The failed send is reported, not raised
+    EXPECT_NO_THROW(mockupResponder->sendIssuStateChangeEvent(
+        99, true, NSM_ISSU_TRANSITION_STARTING, 1, parents));
+
+    // The cycle is armed all the same: its Ended is due when the timer
+    // fires
+    mockupResponder->startIssuActivationCycle(99, 5, 30, parents);
+    EXPECT_NE(mockupResponder->issuTimerSource, nullptr);
+    EXPECT_EQ(mockupResponder->issuCycleOperationId, 5U);
+    EXPECT_NO_THROW(mockupResponder->sendIssuCycleEnded());
+    EXPECT_EQ(mockupResponder->issuTimerSource, nullptr);
+}
+
+TEST_F(MockupResponderTest, IssuActivationCycleTimerSendsTheEnded)
+{
+    CovSocketPair sp;
+    ASSERT_GE(sp.fds[0], 0);
+    CovSockFdGuard guard(*mockupResponder, sp.fds[0]);
+    const std::vector<std::tuple<uint16_t, uint16_t, uint8_t>> parents{
+        {10, 0xC000, 0}, {10, 0xC000, 1}};
+    uint8_t transition = 0xFF;
+    uint32_t operationId = 0;
+    std::vector<nsm_issu_component_identity> components;
+
+    mockupResponder->startIssuActivationCycle(99, 11, 30, parents);
+    EXPECT_EQ(receiveIssuEvent(sp.fds[1], transition, operationId, components),
+              99);
+    EXPECT_EQ(transition, NSM_ISSU_TRANSITION_STARTING);
+    ASSERT_NE(mockupResponder->issuTimerSource, nullptr);
+    EXPECT_EQ(sp.drain(), 0);
+
+    // Make the timer due and let the event loop fire it
+    ASSERT_GE(sd_event_source_set_time(mockupResponder->issuTimerSource, 0), 0);
+    sd_event* loop = static_cast<sdeventplus::Event&>(event).get();
+    for (int i = 0; i < 100 && mockupResponder->issuTimerSource != nullptr; i++)
+    {
+        ASSERT_GE(sd_event_run(loop, 100000), 0);
+    }
+    EXPECT_EQ(mockupResponder->issuTimerSource, nullptr);
+    EXPECT_EQ(receiveIssuEvent(sp.fds[1], transition, operationId, components),
+              99);
+    EXPECT_EQ(transition, NSM_ISSU_TRANSITION_ENDED);
+    EXPECT_EQ(operationId, 11U);
+    ASSERT_EQ(components.size(), 2U);
+    EXPECT_EQ(components[1].index, 1);
+    // One Ended only
+    EXPECT_GE(sd_event_run(loop, 0), 0);
+    EXPECT_EQ(sp.drain(), 0);
+}
+
+TEST_F(MockupResponderTest, IssuCycleWithoutAnEndedDelayArmsNoTimer)
+{
+    CovSocketPair sp;
+    ASSERT_GE(sp.fds[0], 0);
+    CovSockFdGuard guard(*mockupResponder, sp.fds[0]);
+    const std::vector<std::tuple<uint16_t, uint16_t, uint8_t>> parents{
+        {10, 0xC000, 0}};
+    uint8_t transition = 0xFF;
+    uint32_t operationId = 0;
+    std::vector<nsm_issu_component_identity> components;
+
+    mockupResponder->startIssuActivationCycle(99, 12, 0, parents);
+    EXPECT_EQ(receiveIssuEvent(sp.fds[1], transition, operationId, components),
+              99);
+    EXPECT_EQ(transition, NSM_ISSU_TRANSITION_STARTING);
+    EXPECT_EQ(mockupResponder->issuTimerSource, nullptr);
+
+    // The Ended of that cycle can still be sent on demand
+    mockupResponder->sendIssuCycleEnded();
+    EXPECT_EQ(mockupResponder->issuTimerSource, nullptr);
+    EXPECT_EQ(receiveIssuEvent(sp.fds[1], transition, operationId, components),
+              99);
+    EXPECT_EQ(transition, NSM_ISSU_TRANSITION_ENDED);
+    EXPECT_EQ(operationId, 12U);
+    EXPECT_EQ(sp.drain(), 0);
+}
+
+TEST_F(MockupResponderTest, DestroyingTheMockCancelsThePendingIssuEnded)
+{
+    CovSocketPair sp;
+    ASSERT_GE(sp.fds[0], 0);
+    const std::vector<std::tuple<uint16_t, uint16_t, uint8_t>> parents{
+        {10, 0xC000, 0}};
+    uint8_t transition = 0xFF;
+    uint32_t operationId = 0;
+    std::vector<nsm_issu_component_identity> components;
+
+    mockupResponder->sockFd = sp.fds[0];
+    mockupResponder->startIssuActivationCycle(99, 13, 30, parents);
+    EXPECT_EQ(receiveIssuEvent(sp.fds[1], transition, operationId, components),
+              99);
+    ASSERT_NE(mockupResponder->issuTimerSource, nullptr);
+    // The Ended is due, but the mock goes away before the loop runs. The
+    // descriptor stays with the test.
+    ASSERT_GE(sd_event_source_set_time(mockupResponder->issuTimerSource, 0), 0);
+    mockupResponder->sockFd = -1;
+    mockupResponder.reset();
+
+    sd_event* loop = static_cast<sdeventplus::Event&>(event).get();
+    for (int i = 0; i < 3; i++)
+    {
+        ASSERT_GE(sd_event_run(loop, 0), 0);
+    }
+    EXPECT_EQ(sp.drain(), 0);
 }

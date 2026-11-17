@@ -21,6 +21,7 @@
 #include "device-capability-discovery.h"
 #include "device-configuration.h"
 #include "diagnostics.h"
+#include "firmware-utils.h"
 #include "network-ports.h"
 #include "platform-environmental.h"
 #include "powersmoothing-powerprofile-api-v2.h"
@@ -37,6 +38,10 @@
 #include <optional>
 #include <queue>
 #include <string_view>
+
+// <linux/mctp.h> is left to the sources: it pulls in <linux/if.h>, which
+// clashes with <net/if.h> when included first.
+struct sockaddr_mctp;
 
 namespace MockupResponder
 {
@@ -550,6 +555,73 @@ class MockupResponder
         uint8_t dest, bool ackr,
         const std::vector<nsm_enforced_power_limit_record>& records);
 
+    /** Type 6, event ID 0x02 -- ISSU State Change Event (NSM Type 6
+     *  Firmware 0.53). eid: destination, the endpoint nsmd receives events
+     *  on, not the mock's own EID; 0 selects the registered event receiver.
+     *  transition: 0 Starting, 1 Ended; components: (classification,
+     *  identifier, index) parent identities. */
+    void sendIssuStateChangeEvent(
+        uint8_t eid, bool ackr, uint8_t transition, uint32_t operationId,
+        const std::vector<std::tuple<uint16_t, uint16_t, uint8_t>>& components);
+
+    /** Simulates one live activation: Starting now, the matching Ended
+     *  after endedDelaySeconds (0 = no Ended, lets the nsmd safety timer
+     *  close the window). A cycle with no destination (eid 0 and no
+     *  registered receiver), a zero operationId or an invalid component
+     *  count sends nothing, arms no timer and leaves a pending cycle as it
+     *  is. */
+    void startIssuActivationCycle(
+        uint8_t eid, uint32_t operationId, uint32_t endedDelaySeconds,
+        const std::vector<std::tuple<uint16_t, uint16_t, uint8_t>>& components);
+
+    /** Timer callback target of startIssuActivationCycle: sends the Ended. */
+    void sendIssuCycleEnded();
+
+    /** One subcomponent of the simulated ISSU inventory (command 0xA):
+     *  identifier, identifier index, ISSU capability, ISSU compatibility
+     *  version, digest size, digest encoded with its exact length (B = 1,
+     *  no padding). */
+    using IssuSubcomponentEntry =
+        std::tuple<uint16_t, uint8_t, uint8_t, uint8_t, uint16_t, bool>;
+
+    /** Faults of the command 0xA answer (--> setIssuSubcomponentFault) */
+    enum class IssuSubcomponentFault : uint8_t
+    {
+        None = 0,
+        NoResponse = 1,      //!< the request is not answered
+        WrongCount = 2,      //!< Subcomponent Count is one more than sent
+        MissingLastPage = 3, //!< the last of several pages is refused
+        RepeatedToken = 4,   //!< the last of several pages repeats its token
+        Unsupported = 5,     //!< command neither advertised nor answered
+    };
+
+    /** Replace the simulated ISSU subcomponent inventory. The entries go
+     *  out in the given order, groupsPerPage per page (0 = as many as a
+     *  1 KB page holds); an empty list answers Subcomponent Count 0. Digest
+     *  byte i of the entry at position p is 0x10 + 3 * p + i. Capability
+     *  values are sent as given, so a malformed group can be simulated.
+     *  @return false (inventory unchanged) for more than 255 entries or a
+     *  digest above 64 bytes. */
+    bool setIssuSubcomponentInventory(
+        const std::vector<IssuSubcomponentEntry>& entries,
+        uint8_t groupsPerPage);
+
+    /** Back to the built-in inventory: three subcomponents on two pages. */
+    void resetIssuSubcomponentInventory();
+
+    /** Select a fault of the command 0xA answer; 0 removes it.
+     *  @return false for an unknown value. */
+    bool setIssuSubcomponentFault(uint8_t fault);
+
+    /** Report the given slot ID and firmware state (NSM Type 6, e.g. 10 =
+     *  Failed ISSU) for the slot at this position (0 = first) of every Get
+     *  RoT State Information answer. */
+    void setFirmwareSlot(uint8_t position, uint8_t slotId,
+                         uint8_t firmwareState);
+
+    /** Back to the built-in firmware slots. */
+    void clearFirmwareSlots();
+
     /** Type 4, event ID 0x01 -- Runtime IST Complete v1 (Diagnostics).
      *  Mockup hardcodes the spec-mandated event_state = 0; libnsm encoder
      *  itself takes the value as a parameter so it stays generic.
@@ -606,7 +678,22 @@ class MockupResponder
         clearScalarDataSourceHandler(const nsm_msg* requestMsg,
                                      size_t requestLen);
 
+    /** Send a message the mock originates (an event) to an endpoint. On
+     *  the AF_MCTP socket of initSocket() it is sent to the destination
+     *  address; on a demux-daemon stream socket the tag, destination EID
+     *  and message type prefix is written first. */
     int mctpSockSend(uint8_t dest, std::vector<uint8_t>& requestMsg);
+
+    /** Fill the destination address of an event on an AF_MCTP socket. */
+    static void eventDestinationAddress(uint8_t destEid,
+                                        sockaddr_mctp& destAddr);
+
+    /** Whether the descriptor is an AF_MCTP (in-kernel MCTP) socket. */
+    static bool isInKernelMctpSocket(int fd);
+
+    /** Destination EID of an event: the given one, or for 0 the event
+     *  receiver registered by Set Event Subscription (0 when none). */
+    uint8_t eventDestination(uint8_t dest) const;
 
     std::optional<std::vector<uint8_t>>
         getCurrentEnergyCountHandler(const nsm_msg* requestMsg,
@@ -796,6 +883,8 @@ class MockupResponder
 
     std::optional<std::vector<uint8_t>>
         getRotInformation(const nsm_msg* requestMsg, size_t requestLen);
+    std::optional<std::vector<uint8_t>>
+        queryIssuSubcomponentInfo(const nsm_msg* requestMsg, size_t requestLen);
     std::optional<std::vector<uint8_t>>
         irreversibleConfig(const nsm_msg* requestMsg, size_t requestLen);
     std::optional<std::vector<uint8_t>>
@@ -1016,6 +1105,33 @@ class MockupResponder
 
     // Helper to safely schedule the next timer, unreffing any prior source
     void scheduleDiagTimer(uint64_t delayUsec);
+
+    // ISSU activation cycle (--> startIssuActivationCycle): the Ended of the
+    // pending operation is sent when this timer fires
+    sd_event_source* issuTimerSource = nullptr;
+    uint8_t issuCycleDest = 0;
+    uint32_t issuCycleOperationId = 0;
+    std::vector<std::tuple<uint16_t, uint16_t, uint8_t>> issuCycleComponents;
+
+    // Simulated ISSU subcomponent inventory (command 0xA): the groups in
+    // device order and the index of the first group of each page. Page n
+    // is requested with sequence token n.
+    std::vector<struct nsm_issu_subcomponent_group> issuSubcomponents;
+    std::vector<size_t> issuSubcomponentPageStarts;
+    IssuSubcomponentFault issuSubcomponentFault = IssuSubcomponentFault::None;
+
+    /** Fill page pageIndex of the simulated inventory. */
+    void buildIssuSubcomponentPage(
+        size_t pageIndex, const std::vector<size_t>& pageStarts,
+        struct nsm_issu_subcomponent_info_page& page) const;
+
+    // Slot ID and firmware state by slot position (--> setFirmwareSlot)
+    std::map<uint8_t, std::pair<uint8_t, uint8_t>> firmwareSlots;
+
+    /** Apply the slot overrides to a Get RoT State Information answer
+     *  before it is encoded. */
+    void applyFirmwareSlots(
+        struct nsm_firmware_erot_state_info_resp& resp) const;
 };
 
 } // namespace MockupResponder

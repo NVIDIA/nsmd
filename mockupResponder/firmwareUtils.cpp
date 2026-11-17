@@ -24,6 +24,9 @@
 #include <mockupResponder.hpp>
 #include <phosphor-logging/lg2.hpp>
 
+#include <algorithm>
+#include <utility>
+
 namespace MockupResponder
 {
 
@@ -151,6 +154,7 @@ std::optional<std::vector<uint8_t>>
         fq_resp.slot_info[1].firmware_state = 1;
         fq_resp.slot_info[1].security_version_number = 1;
         fq_resp.slot_info[1].signing_key_index = 1;
+        applyFirmwareSlots(fq_resp);
         rc = encode_nsm_query_get_erot_state_parameters_resp(
             requestMsg->hdr.instance_id, NSM_SUCCESS, reason_code, &fq_resp,
             responseMsg);
@@ -205,6 +209,7 @@ std::optional<std::vector<uint8_t>>
         fq_resp.slot_info[1].security_version_number = 1;
         fq_resp.slot_info[1].signing_key_index = 1;
 
+        applyFirmwareSlots(fq_resp);
         rc = encode_nsm_query_get_erot_state_parameters_resp(
             requestMsg->hdr.instance_id, NSM_SUCCESS, reason_code, &fq_resp,
             responseMsg);
@@ -259,6 +264,7 @@ std::optional<std::vector<uint8_t>>
         fq_resp.slot_info[1].security_version_number = 1;
         fq_resp.slot_info[1].signing_key_index = 1;
 
+        applyFirmwareSlots(fq_resp);
         rc = encode_nsm_query_get_erot_state_parameters_resp(
             requestMsg->hdr.instance_id, NSM_SUCCESS, reason_code, &fq_resp,
             responseMsg);
@@ -313,6 +319,7 @@ std::optional<std::vector<uint8_t>>
         fq_resp.slot_info[1].firmware_state = 0x54;
         fq_resp.slot_info[1].security_version_number = 0x5556;
         fq_resp.slot_info[1].signing_key_index = 0x5758;
+        applyFirmwareSlots(fq_resp);
         rc = encode_nsm_query_get_erot_state_parameters_resp(
             requestMsg->hdr.instance_id, NSM_SUCCESS, reason_code, &fq_resp,
             responseMsg);
@@ -328,6 +335,285 @@ std::optional<std::vector<uint8_t>>
         return std::nullopt;
     }
 
+    return response;
+}
+
+namespace
+{
+
+/** @brief Fill one subcomponent group of the simulated ISSU inventory with a
+ *  deterministic digest (byte i = seed + i). */
+static void fillIssuSubcomponentGroup(struct nsm_issu_subcomponent_group& group,
+                                      uint16_t identifier, uint8_t index,
+                                      uint8_t capability, uint8_t version,
+                                      uint16_t digestSize, bool exactLength,
+                                      uint8_t seed)
+{
+    group = {};
+    group.identifier = identifier;
+    group.identifier_index = index;
+    group.issu_capability = capability;
+    group.issu_compatibility_version = version;
+    group.digest_size = digestSize;
+    group.digest_exact_length = exactLength;
+    for (uint16_t i = 0; i < digestSize; i++)
+    {
+        group.digest[i] = static_cast<uint8_t>(seed + i);
+    }
+}
+
+} // namespace
+
+void MockupResponder::setFirmwareSlot(uint8_t position, uint8_t slotId,
+                                      uint8_t firmwareState)
+{
+    firmwareSlots[position] = {slotId, firmwareState};
+    lg2::info(
+        "MockupResponder: firmware slot at position {POSITION} reports slot ID {SLOT}, state {STATE}",
+        "POSITION", position, "SLOT", slotId, "STATE", firmwareState);
+}
+
+void MockupResponder::clearFirmwareSlots()
+{
+    firmwareSlots.clear();
+    lg2::info("MockupResponder: built-in firmware slots");
+}
+
+void MockupResponder::applyFirmwareSlots(
+    struct nsm_firmware_erot_state_info_resp& resp) const
+{
+    for (const auto& [position, slot] : firmwareSlots)
+    {
+        if (resp.slot_info != nullptr &&
+            position < resp.fq_resp_hdr.firmware_slot_count)
+        {
+            resp.slot_info[position].slot_id = slot.first;
+            resp.slot_info[position].firmware_state = slot.second;
+        }
+    }
+}
+
+void MockupResponder::resetIssuSubcomponentInventory()
+{
+    // Three subcomponents on two pages, so that the paginated path of nsmd
+    // is exercised: a 48-byte digest encoded B = 0 / Length = 6 (16 bytes
+    // of zero padding), one encoded B = 1 / Length = 48, and on page 2 the
+    // identifier of the first group again with another index.
+    issuSubcomponents.assign(3, {});
+    fillIssuSubcomponentGroup(issuSubcomponents[0], 0xC001, 0, NSM_ISSU_CAPABLE,
+                              1, 48, false, 0x10);
+    fillIssuSubcomponentGroup(issuSubcomponents[1], 0xC002, 0,
+                              NSM_ISSU_NOT_CAPABLE, 1, 48, true, 0x40);
+    fillIssuSubcomponentGroup(issuSubcomponents[2], 0xC001, 1, NSM_ISSU_CAPABLE,
+                              2, 32, false, 0x80);
+    issuSubcomponentPageStarts = {0, 2};
+}
+
+void MockupResponder::buildIssuSubcomponentPage(
+    size_t pageIndex, const std::vector<size_t>& pageStarts,
+    struct nsm_issu_subcomponent_info_page& page) const
+{
+    page = {};
+    const size_t first = pageStarts[pageIndex];
+    const bool lastPage = pageIndex + 1 == pageStarts.size();
+    const size_t end = lastPage ? issuSubcomponents.size()
+                                : pageStarts[pageIndex + 1];
+    if (pageIndex == 0)
+    {
+        page.has_count = true;
+        page.subcomponent_count =
+            static_cast<uint8_t>(issuSubcomponents.size());
+    }
+    page.group_count = static_cast<uint8_t>(end - first);
+    std::copy(issuSubcomponents.begin() + first,
+              issuSubcomponents.begin() + end, page.groups);
+    // Page n is requested with token n; 0 marks the final page
+    page.sequence_token = lastPage ? 0 : static_cast<uint32_t>(pageIndex + 1);
+}
+
+bool MockupResponder::setIssuSubcomponentInventory(
+    const std::vector<IssuSubcomponentEntry>& entries, uint8_t groupsPerPage)
+{
+    if (entries.size() > UINT8_MAX)
+    {
+        lg2::error("MockupResponder: {N} ISSU subcomponents, at most 255", "N",
+                   entries.size());
+        return false;
+    }
+    std::vector<struct nsm_issu_subcomponent_group> groups(entries.size());
+    for (size_t i = 0; i < entries.size(); i++)
+    {
+        const auto& [identifier, index, capability, version, digestSize,
+                     exactLength] = entries[i];
+        if (digestSize > NSM_ISSU_SUBCOMPONENT_DIGEST_MAX_SIZE)
+        {
+            lg2::error(
+                "MockupResponder: ISSU subcomponent {N} has a {SIZE} byte digest, at most 64",
+                "N", i, "SIZE", digestSize);
+            return false;
+        }
+        fillIssuSubcomponentGroup(groups[i], identifier, index, capability,
+                                  version, digestSize, exactLength,
+                                  static_cast<uint8_t>(0x10 + 3 * i));
+    }
+
+    // Lay the groups out on pages: each page takes groupsPerPage groups, or
+    // as many as its 1 KB of aggregate data holds
+    const auto previous = std::exchange(issuSubcomponents, std::move(groups));
+    const size_t limit =
+        groupsPerPage == 0
+            ? size_t{NSM_ISSU_SUBCOMPONENT_MAX_GROUPS_PER_PAGE}
+            : std::min<size_t>(groupsPerPage,
+                               NSM_ISSU_SUBCOMPONENT_MAX_GROUPS_PER_PAGE);
+    std::vector<uint8_t> buffer(
+        sizeof(nsm_msg_hdr) + NSM_PAGINATED_AGGREGATE_MAX_PAGE_SIZE, 0);
+    std::vector<size_t> pageStarts{0};
+    size_t next = 0;
+    while (next < issuSubcomponents.size())
+    {
+        size_t count = std::min(limit, issuSubcomponents.size() - next);
+        for (; count > 0; count--)
+        {
+            // Trial encoding of the page with one more page behind it
+            std::vector<size_t> trial(pageStarts);
+            trial.push_back(next + count);
+            struct nsm_issu_subcomponent_info_page page;
+            buildIssuSubcomponentPage(pageStarts.size() - 1, trial, page);
+            size_t msgLen = buffer.size();
+            if (encode_nsm_query_issu_subcomponent_info_resp(
+                    0, NSM_SUCCESS, ERR_NULL, &page,
+                    reinterpret_cast<nsm_msg*>(buffer.data()),
+                    &msgLen) == NSM_SW_SUCCESS)
+            {
+                break;
+            }
+        }
+        if (count == 0)
+        {
+            lg2::error(
+                "MockupResponder: ISSU subcomponent {N} does not fit a page",
+                "N", next);
+            issuSubcomponents = previous;
+            return false;
+        }
+        next += count;
+        if (next < issuSubcomponents.size())
+        {
+            pageStarts.push_back(next);
+        }
+    }
+    issuSubcomponentPageStarts = std::move(pageStarts);
+    lg2::info(
+        "MockupResponder: ISSU subcomponent inventory of {N} groups on {PAGES} pages",
+        "N", issuSubcomponents.size(), "PAGES",
+        issuSubcomponentPageStarts.size());
+    return true;
+}
+
+bool MockupResponder::setIssuSubcomponentFault(uint8_t fault)
+{
+    if (fault > static_cast<uint8_t>(IssuSubcomponentFault::Unsupported))
+    {
+        return false;
+    }
+    issuSubcomponentFault = static_cast<IssuSubcomponentFault>(fault);
+    lg2::info("MockupResponder: ISSU subcomponent fault {FAULT}", "FAULT",
+              fault);
+    return true;
+}
+
+/** @brief Query ISSU Subcomponent Information v1 (NSM Type 6, command 0xA).
+ *
+ *  Answers with the simulated inventory for any parent with classification
+ *  0x000A: page n of it for sequence token n, the count record on page 1
+ *  and the zero token on the last page. Any other classification or token
+ *  is an unsupported argument. The inventory is the built-in one of
+ *  resetIssuSubcomponentInventory() until setIssuSubcomponentInventory()
+ *  replaces it; setIssuSubcomponentFault() spoils the answer.
+ */
+std::optional<std::vector<uint8_t>>
+    MockupResponder::queryIssuSubcomponentInfo(const nsm_msg* requestMsg,
+                                               size_t requestLen)
+{
+    if (issuSubcomponentFault == IssuSubcomponentFault::Unsupported)
+    {
+        return unsupportedCommandHandler(requestMsg, requestLen);
+    }
+    if (issuSubcomponentFault == IssuSubcomponentFault::NoResponse)
+    {
+        return std::nullopt;
+    }
+
+    struct nsm_firmware_issu_subcomponent_info_req fq_req = {};
+    auto rc = decode_nsm_query_issu_subcomponent_info_req(requestMsg,
+                                                          requestLen, &fq_req);
+    if (rc != NSM_SW_SUCCESS)
+    {
+        lg2::error(
+            "decode_nsm_query_issu_subcomponent_info_req failed: rc={RC}", "RC",
+            rc);
+        return std::nullopt;
+    }
+
+    static constexpr uint16_t issuParentClassification = 0x000A;
+
+    if (issuSubcomponentPageStarts.empty())
+    {
+        resetIssuSubcomponentInventory();
+    }
+    const size_t pages = issuSubcomponentPageStarts.size();
+    const bool lastOfSeveral = pages > 1 && fq_req.sequence_token == pages - 1;
+
+    uint8_t cc = NSM_SUCCESS;
+    uint16_t reason_code = ERR_NULL;
+    struct nsm_issu_subcomponent_info_page page = {};
+
+    if (fq_req.component_classification != issuParentClassification)
+    {
+        // Invalid parent tuple: unsupported argument
+        cc = NSM_ERR_INVALID_DATA;
+    }
+    else if (fq_req.sequence_token >= pages)
+    {
+        // Unknown sequence token: the requester must restart at token 0
+        cc = NSM_ERR_INVALID_DATA;
+    }
+    else if (lastOfSeveral &&
+             issuSubcomponentFault == IssuSubcomponentFault::MissingLastPage)
+    {
+        cc = NSM_ERR_INVALID_DATA;
+    }
+    else
+    {
+        buildIssuSubcomponentPage(fq_req.sequence_token,
+                                  issuSubcomponentPageStarts, page);
+        if (page.has_count &&
+            issuSubcomponentFault == IssuSubcomponentFault::WrongCount)
+        {
+            page.subcomponent_count++;
+        }
+        if (lastOfSeveral &&
+            issuSubcomponentFault == IssuSubcomponentFault::RepeatedToken)
+        {
+            page.sequence_token = fq_req.sequence_token;
+        }
+    }
+
+    std::vector<uint8_t> response(
+        sizeof(nsm_msg_hdr) + NSM_PAGINATED_AGGREGATE_MAX_PAGE_SIZE, 0);
+    auto responseMsg = reinterpret_cast<nsm_msg*>(response.data());
+    size_t msgLen = response.size();
+    rc = encode_nsm_query_issu_subcomponent_info_resp(
+        requestMsg->hdr.instance_id, cc, reason_code, &page, responseMsg,
+        &msgLen);
+    if (rc != NSM_SW_SUCCESS)
+    {
+        lg2::error(
+            "encode_nsm_query_issu_subcomponent_info_resp failed: rc={RC}",
+            "RC", rc);
+        return std::nullopt;
+    }
+    response.resize(msgLen);
     return response;
 }
 

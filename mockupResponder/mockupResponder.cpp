@@ -148,6 +148,7 @@ std::unordered_map<uint8_t, EventSource>
          std::vector<uint64_t>{
              NSM_DIAG_GET_SYSTEM_CONFIG_EVENT, NSM_DIAG_GET_TID_CONFIG_EVENT,
              NSM_DIAG_SET_TEST_RESULT_EVENT, NSM_DIAG_SET_FLOW_CONTROL_EVENT}},
+        {NSM_TYPE_FIRMWARE, std::vector<uint64_t>{NSM_ISSU_STATE_CHANGE_EVENT}},
 };
 
 MockupResponder::MockupResponder(bool verbose, sdeventplus::Event& event,
@@ -265,6 +266,41 @@ MockupResponder::MockupResponder(bool verbose, sdeventplus::Event& event,
                                            {{tag, true, milliwatts}});
     });
 
+    iface->register_method(
+        "genIssuStateChangeEvent",
+        [&](uint8_t eid, bool ackr, uint8_t transition, uint32_t operationId,
+            std::vector<std::tuple<uint16_t, uint16_t, uint8_t>> components) {
+        sendIssuStateChangeEvent(eid, ackr, transition, operationId,
+                                 components);
+    });
+
+    iface->register_method(
+        "genIssuActivationCycle",
+        [&](uint8_t eid, uint32_t operationId, uint32_t endedDelaySeconds,
+            std::vector<std::tuple<uint16_t, uint16_t, uint8_t>> components) {
+        startIssuActivationCycle(eid, operationId, endedDelaySeconds,
+                                 components);
+    });
+
+    // Knobs of the simulated firmware (NSM Type 6) answers
+    iface->register_method(
+        "setIssuSubcomponentInventory",
+        [&](std::vector<IssuSubcomponentEntry> entries, uint8_t groupsPerPage) {
+        return setIssuSubcomponentInventory(entries, groupsPerPage);
+    });
+    iface->register_method("resetIssuSubcomponentInventory",
+                           [&]() { resetIssuSubcomponentInventory(); });
+    iface->register_method("setIssuSubcomponentFault", [&](uint8_t fault) {
+        return setIssuSubcomponentFault(fault);
+    });
+    iface->register_method(
+        "setFirmwareSlot",
+        [&](uint8_t position, uint8_t slotId, uint8_t firmwareState) {
+        setFirmwareSlot(position, slotId, firmwareState);
+    });
+    iface->register_method("clearFirmwareSlots",
+                           [&]() { clearFirmwareSlots(); });
+
     iface->register_method("genRuntimeISTCompleteEvent",
                            [&](uint8_t eid, bool ackr,
                                std::string gpu_identifier, uint64_t timestamp,
@@ -350,6 +386,11 @@ MockupResponder::~MockupResponder()
     {
         sd_event_source_unref(diagTimerSource);
         diagTimerSource = nullptr;
+    }
+    if (issuTimerSource != nullptr)
+    {
+        sd_event_source_unref(issuTimerSource);
+        issuTimerSource = nullptr;
     }
 
     io.reset();
@@ -486,7 +527,10 @@ int MockupResponder::initSocket()
         if (longRunningEvent)
         {
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
-            auto eid = requestMsg[1];
+            // The requester is the sender of the message: on this AF_MCTP
+            // socket the buffer starts with the NSM header, not with an
+            // EID
+            auto eid = addr.smctp_addr.s_addr;
             auto rc = mctpSockSend(eid, *longRunningEvent);
             if (rc != NSM_SUCCESS)
             {
@@ -932,6 +976,8 @@ std::optional<Response>
             {
                 case NSM_FW_GET_EROT_STATE_INFORMATION:
                     return getRotInformation(request, requestLen);
+                case NSM_FW_QUERY_ISSU_SUBCOMPONENT_INFORMATION:
+                    return queryIssuSubcomponentInfo(request, requestLen);
                 case NSM_FW_IRREVERSABLE_CONFIGURATION:
                     return irreversibleConfig(request, requestLen);
                 case NSM_FW_IMAGE_COPY_CONTROL:
@@ -1187,17 +1233,18 @@ std::optional<std::vector<uint8_t>>
                    NSM_GET_DEVICE_MODE_SETTINGS_V2, NSM_SET_DEVICE_CONFIG_V2,
                    NSM_GET_DEVICE_CONFIG_V2}},
                  {6,
-                  {1, 2, 3, 4, 5, 6, NSM_FW_DOT_CAK_INSTALL,
-                   NSM_FW_DOT_CAK_BYPASS, NSM_FW_DOT_LOCK,
-                   NSM_FW_DOT_UNLOCK_CHALLENGE, NSM_FW_DOT_UNLOCK,
-                   NSM_FW_DOT_CAK_ROTATE, NSM_FW_DOT_GET_INFO,
-                   NSM_FW_DOT_GET_STATUS}},
+                  {1, 2, 3, 4, 5, 6, NSM_FW_QUERY_ISSU_SUBCOMPONENT_INFORMATION,
+                   NSM_FW_DOT_CAK_INSTALL, NSM_FW_DOT_CAK_BYPASS,
+                   NSM_FW_DOT_LOCK, NSM_FW_DOT_UNLOCK_CHALLENGE,
+                   NSM_FW_DOT_UNLOCK, NSM_FW_DOT_CAK_ROTATE,
+                   NSM_FW_DOT_GET_INFO, NSM_FW_DOT_GET_STATUS}},
              }},
             {NSM_DEV_ID_EROT,
              {
                  {0, {0, 1, 2, 9, NSM_GET_DEVICE_CAPABILITIES_V2}},
                  {6,
                   {NSM_FW_GET_EROT_STATE_INFORMATION,
+                   NSM_FW_QUERY_ISSU_SUBCOMPONENT_INFORMATION,
                    NSM_FW_IRREVERSABLE_CONFIGURATION,
                    NSM_FW_QUERY_CODE_AUTH_KEY_PERM,
                    NSM_FW_UPDATE_CODE_AUTH_KEY_PERM,
@@ -1262,16 +1309,24 @@ std::optional<std::vector<uint8_t>>
                  {5, {}},
                  {6,
                   {NSM_FW_GET_EROT_STATE_INFORMATION,
+                   NSM_FW_QUERY_ISSU_SUBCOMPONENT_INFORMATION,
                    NSM_FW_IRREVERSABLE_CONFIGURATION,
                    NSM_FW_QUERY_CODE_AUTH_KEY_PERM,
                    NSM_FW_UPDATE_CODE_AUTH_KEY_PERM,
                    NSM_FW_QUERY_MIN_SECURITY_VERSION_NUMBER,
                    NSM_FW_UPDATE_MIN_SECURITY_VERSION_NUMBER,
-                   NSM_FW_SET_ROT_PROPERTY, NSM_FW_IMAGE_COPY_CONTROL,
-                   NSM_FW_DOT_GET_INFO, NSM_FW_DOT_CAK_INSTALL, NSM_FW_DOT_LOCK,
-                   NSM_FW_DOT_UNLOCK, NSM_FW_DOT_CAK_ROTATE, NSM_FW_DOT_DISABLE,
-                   NSM_FW_DOT_OVERRIDE, NSM_FW_DOT_UNLOCK_CHALLENGE,
-                   NSM_FW_DOT_RECOVERY, NSM_FW_DOT_CAK_BYPASS,
+                   NSM_FW_SET_ROT_PROPERTY,
+                   NSM_FW_IMAGE_COPY_CONTROL,
+                   NSM_FW_DOT_GET_INFO,
+                   NSM_FW_DOT_CAK_INSTALL,
+                   NSM_FW_DOT_LOCK,
+                   NSM_FW_DOT_UNLOCK,
+                   NSM_FW_DOT_CAK_ROTATE,
+                   NSM_FW_DOT_DISABLE,
+                   NSM_FW_DOT_OVERRIDE,
+                   NSM_FW_DOT_UNLOCK_CHALLENGE,
+                   NSM_FW_DOT_RECOVERY,
+                   NSM_FW_DOT_CAK_BYPASS,
                    NSM_FW_DOT_GET_STATUS}},
              }},
         };
@@ -1279,6 +1334,13 @@ std::optional<std::vector<uint8_t>>
     bitfield8_t commandCodes[SUPPORTED_COMMAND_CODE_DATA_SIZE] = {0};
     for (auto command : supportedCommands[mockDeviceType][nvidiaMsgType])
     {
+        if (nvidiaMsgType == NSM_TYPE_FIRMWARE &&
+            command == NSM_FW_QUERY_ISSU_SUBCOMPONENT_INFORMATION &&
+            issuSubcomponentFault == IssuSubcomponentFault::Unsupported)
+        {
+            // --> setIssuSubcomponentFault: the command is not advertised
+            continue;
+        }
         commandCodes[command / 8].byte |= 1 << (command % 8);
     }
     uint8_t cc = NSM_SUCCESS;
@@ -3162,10 +3224,14 @@ std::optional<std::vector<uint8_t>>
     Response response(
         sizeof(nsm_msg_hdr) + sizeof(nsm_get_event_subscription_resp), 0);
     auto responseMsg = reinterpret_cast<nsm_msg*>(response.data());
-    rc = encode_nsm_get_event_subscription_resp(
-        requestMsg->hdr.instance_id,
-        eventReceiverEid == 0 ? NSM_ERROR : NSM_SUCCESS, ERR_NULL,
-        eventReceiverEid, responseMsg);
+    // No receiver registered yet is answered with success and receiver EID
+    // 0: nsmd then sees a receiver other than itself and sends Set Event
+    // Subscription. An error completion code in this full-length response
+    // failed nsmd's decode, so it never registered and the mock never
+    // learned the receiver its events default to.
+    rc = encode_nsm_get_event_subscription_resp(requestMsg->hdr.instance_id,
+                                                NSM_SUCCESS, ERR_NULL,
+                                                eventReceiverEid, responseMsg);
     assert(rc == NSM_SUCCESS);
 
     return response;
@@ -4505,6 +4571,26 @@ void Logger(bool verbose, const char* msg, const T& data)
     }
 }
 
+void MockupResponder::eventDestinationAddress(uint8_t destEid,
+                                              sockaddr_mctp& destAddr)
+{
+    destAddr = {};
+    destAddr.smctp_family = AF_MCTP;
+    destAddr.smctp_network = MCTP_NET_ANY;
+    destAddr.smctp_addr.s_addr = destEid;
+    destAddr.smctp_type = MCTP_MSG_TYPE_VDM;
+    // An event is a request of the mock: the kernel allocates the tag
+    destAddr.smctp_tag = MCTP_TAG_OWNER;
+}
+
+bool MockupResponder::isInKernelMctpSocket(int fd)
+{
+    int domain = 0;
+    socklen_t length = sizeof(domain);
+    return getsockopt(fd, SOL_SOCKET, SO_DOMAIN, &domain, &length) == 0 &&
+           domain == AF_MCTP;
+}
+
 int MockupResponder::mctpSockSend(uint8_t destEid,
                                   std::vector<uint8_t>& requestMsg)
 {
@@ -4514,6 +4600,32 @@ int MockupResponder::mctpSockSend(uint8_t destEid,
         return NSM_ERROR;
     }
 
+    if (isInKernelMctpSocket(sockFd))
+    {
+        // initSocket() binds an AF_MCTP datagram socket: the message goes
+        // out with a destination address and without the demux-daemon
+        // prefix, as the response path of the receive callback does.
+        sockaddr_mctp destAddr;
+        eventDestinationAddress(destEid, destAddr);
+        if (verbose)
+        {
+            utils::printBuffer(utils::Tx, requestMsg, destAddr.smctp_tag,
+                               destEid);
+        }
+        auto rc = sendto(sockFd, requestMsg.data(), requestMsg.size(), 0,
+                         reinterpret_cast<struct sockaddr*>(&destAddr),
+                         sizeof(destAddr));
+        if (rc < 0)
+        {
+            lg2::error("sendto system call failed for EID={EID}, errno={ERRNO}",
+                       "EID", destEid, "ERRNO", errno);
+            return NSM_ERROR;
+        }
+        return NSM_SUCCESS;
+    }
+
+    // Stream socket of the MCTP demux daemon: tag, destination EID and
+    // message type precede the message
     msghdr msg{};
     iovec iov[2]{};
 
@@ -4543,6 +4655,13 @@ int MockupResponder::mctpSockSend(uint8_t destEid,
     }
 
     return NSM_SUCCESS;
+}
+
+uint8_t MockupResponder::eventDestination(uint8_t dest) const
+{
+    // EID 0 is the MCTP null EID: it selects the event receiver nsmd
+    // registered with Set Event Subscription
+    return dest != 0 ? dest : eventReceiverEid;
 }
 
 void MockupResponder::sendRediscoveryEvent(uint8_t dest, bool ackr)
@@ -4658,6 +4777,140 @@ void MockupResponder::sendEnforcedPowerLimitChangedEvent(
     {
         lg2::error("mctpSockSend() failed, rc={RC}", "RC", rc);
     }
+}
+
+void MockupResponder::sendIssuStateChangeEvent(
+    uint8_t dest, bool ackr, uint8_t transition, uint32_t operationId,
+    const std::vector<std::tuple<uint16_t, uint16_t, uint8_t>>& components)
+{
+    dest = eventDestination(dest);
+    if (dest == 0)
+    {
+        lg2::error(
+            "sendIssuStateChangeEvent: no destination given and no event receiver registered (Set Event Subscription)");
+        return;
+    }
+    if (verbose)
+    {
+        lg2::info(
+            "sendIssuStateChangeEvent dest eid={EID} transition={TRANSITION} operationId={OPID} components={COUNT}",
+            "EID", dest, "TRANSITION", transition, "OPID", operationId, "COUNT",
+            components.size());
+    }
+    if (components.empty() || components.size() > NSM_ISSU_EVENT_MAX_COMPONENTS)
+    {
+        lg2::error("sendIssuStateChangeEvent: component count {COUNT} invalid",
+                   "COUNT", components.size());
+        return;
+    }
+
+    // The event carries each identity once, sorted by classification,
+    // identifier, index: the order of the tuples
+    auto sorted = components;
+    std::ranges::sort(sorted);
+    const auto repeated = std::ranges::unique(sorted);
+    sorted.erase(repeated.begin(), repeated.end());
+
+    std::vector<nsm_issu_component_identity> identities;
+    identities.reserve(sorted.size());
+    for (const auto& [classification, identifier, index] : sorted)
+    {
+        identities.push_back({classification, identifier, index});
+    }
+
+    uint8_t instanceId = 23;
+    std::vector<uint8_t> eventMsg(sizeof(nsm_msg_hdr) + NSM_EVENT_MIN_LEN +
+                                  NSM_ISSU_STATE_CHANGE_EVENT_FIXED_LEN +
+                                  identities.size() *
+                                      sizeof(nsm_issu_component_identity));
+    auto msg = reinterpret_cast<nsm_msg*>(eventMsg.data());
+    auto rc = encode_nsm_issu_state_change_event(
+        instanceId, ackr, transition, operationId,
+        static_cast<uint8_t>(identities.size()), identities.data(), msg);
+    if (rc != NSM_SUCCESS)
+    {
+        lg2::error("sendIssuStateChangeEvent: encode failed, rc={RC}", "RC",
+                   rc);
+        return;
+    }
+
+    rc = mctpSockSend(dest, eventMsg);
+    if (rc != NSM_SUCCESS)
+    {
+        lg2::error("mctpSockSend() failed, rc={RC}", "RC", rc);
+    }
+}
+
+static int issuCycleTimerCb(sd_event_source* /*s*/, uint64_t /*usec*/,
+                            void* userdata)
+{
+    auto* self = static_cast<MockupResponder*>(userdata);
+    self->sendIssuCycleEnded();
+    return 0;
+}
+
+void MockupResponder::startIssuActivationCycle(
+    uint8_t dest, uint32_t operationId, uint32_t endedDelaySeconds,
+    const std::vector<std::tuple<uint16_t, uint16_t, uint8_t>>& components)
+{
+    // A cycle that cannot send its Starting is rejected as a whole, before
+    // the pending cycle is touched: the Ended of that one is still sent, and
+    // no timer is armed for an Ended without a Starting
+    if (operationId == 0 || components.empty() ||
+        components.size() > NSM_ISSU_EVENT_MAX_COMPONENTS)
+    {
+        lg2::error(
+            "startIssuActivationCycle: operation {OPID} with {COUNT} components rejected",
+            "OPID", operationId, "COUNT", components.size());
+        return;
+    }
+    // Resolved once: the Ended goes where the Starting went, also when the
+    // registered receiver changes in between
+    dest = eventDestination(dest);
+    if (dest == 0)
+    {
+        lg2::error(
+            "startIssuActivationCycle: no destination given and no event receiver registered (Set Event Subscription)");
+        return;
+    }
+    if (issuTimerSource)
+    {
+        lg2::warning(
+            "startIssuActivationCycle: cancelling the pending Ended of operation {OPID}",
+            "OPID", issuCycleOperationId);
+        sd_event_source_unref(issuTimerSource);
+        issuTimerSource = nullptr;
+    }
+    issuCycleDest = dest;
+    issuCycleOperationId = operationId;
+    issuCycleComponents = components;
+
+    // The device requests an acknowledgement for both events
+    sendIssuStateChangeEvent(dest, true, NSM_ISSU_TRANSITION_STARTING,
+                             operationId, components);
+    if (endedDelaySeconds == 0)
+    {
+        lg2::info(
+            "startIssuActivationCycle: no Ended scheduled for operation {OPID}, the nsmd safety timer closes the window",
+            "OPID", operationId);
+        return;
+    }
+    uint64_t now = 0;
+    sd_event_now(event.get(), CLOCK_MONOTONIC, &now);
+    sd_event_add_time(event.get(), &issuTimerSource, CLOCK_MONOTONIC,
+                      now + static_cast<uint64_t>(endedDelaySeconds) * 1000000,
+                      0, issuCycleTimerCb, this);
+}
+
+void MockupResponder::sendIssuCycleEnded()
+{
+    if (issuTimerSource)
+    {
+        sd_event_source_unref(issuTimerSource);
+        issuTimerSource = nullptr;
+    }
+    sendIssuStateChangeEvent(issuCycleDest, true, NSM_ISSU_TRANSITION_ENDED,
+                             issuCycleOperationId, issuCycleComponents);
 }
 
 void MockupResponder::sendRuntimeISTCompleteEvent(
