@@ -46,7 +46,7 @@ DriverStateType toDriverStateType(enum8 driverState)
 // "/xyz/openbmc_project/inventory/system/processors/GPU_1"). The path
 // cannot be taken from the entity-manager association (it points at a
 // different inventory tree). The derivation anchor and base path are both
-// configurable via the entity-manager NSM_GPU_SWInventory stanza so that
+// configurable via the GPUSWInventory feature params so that
 // non-B40 platforms (for example strata, which hangs the accelerators
 // under /xyz/openbmc_project/inventory/system/accelerator/) can reuse the
 // sensor without a code change.
@@ -56,7 +56,7 @@ std::optional<std::string>
 {
     // An empty token would match everywhere via rfind() and return a
     // zero-length instance; guard explicitly so that a mis-configured
-    // entity-manager stanza (empty DeviceNameToken) does not silently
+    // DeviceNameToken override (empty string) does not silently
     // succeed with a nonsensical path.
     if (deviceNameToken.empty())
     {

@@ -109,6 +109,37 @@ struct GPUSWInventoryBranch2Test :
                                                           pstate, msg);
         return resp;
     }
+
+    // Non-success Cmd 0x42 response (header + cc + reason code)
+    Response pstateErrorResponse(uint8_t cc)
+    {
+        Response resp(sizeof(nsm_msg_hdr) + sizeof(nsm_common_non_success_resp),
+                      0);
+        auto msg = reinterpret_cast<nsm_msg*>(resp.data());
+        [[maybe_unused]] auto rc = encode_get_pstate_resp(0, cc, ERR_NULL, 0,
+                                                          msg);
+        return resp;
+    }
+
+    // Driver already Loaded, so update() goes straight on to Cmd 0x42
+    // without a state change
+    std::shared_ptr<NsmGPUSWInventoryDriverVersionAndStatus>
+        loadedSensor(const std::string& sensorName)
+    {
+        auto sensor = createDriverSensor(sensorName);
+        sensor->updateValue(DriverLoaded, "550.54.14");
+        sensor->publishPState(PStateType::P5);
+        return sensor;
+    }
+
+    void expectPStateExchange(const Response& pstateResp,
+                              nsm_completion_codes code = NSM_SUCCESS)
+    {
+        auto resp = driverInfoResponse(NSM_SUCCESS, DriverLoaded, "550.54.14");
+        EXPECT_CALL(*gpu, sensorIO)
+            .WillOnce(mockSensorIO(resp, Response{}))
+            .WillOnce(mockSensorIO(pstateResp, code));
+    }
 };
 
 // ============================================================================
@@ -221,4 +252,149 @@ TEST_F(GPUSWInventoryBranch2Test, UpdateMetricOnSharedMemory_NoCrash)
 
     // Calling updateMetricOnSharedMemory should not crash
     EXPECT_NO_THROW(sensor->updateMetricOnSharedMemory());
+}
+
+// ============================================================================
+// handleOfflineState: everything published goes back to Unknown
+// ============================================================================
+
+TEST_F(GPUSWInventoryBranch2Test, HandleOfflineState_PublishesUnknown)
+{
+    auto sensor = loadedSensor("HGX_Driver_GPU_Br2_Offline");
+    ASSERT_NE(sensor->driverStateAndPState, nullptr);
+    sensor->publishDriverState(DriverStateType::Loaded);
+
+    sensor->handleOfflineState();
+
+    EXPECT_EQ(sensor->driverState, DriverStateUnknown);
+    EXPECT_EQ(sensor->driverVersion, "");
+    EXPECT_EQ(sensor->driverStateAndPState->driverState(),
+              DriverStateType::Unknown);
+    EXPECT_EQ(sensor->driverStateAndPState->pState(), PStateType::Unknown);
+    EXPECT_EQ(sensor->swDriverState->driverState(), DriverStateType::Unknown);
+}
+
+// ============================================================================
+// getProcessorPath: names that give no processor object
+// ============================================================================
+
+TEST_F(GPUSWInventoryBranch2Test, ProcessorPath_UnusableNames)
+{
+    auto sensor = createDriverSensor("HGX_Driver_GPU_Br2_Path");
+    EXPECT_EQ(sensor->getProcessorPath("HGX_Driver_GPU_Br2_Path"),
+              "/xyz/openbmc_project/inventory/system/processors/GPU_Br2_Path");
+    // Token absent
+    EXPECT_EQ(sensor->getProcessorPath("HGX_Driver_Br2_Path"), std::nullopt);
+    // Token with no instance after it
+    EXPECT_EQ(sensor->getProcessorPath("HGX_Driver_GPU_"), std::nullopt);
+
+    sensor->deviceNameToken.clear();
+    EXPECT_EQ(sensor->getProcessorPath("HGX_Driver_GPU_Br2_Path"),
+              std::nullopt);
+}
+
+TEST_F(GPUSWInventoryBranch2Test, Constructor_NoProcessorPath_SoftwareOnly)
+{
+    std::vector<utils::Association> associations;
+    auto sensor = std::make_shared<NsmGPUSWInventoryDriverVersionAndStatus>(
+        utils::DBusHandler::getBus(), "HGX_Driver_Br2_NoToken", associations,
+        "NSM_GPUSWInventory", "NVIDIA");
+
+    EXPECT_EQ(sensor->driverStateAndPState, nullptr);
+    ASSERT_NE(sensor->swDriverState, nullptr);
+
+    // Publishing without the processor object only updates the mirror
+    sensor->publishDriverState(DriverStateType::Loaded);
+    sensor->publishPState(PStateType::P0);
+    EXPECT_EQ(sensor->swDriverState->driverState(), DriverStateType::Loaded);
+}
+
+// ============================================================================
+// update(): Cmd 0x42 (GetPState) outcomes with the driver Loaded
+// ============================================================================
+
+TEST_F(GPUSWInventoryBranch2Test, PState_Success_PublishesPState)
+{
+    auto sensor = loadedSensor("HGX_Driver_GPU_Br2_PsOk");
+    expectPStateExchange(pstateResponse(NSM_SUCCESS, 8));
+
+    auto rc = sensor->update(std::static_pointer_cast<NsmDevice>(gpu));
+
+    EXPECT_EQ(rc.data(), NSM_SW_SUCCESS);
+    EXPECT_EQ(sensor->driverStateAndPState->pState(), PStateType::P8);
+    EXPECT_EQ(sensor->driverStateAndPState->driverState(),
+              DriverStateType::Loaded);
+    EXPECT_EQ(sensor->swDriverState->driverState(), DriverStateType::Loaded);
+}
+
+TEST_F(GPUSWInventoryBranch2Test, PState_DeviceOffline_NoCmd0x42)
+{
+    auto sensor = loadedSensor("HGX_Driver_GPU_Br2_PsOff");
+    gpu->initDeviceDiscovery();
+    ASSERT_FALSE(gpu->isOnline());
+    auto resp = driverInfoResponse(NSM_SUCCESS, DriverLoaded, "550.54.14");
+    EXPECT_CALL(*gpu, sensorIO).WillOnce(mockSensorIO(resp, Response{}));
+
+    auto rc = sensor->update(std::static_pointer_cast<NsmDevice>(gpu));
+
+    EXPECT_EQ(rc.data(), NSM_ERR_UNSUPPORTED_COMMAND_CODE);
+    EXPECT_EQ(sensor->driverStateAndPState->pState(), PStateType::Unknown);
+}
+
+TEST_F(GPUSWInventoryBranch2Test, PState_SendRecvFailure_Unknown)
+{
+    auto sensor = loadedSensor("HGX_Driver_GPU_Br2_PsIO");
+    expectPStateExchange(Response{}, NSM_ERROR);
+
+    auto rc = sensor->update(std::static_pointer_cast<NsmDevice>(gpu));
+
+    EXPECT_EQ(rc.data(), NSM_ERROR);
+    EXPECT_EQ(sensor->driverStateAndPState->pState(), PStateType::Unknown);
+    // The driver state from Cmd 0x0E is kept
+    EXPECT_EQ(sensor->driverStateAndPState->driverState(),
+              DriverStateType::Loaded);
+}
+
+TEST_F(GPUSWInventoryBranch2Test, PState_TruncatedResponse_LengthError)
+{
+    auto sensor = loadedSensor("HGX_Driver_GPU_Br2_PsLen");
+    expectPStateExchange(Response(sizeof(nsm_msg_hdr), 0));
+
+    auto rc = sensor->update(std::static_pointer_cast<NsmDevice>(gpu));
+
+    EXPECT_EQ(rc.data(), NSM_SW_ERROR_LENGTH);
+    EXPECT_EQ(sensor->driverStateAndPState->pState(), PStateType::Unknown);
+}
+
+TEST_F(GPUSWInventoryBranch2Test, PState_UnsupportedCommand_ReturnsCc)
+{
+    auto sensor = loadedSensor("HGX_Driver_GPU_Br2_PsUns");
+    expectPStateExchange(pstateErrorResponse(NSM_ERR_UNSUPPORTED_COMMAND_CODE));
+
+    auto rc = sensor->update(std::static_pointer_cast<NsmDevice>(gpu));
+
+    EXPECT_EQ(rc.data(), NSM_ERR_UNSUPPORTED_COMMAND_CODE);
+    EXPECT_EQ(sensor->driverStateAndPState->pState(), PStateType::Unknown);
+}
+
+TEST_F(GPUSWInventoryBranch2Test, PState_ErrorCc_ReturnsCc)
+{
+    auto sensor = loadedSensor("HGX_Driver_GPU_Br2_PsCc");
+    expectPStateExchange(pstateErrorResponse(NSM_ERROR));
+
+    auto rc = sensor->update(std::static_pointer_cast<NsmDevice>(gpu));
+
+    EXPECT_EQ(rc.data(), NSM_ERROR);
+    EXPECT_EQ(sensor->driverStateAndPState->pState(), PStateType::Unknown);
+}
+
+TEST_F(GPUSWInventoryBranch2Test, PState_OutOfRange_DataError)
+{
+    auto sensor = loadedSensor("HGX_Driver_GPU_Br2_PsRange");
+    expectPStateExchange(pstateResponse(NSM_SUCCESS, 16));
+
+    auto rc = sensor->update(std::static_pointer_cast<NsmDevice>(gpu));
+
+    EXPECT_EQ(rc.data(), NSM_SW_ERROR_DATA);
+    EXPECT_EQ(sensor->driverStateAndPState->pState(), PStateType::Unknown);
 }

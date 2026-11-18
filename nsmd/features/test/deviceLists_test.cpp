@@ -31,6 +31,7 @@
 #include "features/devices/hmc_erot.hpp"
 #include "features/devices/hmc_hpm_sma.hpp"
 #include "features/devices/nvswitch.hpp"
+#include "features/overrides/overrideApply.hpp"
 #include "features/paramTemplates.hpp"
 
 #include <algorithm>
@@ -255,6 +256,32 @@ TEST(DeviceListsTest, ListsAreBuiltFreshEveryTime)
     ASSERT_FALSE(a.empty());
     a[0].enabled = false;
     EXPECT_TRUE(b[0].enabled);
+}
+
+TEST(DeviceListsTest, Gpu_GPUSWInventory_AcceptsProcessorPathOverrides)
+{
+    auto features = gpuFeatures();
+    auto it = std::ranges::find_if(
+        features, [](const Feature& f) { return f.id == "GPUSWInventory"; });
+    ASSERT_NE(it, features.end());
+
+    // Declared but unset: the creator falls back to its built-in defaults
+    EXPECT_FALSE(it->params.contains("DeviceNameToken"));
+    EXPECT_FALSE(it->params.contains("ProcessorBasePath"));
+
+    std::string error;
+    EXPECT_TRUE(applyOverride(*it, "DeviceNameToken",
+                              dbus::Value{"Accelerator_"s}, error))
+        << error;
+    EXPECT_TRUE(applyOverride(
+        *it, "ProcessorBasePath",
+        dbus::Value{"/xyz/openbmc_project/inventory/system/accelerator/"s},
+        error))
+        << error;
+    EXPECT_EQ(std::get<std::string>(it->params.at("DeviceNameToken").value),
+              "Accelerator_");
+    EXPECT_FALSE(
+        applyOverride(*it, "DeviceNameToken", dbus::Value{uint64_t{1}}, error));
 }
 
 TEST(DeviceListsTest, IRoT_SkuSlotParams_HaveOneEntryPerSlot)

@@ -234,6 +234,48 @@ TEST_F(NsmGPUSWInventoryTestFixture, goodTestCreateGPUDriverSensor)
     EXPECT_EQ(std::get<2>(assocs[1]), "/xyz/openbmc_project/software");
 }
 
+// DeviceNameToken / ProcessorBasePath unset → built-in defaults
+TEST_F(NsmGPUSWInventoryTestFixture, goodTestCreateGPUDriverSensorDefaultPath)
+{
+    dbus::PropertyMap properties = {
+        {"Name", std::string("HGX_Driver_GPU_SXM_2")},
+    };
+
+    auto rc = createDriverSensor(properties);
+
+    EXPECT_EQ(rc.data(), NSM_SUCCESS);
+    auto driverSensor = lastDriverSensor();
+    ASSERT_NE(driverSensor, nullptr);
+    EXPECT_EQ(driverSensor->deviceNameToken, "GPU_");
+    EXPECT_EQ(driverSensor->processorBasePath,
+              "/xyz/openbmc_project/inventory/system/processors/");
+    EXPECT_EQ(driverSensor->getProcessorPath(driverSensor->getName()),
+              "/xyz/openbmc_project/inventory/system/processors/GPU_SXM_2");
+}
+
+// DeviceNameToken / ProcessorBasePath set → passed through to the sensor
+TEST_F(NsmGPUSWInventoryTestFixture, goodTestCreateGPUDriverSensorPathOverrides)
+{
+    dbus::PropertyMap properties = {
+        {"Name", std::string("HGX_Driver_Accelerator_2")},
+        {"DeviceNameToken", std::string("Accelerator_")},
+        {"ProcessorBasePath",
+         std::string("/xyz/openbmc_project/inventory/system/accelerator/")},
+    };
+
+    auto rc = createDriverSensor(properties);
+
+    EXPECT_EQ(rc.data(), NSM_SUCCESS);
+    auto driverSensor = lastDriverSensor();
+    ASSERT_NE(driverSensor, nullptr);
+    EXPECT_EQ(driverSensor->deviceNameToken, "Accelerator_");
+    EXPECT_EQ(driverSensor->processorBasePath,
+              "/xyz/openbmc_project/inventory/system/accelerator/");
+    EXPECT_EQ(
+        driverSensor->getProcessorPath(driverSensor->getName()),
+        "/xyz/openbmc_project/inventory/system/accelerator/Accelerator_2");
+}
+
 // No association params → no association links
 TEST_F(NsmGPUSWInventoryTestFixture, goodTestCreateGPUDriverSensorNoAssocs)
 {

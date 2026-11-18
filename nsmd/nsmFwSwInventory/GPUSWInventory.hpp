@@ -67,13 +67,13 @@ using SwDriverStateIntf =
  * Portability: the device name token used to derive the per-GPU instance
  * from the sensor's Name field, and the processor inventory base path on
  * which the DriverState and PState interfaces are hosted, are both passed
- * in at construction time. Callers read them from the entity-manager
- * NSM_GPU_SWInventory stanza (optional fields DeviceNameToken and
- * ProcessorBasePath), with fallbacks to the B40 vHMC defaults
+ * in at construction time. The GPUSWInventory feature creator reads them
+ * from the optional feature params DeviceNameToken and ProcessorBasePath,
+ * with fallbacks to the B40 vHMC defaults
  * ("GPU_" and "/xyz/openbmc_project/inventory/system/processors/").
  * This lets non-B40 platforms (for example strata, which uses
  * "/xyz/openbmc_project/inventory/system/accelerator/") reuse the sensor
- * by providing the stanza fields.
+ * by overriding those params.
  */
 class NsmGPUSWInventoryDriverVersionAndStatus : public NsmObject
 {

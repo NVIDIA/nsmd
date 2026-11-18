@@ -1239,6 +1239,39 @@ TEST_F(MockupResponderTest, testGetDriverInfoHandler)
               sizeof(nsm_msg_hdr) + sizeof(nsm_get_driver_info_resp));
 }
 
+TEST_F(MockupResponderTest, testGetPStateHandler)
+{
+    Request request(sizeof(nsm_msg_hdr) + sizeof(nsm_common_req));
+    auto requestMsg = reinterpret_cast<nsm_msg*>(request.data());
+    auto rc = encode_get_pstate_req(instanceId, requestMsg);
+    EXPECT_EQ(rc, NSM_SW_SUCCESS);
+    auto resp = mockupResponder->getPStateHandler(requestMsg, request.size());
+    ASSERT_TRUE(resp.has_value());
+    ASSERT_EQ(resp.value().size(),
+              sizeof(nsm_msg_hdr) + sizeof(nsm_get_pstate_resp));
+
+    uint8_t cc = NSM_ERROR;
+    uint16_t reasonCode = ERR_NULL;
+    uint32_t pstate = 0;
+    rc = decode_get_pstate_resp(
+        reinterpret_cast<const nsm_msg*>(resp.value().data()),
+        resp.value().size(), &cc, &reasonCode, &pstate);
+    EXPECT_EQ(rc, NSM_SW_SUCCESS);
+    EXPECT_EQ(cc, NSM_SUCCESS);
+    EXPECT_EQ(pstate, 8u);
+}
+
+TEST_F(MockupResponderTest, testGetPStateHandlerBadRequest)
+{
+    Request request(sizeof(nsm_msg_hdr) + sizeof(nsm_common_req));
+    auto requestMsg = reinterpret_cast<nsm_msg*>(request.data());
+    auto rc = encode_get_pstate_req(instanceId, requestMsg);
+    EXPECT_EQ(rc, NSM_SW_SUCCESS);
+    auto resp = mockupResponder->getPStateHandler(requestMsg,
+                                                  sizeof(nsm_msg_hdr));
+    EXPECT_FALSE(resp.has_value());
+}
+
 TEST_F(MockupResponderTest, testGetCurrentPowerDrawHandler)
 {
     Request request(sizeof(nsm_msg_hdr) +
