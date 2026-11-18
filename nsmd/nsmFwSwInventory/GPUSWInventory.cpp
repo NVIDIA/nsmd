@@ -372,7 +372,7 @@ requester::Coroutine NsmGPUSWInventoryDriverVersionAndStatus::update(
     // DriverLoaded hint already gates the call. The OR-gate design in
     // the SADD remains the Phase-2 target; refactor to it once the
     // driverLoadedHint parameter lands on NsmDevice::sensorIO (tracked
-    // via DGXOPENBMC-30415 follow-up).
+    // in a Phase-2 follow-up).
     // The driver is confirmed Loaded by Cmd 0x0E, but the capability matrix
     // may not list Cmd 0x42 on this branch, so the capability check is
     // bypassed for this call only (device-active is verified above).

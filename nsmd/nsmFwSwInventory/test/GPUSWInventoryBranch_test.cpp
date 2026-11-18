@@ -185,8 +185,8 @@ TEST_F(GPUSWInventoryBranchTest,
 // clears both driver state (Unknown) and driver version ("") so that
 // Software.Version does not remain pinned to a stale value after we lose
 // telemetry. See GPUSWInventory.cpp publishUnavailable() doc — this is
-// the intended semantic change for DGXOPENBMC-30415 (addresses CodeRabbit
-// Minor on publishUnavailable from nsmd !4227 review).
+// the intended semantic change (addresses CodeRabbit Minor on
+// publishUnavailable from the release-branch review).
 TEST_F(GPUSWInventoryBranchTest, Update_DecodeSuccessErrorCC_WipesVersion)
 {
     auto sensor = createDriverSensor("GPU_Branch_CCERR");

@@ -46,8 +46,8 @@ using DriverStateAndPStateIntf =
 // read the 3-state driver signal while mapping the existing Redfish
 // `SoftwareInventory.Status.State` surface (Enabled / Disabled /
 // UnavailableOffline) without a cross-path lookup against the processor
-// inventory. Matches the per-platform reuse convention Linda requested on
-// redfish !1705 (DGXOPENBMC-30415).
+// inventory. Matches the per-platform reuse convention requested during
+// the redfish schema review.
 using SwDriverStateIntf =
     object_t<sdbusplus::com::nvidia::Gpu::server::DriverState>;
 
