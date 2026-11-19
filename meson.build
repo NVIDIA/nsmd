@@ -12,20 +12,7 @@ add_project_arguments('-fcoroutines', language: ['cpp'])
 nlohmann_json = dependency('nlohmann_json')
 sdbusplus = dependency('sdbusplus')
 sdeventplus = dependency('sdeventplus')
-
-# Resolve phosphor-dbus-interfaces from the prebuilt system / pkg-config
-# package (CI docker image ships this). This is fast (no cold build of the
-# ~500 generated interfaces) but the CI image predates the OEM
-# com.nvidia.Gpu.PState / com.nvidia.Gpu.DriverState YAMLs that this MR
-# consumes, so those two interfaces come from a tiny local shim subproject
-# just below. REMOVE the shim (and this comment block) once PDI MR !1870
-# (develop) / !1844 (release) have merged — at which point the system PDI
-# will carry both OEM interfaces and the shim becomes redundant.
 phosphor_dbus_interfaces = dependency('phosphor-dbus-interfaces')
-nvidia_gpu_pstate_shim_proj = subproject('nvidia-gpu-pstate-shim')
-nvidia_gpu_pstate_shim = nvidia_gpu_pstate_shim_proj.get_variable(
-    'nvidia_gpu_pstate_shim_dep',
-)
 phosphor_logging = dependency('phosphor-logging')
 
 tests_cpp_args = []
@@ -453,10 +440,6 @@ deps = [
     sdbusplus,
     sdeventplus,
     phosphor_dbus_interfaces,
-    # Shim for the two OEM NVIDIA GPU interfaces missing from the CI docker
-    # image's PDI package. Remove once PDI !1870 (develop) / !1844 (release)
-    # merges — see top-of-file comment on phosphor_dbus_interfaces.
-    nvidia_gpu_pstate_shim,
     phosphor_logging,
     openssl_dep,
 ]

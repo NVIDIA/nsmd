@@ -83,15 +83,10 @@ Makefile
 /subprojects/*
 !subprojects/nvidia-shmem.wrap
 !subprojects/nvidia-tal.wrap
+!subprojects/phosphor-dbus-interfaces.wrap
 !subprojects/phosphor-logging.wrap
 !subprojects/sdbusplus.wrap
 !subprojects/sdeventplus.wrap
-# Hand-maintained shim subproject for the two OEM NVIDIA GPU interfaces
-# missing from the CI docker image's PDI. Tracked in-tree until PDI !1870
-# (develop) / !1844 (release) land upstream, at which point the directory
-# is removed. See subprojects/nvidia-gpu-pstate-shim/meson.build for context.
-!subprojects/nvidia-gpu-pstate-shim/
-!subprojects/nvidia-gpu-pstate-shim/**
 
 # vscode
 .vscode
