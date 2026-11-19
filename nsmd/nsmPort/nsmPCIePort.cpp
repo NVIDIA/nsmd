@@ -25,6 +25,7 @@
 #include "nsmPCIeLinkSpeed.hpp"
 #include "nsmPortInfo.hpp"
 
+#include <phosphor-logging/lg2.hpp>
 #include <xyz/openbmc_project/Association/Definitions/server.hpp>
 #include <xyz/openbmc_project/Inventory/Decorator/PortState/server.hpp>
 #include <xyz/openbmc_project/Inventory/Item/Port/server.hpp>
@@ -92,6 +93,23 @@ requester::Coroutine createNsmPCIePort(SensorManager& manager,
         linkStatus =
             std::get<std::string>(allCurrentIfaceProperties.at("LinkStatus"));
     }
+    uint64_t upstreamPortCount{};
+    if (allCurrentIfaceProperties.count("UpstreamPortCount"))
+    {
+        upstreamPortCount = std::get<uint64_t>(
+            allCurrentIfaceProperties.at("UpstreamPortCount"));
+        // The count covers zero-based indexes in the 7-bit NSM request field.
+        constexpr uint64_t maxUpstreamPortCount = 128;
+        if (upstreamPortCount > maxUpstreamPortCount)
+        {
+            lg2::error(
+                "NSM_PCIePort UpstreamPortCount {UPSTREAM_PORT_COUNT} exceeds {MAX_UPSTREAM_PORT_COUNT} and will be clamped",
+                "UPSTREAM_PORT_COUNT", upstreamPortCount,
+                "MAX_UPSTREAM_PORT_COUNT", maxUpstreamPortCount);
+            upstreamPortCount = maxUpstreamPortCount;
+        }
+    }
+    const bool isMultiPciePort = upstreamPortCount > 0;
 
     auto associationsObject =
         std::make_shared<NsmPCIePort<AssociationDefinitionsInft>>(
@@ -103,7 +121,8 @@ requester::Coroutine createNsmPCIePort(SensorManager& manager,
         std::make_shared<NsmPCIePort<PortStateIntf>>(inventoryObjPath);
     auto portInfoObject = NsmPCIePort<NsmPortInfoIntf>(inventoryObjPath);
     auto pcieLinkSpeed = std::make_shared<NsmPCIeLinkSpeed<NsmPortInfoIntf>>(
-        portInfoObject, 0, false);
+        portInfoObject, static_cast<uint8_t>(upstreamPortCount),
+        isMultiPciePort);
     auto portPCIeEccObject = NsmPCIePort<PCIeEccIntf>(inventoryObjPath);
     auto pcieErrorsGroup2 = std::make_shared<NsmPCIeErrors>(portPCIeEccObject,
                                                             0, GROUP_ID_2);

@@ -34,6 +34,7 @@ using namespace ::testing;
 #define private public
 #define protected public
 
+#include "nsmPCIeLinkSpeed.hpp"
 #include "nsmPCIePort.hpp"
 
 namespace nsm
@@ -74,6 +75,20 @@ struct NsmPCIePortTest :
     ~NsmPCIePortTest()
     {
         cleanupDeviceSensors(devices);
+    }
+
+    std::shared_ptr<NsmPCIeLinkSpeed<NsmPortInfoIntf>> findLinkSpeed()
+    {
+        std::shared_ptr<NsmPCIeLinkSpeed<NsmPortInfoIntf>> linkSpeed;
+        for (auto& sensor : gpu->deviceSensors)
+        {
+            if (auto ls = std::dynamic_pointer_cast<
+                    NsmPCIeLinkSpeed<NsmPortInfoIntf>>(sensor))
+            {
+                linkSpeed = ls;
+            }
+        }
+        return linkSpeed;
     }
 
     // Set all required properties in the property map
@@ -146,6 +161,96 @@ TEST_F(NsmPCIePortTest, AllPropertiesPresent_CreatesSensors)
     EXPECT_EQ(gpu->deviceSensors.size(), deviceSensorsBefore + 8);
     // PCIE_PORT_*_PRIORITY = false → addSensor uses RoundRobin
     EXPECT_EQ(gpu->roundRobinSensors.size(), roundRobinBefore + 4);
+}
+
+// UpstreamPortCount absent → single-port query on device index 0
+TEST_F(NsmPCIePortTest, NoUpstreamPortCount_SinglePort)
+{
+    auto& pm = utils::MockDbusAsync::propertyMap(objPath, intf);
+    setAllProperties(pm);
+
+    createNsmPCIePort(mockManager, intf, objPath);
+
+    auto linkSpeed = findLinkSpeed();
+    ASSERT_NE(nullptr, linkSpeed);
+    EXPECT_FALSE(linkSpeed->isMultiPciePortEnabled);
+    EXPECT_EQ(linkSpeed->deviceIndex, 0u);
+}
+
+// UpstreamPortCount set → multi-port query (CX9 host uplink ports)
+TEST_F(NsmPCIePortTest, UpstreamPortCount_MultiPortOnlyDevice_ReadsLink)
+{
+    auto& pm = utils::MockDbusAsync::propertyMap(objPath, intf);
+    setAllProperties(pm);
+    pm["UpstreamPortCount"] = uint64_t(1);
+
+    createNsmPCIePort(mockManager, intf, objPath);
+
+    auto linkSpeed = findLinkSpeed();
+    ASSERT_NE(nullptr, linkSpeed);
+    EXPECT_TRUE(linkSpeed->isMultiPciePortEnabled);
+    EXPECT_EQ(linkSpeed->upstreamPortCount, 1u);
+
+    nsm_query_scalar_group_telemetry_group_1 data{};
+    data.negotiated_link_speed = NSM_PCIE_LINK_SPEED_CODE_GEN4;
+    data.negotiated_link_width = 2; // x2
+    data.max_link_speed = NSM_PCIE_LINK_SPEED_CODE_GEN4;
+    data.max_link_width = 2;        // x2
+
+    Response response(sizeof(nsm_msg_hdr) +
+                      sizeof(nsm_query_scalar_group_telemetry_v1_resp) +
+                      sizeof(data));
+    auto* responseMsg = reinterpret_cast<nsm_msg*>(response.data());
+    ASSERT_EQ(encode_query_scalar_group_telemetry_v1_group1_resp(
+                  0, NSM_SUCCESS, ERR_NULL, &data, responseMsg),
+              NSM_SW_SUCCESS);
+    reinterpret_cast<nsm_common_resp*>(responseMsg->payload)->command =
+        NSM_MULTIPORT_QUERY_SCALAR_GROUP_TELEMETRY_V2;
+
+    // The mock supplies data only for a group 1 multi-port query to port 0.
+    auto isMultiPortQuery = Truly([](const Request& request) {
+        if (request.size() !=
+            sizeof(nsm_msg_hdr) +
+                sizeof(nsm_multiport_query_scalar_group_telemetry_v2_req))
+        {
+            return false;
+        }
+        const auto* msg = reinterpret_cast<const nsm_msg*>(request.data());
+        const auto* query = reinterpret_cast<
+            const nsm_multiport_query_scalar_group_telemetry_v2_req*>(
+            msg->payload);
+        return query->hdr.command ==
+                   NSM_MULTIPORT_QUERY_SCALAR_GROUP_TELEMETRY_V2 &&
+               query->data.upstream_port_index == 0 &&
+               query->data.type == NSM_PORT_TYPE_UPSTREAM &&
+               query->data.index == 0 && query->data.group_index == GROUP_ID_1;
+    });
+    EXPECT_CALL(*gpu, sensorIO(_, isMultiPortQuery, _, _, _))
+        .WillOnce(mockSensorIO(response));
+
+    auto rc = linkSpeed->update(gpu);
+    EXPECT_EQ(rc.data(), NSM_SUCCESS);
+    EXPECT_DOUBLE_EQ(linkSpeed->invoke(pdiMethod(currentSpeed)),
+                     NSM_PCIE_SPEED_GBPS_GEN4);
+    EXPECT_DOUBLE_EQ(linkSpeed->invoke(pdiMethod(maxSpeed)),
+                     NSM_PCIE_SPEED_GBPS_GEN4);
+    EXPECT_EQ(linkSpeed->invoke(pdiMethod(activeWidth)), 2u);
+    EXPECT_EQ(linkSpeed->invoke(pdiMethod(width)), 2u);
+}
+
+// A count of 129 would query index 128, which cannot fit in the request.
+TEST_F(NsmPCIePortTest, UpstreamPortCount_AboveProtocolLimit_Clamps)
+{
+    auto& pm = utils::MockDbusAsync::propertyMap(objPath, intf);
+    setAllProperties(pm);
+    pm["UpstreamPortCount"] = uint64_t(129);
+
+    createNsmPCIePort(mockManager, intf, objPath);
+
+    auto linkSpeed = findLinkSpeed();
+    ASSERT_NE(nullptr, linkSpeed);
+    EXPECT_TRUE(linkSpeed->isMultiPciePortEnabled);
+    EXPECT_EQ(linkSpeed->upstreamPortCount, 128u);
 }
 
 // ============================================================================
