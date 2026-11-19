@@ -321,11 +321,9 @@ requester::Coroutine NsmGPUSWInventoryDriverVersionAndStatus::update(
     {
         case DriverLoaded:
             break;
-        case DriverNotLoaded:
-            publishPState(PStateType::NotApplicable);
-            // coverity[missing_return]
-            co_return NSM_SW_SUCCESS;
         default:
+            // Driver NotLoaded or Unknown: consumers gate on DriverState, so
+            // PState carries no value.
             publishPState(PStateType::Unknown);
             // coverity[missing_return]
             co_return NSM_SW_SUCCESS;

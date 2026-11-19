@@ -327,6 +327,26 @@ TEST_F(GPUSWInventoryBranch2Test, PState_Success_PublishesPState)
     EXPECT_EQ(sensor->swDriverState->driverState(), DriverStateType::Loaded);
 }
 
+TEST_F(GPUSWInventoryBranch2Test, PState_DriverNotLoaded_PublishesUnknown)
+{
+    auto sensor = loadedSensor("HGX_Driver_GPU_Br2_PsNL");
+    ASSERT_EQ(sensor->driverStateAndPState->pState(), PStateType::P5);
+    auto resp = driverInfoResponse(NSM_SUCCESS, DriverNotLoaded, "");
+    EXPECT_CALL(*gpu, sensorIO).WillOnce(mockSensorIO(resp, Response{}));
+    EXPECT_CALL(*gpu, updateNsmDevice()).WillOnce([]() -> requester::Coroutine {
+        co_return NSM_SUCCESS;
+    });
+    EXPECT_CALL(*gpu, refreshCapabilitySensor())
+        .WillOnce([]() -> requester::Coroutine { co_return NSM_SUCCESS; });
+
+    auto rc = sensor->update(std::static_pointer_cast<NsmDevice>(gpu));
+
+    EXPECT_EQ(rc.data(), NSM_SW_SUCCESS);
+    EXPECT_EQ(sensor->driverStateAndPState->pState(), PStateType::Unknown);
+    EXPECT_EQ(sensor->driverStateAndPState->driverState(),
+              DriverStateType::NotLoaded);
+}
+
 TEST_F(GPUSWInventoryBranch2Test, PState_DeviceOffline_NoCmd0x42)
 {
     auto sensor = loadedSensor("HGX_Driver_GPU_Br2_PsOff");
