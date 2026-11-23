@@ -440,8 +440,6 @@ uint8_t NsmHistogramData::handleResponseMsg(const struct nsm_msg* responseMsg,
             LG2_ERROR(
                 "Histogram bucket count mismatch, stored: {STORED}, received: {RECEIVED}",
                 "STORED", bucketData.size(), "RECEIVED", number_of_buckets);
-            publishDataStatus(DataStates::ProtocolError,
-                              NSM_SW_ERROR_COMMAND_FAIL, cc, reasonCode);
             return NSM_SW_ERROR_COMMAND_FAIL;
         }
         bucket_data.resize(total_bucket_data_size);
