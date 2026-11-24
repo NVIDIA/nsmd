@@ -70,13 +70,15 @@ struct GPUSWInventoryBranch2Test :
         cleanupDeviceSensors(devices);
     }
 
+    // Sensor configured the way B40 vHMC opts in to DriverState / PState
     std::shared_ptr<NsmGPUSWInventoryDriverVersionAndStatus>
         createDriverSensor(const std::string& sensorName)
     {
         std::vector<utils::Association> associations;
         auto sensor = std::make_shared<NsmGPUSWInventoryDriverVersionAndStatus>(
             utils::DBusHandler::getBus(), sensorName, associations,
-            "NSM_GPUSWInventory", "NVIDIA");
+            "NSM_GPUSWInventory", "NVIDIA", "GPU_",
+            "/xyz/openbmc_project/inventory/system/processors/");
         sensor->nsmDeviceFound = std::static_pointer_cast<NsmDevice>(gpu);
         return sensor;
     }
@@ -293,20 +295,38 @@ TEST_F(GPUSWInventoryBranch2Test, ProcessorPath_UnusableNames)
               std::nullopt);
 }
 
-TEST_F(GPUSWInventoryBranch2Test, Constructor_NoProcessorPath_SoftwareOnly)
+TEST_F(GPUSWInventoryBranch2Test, Constructor_NoProcessorPath_NoGpuInterfaces)
 {
-    std::vector<utils::Association> associations;
-    auto sensor = std::make_shared<NsmGPUSWInventoryDriverVersionAndStatus>(
-        utils::DBusHandler::getBus(), "HGX_Driver_Br2_NoToken", associations,
-        "NSM_GPUSWInventory", "NVIDIA");
+    // Configured, but the name carries no "GPU_" instance
+    auto sensor = createDriverSensor("HGX_Driver_Br2_NoToken");
 
     EXPECT_EQ(sensor->driverStateAndPState, nullptr);
-    ASSERT_NE(sensor->swDriverState, nullptr);
+    EXPECT_EQ(sensor->swDriverState, nullptr);
+    EXPECT_NO_THROW(sensor->publishDriverState(DriverStateType::Loaded));
+    EXPECT_NO_THROW(sensor->publishPState(PStateType::P0));
+}
 
-    // Publishing without the processor object only updates the mirror
-    sensor->publishDriverState(DriverStateType::Loaded);
-    sensor->publishPState(PStateType::P0);
-    EXPECT_EQ(sensor->swDriverState->driverState(), DriverStateType::Loaded);
+TEST_F(GPUSWInventoryBranch2Test, Update_NotOptedIn_SkipsPStateQuery)
+{
+    // A platform that does not set DeviceNameToken / ProcessorBasePath:
+    // with the driver Loaded only Cmd 0x0E is sent, never Cmd 0x42.
+    std::vector<utils::Association> associations;
+    auto sensor = std::make_shared<NsmGPUSWInventoryDriverVersionAndStatus>(
+        utils::DBusHandler::getBus(), "HGX_Driver_GPU_Br2_NotOptedIn",
+        associations, "NSM_GPUSWInventory", "NVIDIA");
+    sensor->nsmDeviceFound = std::static_pointer_cast<NsmDevice>(gpu);
+    sensor->updateValue(DriverLoaded, "550.54.14");
+    EXPECT_EQ(sensor->driverStateAndPState, nullptr);
+    EXPECT_EQ(sensor->swDriverState, nullptr);
+
+    auto resp = driverInfoResponse(NSM_SUCCESS, DriverLoaded, "550.54.14");
+    EXPECT_CALL(*gpu, sensorIO).WillOnce(mockSensorIO(resp, Response{}));
+
+    auto rc = sensor->update(std::static_pointer_cast<NsmDevice>(gpu));
+
+    EXPECT_EQ(rc.data(), NSM_SW_SUCCESS);
+    EXPECT_EQ(sensor->driverState, DriverLoaded);
+    EXPECT_TRUE(sensor->operationalStatus->functional());
 }
 
 // ============================================================================

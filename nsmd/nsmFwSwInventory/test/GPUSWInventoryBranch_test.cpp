@@ -100,19 +100,6 @@ struct GPUSWInventoryBranchTest :
             0, cc, ERR_NULL, driverInfoData.size(), driverInfoData.data(), msg);
         return resp;
     }
-
-    // Helper for mocking the second sensorIO call that update() makes
-    // whenever the driver state resolves to Loaded (Cmd 0x42 GetPState).
-    // Tests that transition to / stay in Loaded must mock this to avoid an
-    // "over-saturated" sensorIO mock failure.
-    Response pstateResponse(uint8_t cc, uint32_t pstate)
-    {
-        Response resp(sizeof(nsm_msg_hdr) + sizeof(nsm_get_pstate_resp), 0);
-        auto msg = reinterpret_cast<nsm_msg*>(resp.data());
-        [[maybe_unused]] auto rc = encode_get_pstate_resp(0, cc, ERR_NULL,
-                                                          pstate, msg);
-        return resp;
-    }
 };
 
 // ============================================================================
@@ -131,7 +118,6 @@ TEST_F(GPUSWInventoryBranchTest, Update_SensorIOFail_ReturnsEarly)
 
 // update(): decode succeeds, cc==NSM_SUCCESS, state changes
 // → updateNsmDevice + refreshCapabilitySensor called
-// → followed by Cmd 0x42 (GetPState) because final driverState is Loaded
 TEST_F(GPUSWInventoryBranchTest,
        Update_DecodeSuccess_StateChanged_DeviceUpdated)
 {
@@ -140,10 +126,7 @@ TEST_F(GPUSWInventoryBranchTest,
     EXPECT_EQ(sensor->driverState, DriverStateUnknown);
 
     auto resp = driverInfoResponse(NSM_SUCCESS, DriverLoaded, "550.54.14");
-    auto pResp = pstateResponse(NSM_SUCCESS, /*pstate=*/0);
-    EXPECT_CALL(*gpu, sensorIO)
-        .WillOnce(mockSensorIO(resp, Response{}))   // Cmd 0x0E driver info
-        .WillOnce(mockSensorIO(pResp, Response{})); // Cmd 0x42 P-state
+    EXPECT_CALL(*gpu, sensorIO).WillOnce(mockSensorIO(resp, Response{}));
     EXPECT_CALL(*gpu, updateNsmDevice()).WillOnce([]() -> requester::Coroutine {
         co_return NSM_SUCCESS;
     });
@@ -158,7 +141,6 @@ TEST_F(GPUSWInventoryBranchTest,
 
 // update(): decode succeeds, cc==NSM_SUCCESS, state does NOT change
 // → updateNsmDevice / refreshCapabilitySensor NOT called
-// → followed by Cmd 0x42 (GetPState) because driverState is Loaded
 TEST_F(GPUSWInventoryBranchTest,
        Update_DecodeSuccess_StateNotChanged_NoDeviceUpdate)
 {
@@ -168,10 +150,7 @@ TEST_F(GPUSWInventoryBranchTest,
     EXPECT_EQ(sensor->driverState, DriverLoaded);
 
     auto resp = driverInfoResponse(NSM_SUCCESS, DriverLoaded, "550.54.14");
-    auto pResp = pstateResponse(NSM_SUCCESS, /*pstate=*/0);
-    EXPECT_CALL(*gpu, sensorIO)
-        .WillOnce(mockSensorIO(resp, Response{}))   // Cmd 0x0E driver info
-        .WillOnce(mockSensorIO(pResp, Response{})); // Cmd 0x42 P-state
+    EXPECT_CALL(*gpu, sensorIO).WillOnce(mockSensorIO(resp, Response{}));
     // updateNsmDevice and refreshCapabilitySensor should NOT be called
     EXPECT_CALL(*gpu, updateNsmDevice()).Times(0);
     EXPECT_CALL(*gpu, refreshCapabilitySensor()).Times(0);

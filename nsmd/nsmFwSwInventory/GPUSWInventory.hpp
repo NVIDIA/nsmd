@@ -64,30 +64,25 @@ using SwDriverStateIntf =
  * before Cmd 0x42; split into a dedicated sensor if more driver-dependent
  * metrics are added.
  *
- * Portability: the device name token used to derive the per-GPU instance
- * from the sensor's Name field, and the processor inventory base path on
- * which the DriverState and PState interfaces are hosted, are both passed
- * in at construction time. The GPUSWInventory feature creator reads them
- * from the optional feature params DeviceNameToken and ProcessorBasePath,
- * with fallbacks to the B40 vHMC defaults
- * ("GPU_" and "/xyz/openbmc_project/inventory/system/processors/").
- * This lets non-B40 platforms (for example strata, which uses
- * "/xyz/openbmc_project/inventory/system/accelerator/") reuse the sensor
- * by overriding those params.
+ * Platform opt-in: the device name token used to derive the per-GPU
+ * instance from the sensor's Name field, and the processor inventory base
+ * path on which the DriverState and PState interfaces are hosted, are
+ * passed in at construction time from the optional feature params
+ * DeviceNameToken and ProcessorBasePath. There are no defaults: unless a
+ * platform sets both (B40 vHMC uses "GPU_" and
+ * "/xyz/openbmc_project/inventory/system/processors/"), the sensor
+ * publishes only the software inventory interfaces it had before, hosts
+ * no DriverState or PState interface, and never sends Cmd 0x42.
  */
 class NsmGPUSWInventoryDriverVersionAndStatus : public NsmObject
 {
   public:
-    static constexpr std::string_view kDefaultDeviceNameToken = "GPU_";
-    static constexpr std::string_view kDefaultProcessorBasePath =
-        "/xyz/openbmc_project/inventory/system/processors/";
-
     NsmGPUSWInventoryDriverVersionAndStatus(
         sdbusplus::bus_t& bus, const std::string& name,
         const std::vector<utils::Association>& associations,
         const std::string& type, const std::string& manufacturer,
-        std::string_view deviceNameToken = kDefaultDeviceNameToken,
-        std::string_view processorBasePath = kDefaultProcessorBasePath);
+        std::string_view deviceNameToken = {},
+        std::string_view processorBasePath = {});
 
     requester::Coroutine update(std::shared_ptr<NsmDevice> nsmDevice) override;
     std::shared_ptr<NsmDevice> nsmDeviceFound = nullptr;
@@ -104,8 +99,9 @@ class NsmGPUSWInventoryDriverVersionAndStatus : public NsmObject
     void publishUnavailable();
     /** @brief Derives the processor inventory object path from the sensor
      *         name using the configured device-name token and base path.
-     *         Returns std::nullopt when the sensor name does not contain
-     *         the token or contains only the token with no instance suffix.
+     *         Returns std::nullopt when either is unset, when the sensor
+     *         name does not contain the token, or when it contains only the
+     *         token with no instance suffix.
      */
     std::optional<std::string> getProcessorPath(const std::string& name) const;
     std::string deviceNameToken;

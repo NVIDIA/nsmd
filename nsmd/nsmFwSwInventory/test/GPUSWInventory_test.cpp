@@ -185,17 +185,6 @@ struct NsmGPUSWInventoryTestFixture :
         return std::dynamic_pointer_cast<
             NsmGPUSWInventoryDriverVersionAndStatus>(gpu->deviceSensors.back());
     }
-
-    // Helper for mocking the second sensorIO call that update() makes
-    // whenever the driver state resolves to Loaded (Cmd 0x42 GetPState).
-    Response pstateResponse(uint8_t cc, uint32_t pstate)
-    {
-        Response resp(sizeof(nsm_msg_hdr) + sizeof(nsm_get_pstate_resp), 0);
-        auto msg = reinterpret_cast<nsm_msg*>(resp.data());
-        [[maybe_unused]] auto rc = encode_get_pstate_resp(0, cc, ERR_NULL,
-                                                          pstate, msg);
-        return resp;
-    }
 };
 
 TEST_F(NsmGPUSWInventoryTestFixture, goodTestCreateGPUDriverSensor)
@@ -234,8 +223,9 @@ TEST_F(NsmGPUSWInventoryTestFixture, goodTestCreateGPUDriverSensor)
     EXPECT_EQ(std::get<2>(assocs[1]), "/xyz/openbmc_project/software");
 }
 
-// DeviceNameToken / ProcessorBasePath unset → built-in defaults
-TEST_F(NsmGPUSWInventoryTestFixture, goodTestCreateGPUDriverSensorDefaultPath)
+// DeviceNameToken / ProcessorBasePath unset → no DriverState / PState
+// interfaces, even for a name such as the HGX one that contains "GPU_"
+TEST_F(NsmGPUSWInventoryTestFixture, goodTestCreateGPUDriverSensorNotOptedIn)
 {
     dbus::PropertyMap properties = {
         {"Name", std::string("HGX_Driver_GPU_SXM_2")},
@@ -246,11 +236,12 @@ TEST_F(NsmGPUSWInventoryTestFixture, goodTestCreateGPUDriverSensorDefaultPath)
     EXPECT_EQ(rc.data(), NSM_SUCCESS);
     auto driverSensor = lastDriverSensor();
     ASSERT_NE(driverSensor, nullptr);
-    EXPECT_EQ(driverSensor->deviceNameToken, "GPU_");
-    EXPECT_EQ(driverSensor->processorBasePath,
-              "/xyz/openbmc_project/inventory/system/processors/");
+    EXPECT_TRUE(driverSensor->deviceNameToken.empty());
+    EXPECT_TRUE(driverSensor->processorBasePath.empty());
     EXPECT_EQ(driverSensor->getProcessorPath(driverSensor->getName()),
-              "/xyz/openbmc_project/inventory/system/processors/GPU_SXM_2");
+              std::nullopt);
+    EXPECT_EQ(driverSensor->driverStateAndPState, nullptr);
+    EXPECT_EQ(driverSensor->swDriverState, nullptr);
 }
 
 // DeviceNameToken / ProcessorBasePath set → passed through to the sensor
@@ -274,6 +265,8 @@ TEST_F(NsmGPUSWInventoryTestFixture, goodTestCreateGPUDriverSensorPathOverrides)
     EXPECT_EQ(
         driverSensor->getProcessorPath(driverSensor->getName()),
         "/xyz/openbmc_project/inventory/system/accelerator/Accelerator_2");
+    EXPECT_NE(driverSensor->driverStateAndPState, nullptr);
+    EXPECT_NE(driverSensor->swDriverState, nullptr);
 }
 
 // No association params → no association links
@@ -323,10 +316,8 @@ TEST_F(NsmGPUSWInventoryTestFixture, testDriverSensorUpdate)
                                           driverInfoData.data(), msg);
     EXPECT_EQ(rc, NSM_SW_SUCCESS);
 
-    auto pResp = pstateResponse(NSM_SUCCESS, /*pstate=*/0);
     EXPECT_CALL(*gpu, sensorIO)
-        .WillOnce(mockSensorIO(driverInfoResp, Response{})) // Cmd 0x0E
-        .WillOnce(mockSensorIO(pResp, Response{}));         // Cmd 0x42
+        .WillOnce(mockSensorIO(driverInfoResp, Response{}));
 
     // Expect calls to updateNsmDevice and refreshCapabilitySensor when state
     // changes
@@ -438,19 +429,8 @@ TEST_F(NsmGPUSWInventoryTestFixture, testDriverSensorUpdateMultipleVersions)
                                               driverInfoData.data(), msg);
         EXPECT_EQ(rc, NSM_SW_SUCCESS);
 
-        // A Loaded driver state triggers a second sensorIO (Cmd 0x42).
-        auto pResp = pstateResponse(NSM_SUCCESS, /*pstate=*/0);
-        if (state == DriverLoaded)
-        {
-            EXPECT_CALL(*gpu, sensorIO)
-                .WillOnce(mockSensorIO(driverInfoResp, Response{}))
-                .WillOnce(mockSensorIO(pResp, Response{}));
-        }
-        else
-        {
-            EXPECT_CALL(*gpu, sensorIO)
-                .WillOnce(mockSensorIO(driverInfoResp, Response{}));
-        }
+        EXPECT_CALL(*gpu, sensorIO)
+            .WillOnce(mockSensorIO(driverInfoResp, Response{}));
 
         auto coro =
             driverSensor->update(std::static_pointer_cast<NsmDevice>(gpu));

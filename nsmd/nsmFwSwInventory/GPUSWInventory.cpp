@@ -42,23 +42,19 @@ DriverStateType toDriverStateType(enum8 driverState)
 } // namespace
 
 // Derives the GPU processor object path from the sensor name
-// (for example "HGX_Driver_GPU_1" with the default "GPU_" token yields
-// "/xyz/openbmc_project/inventory/system/processors/GPU_1"). The path
-// cannot be taken from the entity-manager association (it points at a
-// different inventory tree). The derivation anchor and base path are both
-// configurable via the GPUSWInventory feature params so that
-// non-B40 platforms (for example strata, which hangs the accelerators
-// under /xyz/openbmc_project/inventory/system/accelerator/) can reuse the
-// sensor without a code change.
+// (for example "HGX_Driver_GPU_1" with the "GPU_" token B40 vHMC
+// configures yields "/xyz/openbmc_project/inventory/system/processors/GPU_1").
+// The path cannot be taken from the entity-manager association (it points
+// at a different inventory tree). The derivation anchor and base path come
+// from the GPUSWInventory feature params; a platform that sets neither gets
+// no processor object.
 std::optional<std::string>
     NsmGPUSWInventoryDriverVersionAndStatus::getProcessorPath(
         const std::string& name) const
 {
-    // An empty token would match everywhere via rfind() and return a
-    // zero-length instance; guard explicitly so that a mis-configured
-    // DeviceNameToken override (empty string) does not silently
-    // succeed with a nonsensical path.
-    if (deviceNameToken.empty())
+    // An empty token would match everywhere via rfind(), and an empty base
+    // path would yield a relative object path that sdbusplus rejects.
+    if (deviceNameToken.empty() || processorBasePath.empty())
     {
         return std::nullopt;
     }
@@ -109,27 +105,29 @@ NsmGPUSWInventoryDriverVersionAndStatus::
     asset->manufacturer(manufacturer);
     objPath = GPUFWInvBasePath.c_str();
 
-    // Mirror of the DriverState interface hosted on the software-inventory
-    // object path. This is the surface bmcweb reads when projecting the
-    // 3-state driver signal onto Redfish SoftwareInventory.Status.State
-    // (Enabled / Disabled / UnavailableOffline) without a cross-path
-    // lookup into the processor inventory. Intentionally scoped to
-    // DriverState only (no PState) because PState is a GPU-runtime
-    // telemetry concept that belongs on the processor inventory object,
-    // not on the software inventory object.
-    swDriverState =
-        std::make_unique<SwDriverStateIntf>(bus, GPUFWInvBasePath.c_str());
-
-    // Second object on the GPU processor path hosting the OEM
-    // com.nvidia.Gpu.DriverState and com.nvidia.Gpu.PState interfaces;
-    // its lifetime is parallel to the software inventory object.
+    // The DriverState and PState interfaces are published only on
+    // platforms that opt in through DeviceNameToken and ProcessorBasePath;
+    // elsewhere the sensor keeps its software inventory surface unchanged.
     auto processorPath = getProcessorPath(name);
     if (processorPath)
     {
+        // Mirror of the DriverState interface hosted on the
+        // software-inventory object path. This is the surface bmcweb reads
+        // when projecting the 3-state driver signal onto Redfish
+        // SoftwareInventory.Status.State (Enabled / Disabled /
+        // UnavailableOffline) without a cross-path lookup into the
+        // processor inventory. Intentionally scoped to DriverState only (no
+        // PState) because PState is a GPU-runtime telemetry concept that
+        // belongs on the processor inventory object.
+        swDriverState =
+            std::make_unique<SwDriverStateIntf>(bus, GPUFWInvBasePath.c_str());
+        // Second object on the GPU processor path hosting the OEM
+        // com.nvidia.Gpu.DriverState and com.nvidia.Gpu.PState interfaces;
+        // its lifetime is parallel to the software inventory object.
         driverStateAndPState = std::make_unique<DriverStateAndPStateIntf>(
             bus, processorPath->c_str());
     }
-    else
+    else if (!deviceNameToken.empty() || !processorBasePath.empty())
     {
         lg2::error(
             "NsmGPUSWInventoryDriverVersionAndStatus: cannot derive processor path from sensor name:{NAME}",
@@ -329,6 +327,13 @@ requester::Coroutine NsmGPUSWInventoryDriverVersionAndStatus::update(
             co_return NSM_SW_SUCCESS;
     }
 
+    if (!driverStateAndPState)
+    {
+        // P-state publishing is not enabled on this platform.
+        // coverity[missing_return]
+        co_return NSM_SW_SUCCESS;
+    }
+
     // Driver is Loaded: query the P-state. Cmd 0x0E has completed above, so
     // ordering is guaranteed within this coroutine.
     // Develop-branch API: NsmDevice's online status is exposed through the
@@ -475,12 +480,8 @@ requester::Coroutine
     auto sensor = std::make_shared<NsmGPUSWInventoryDriverVersionAndStatus>(
         utils::DBusHandler::getBus(), name, associations, "NSM_GPU_SWInventory",
         param<std::string>(params, "Manufacturer").value_or(""),
-        param<std::string>(params, "DeviceNameToken")
-            .value_or(std::string{NsmGPUSWInventoryDriverVersionAndStatus::
-                                      kDefaultDeviceNameToken}),
-        param<std::string>(params, "ProcessorBasePath")
-            .value_or(std::string{NsmGPUSWInventoryDriverVersionAndStatus::
-                                      kDefaultProcessorBasePath}));
+        param<std::string>(params, "DeviceNameToken").value_or(""),
+        param<std::string>(params, "ProcessorBasePath").value_or(""));
     dev.device->addGpuDriverSensor(sensor);
     dev.device->addSensor(sensor, false);
     sensor->nsmDeviceFound = dev.device;
