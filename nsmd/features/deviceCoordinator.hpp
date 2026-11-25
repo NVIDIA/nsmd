@@ -35,7 +35,7 @@ class YieldBudget;
 
 /** @brief Creates device features from discovered devices and the policy
  *
- *  The first discovered device arms the policy wait. Devices are queued
+ *  The first discovered device arms the policy store. Devices are queued
  *  until the policy is ready, then resolved one at a time, in arrival order:
  *  defaults < NSM_Telemetry < matching NSM_Policy entries.
  */

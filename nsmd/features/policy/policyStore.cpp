@@ -19,7 +19,6 @@
 
 #include "libnsm/base.h"
 
-#include "common/sleep.hpp"
 #include "dBusAsyncUtils.hpp"
 #include "features/overrides/overrideDecode.hpp"
 #include "features/paramTemplates.hpp"
@@ -69,10 +68,11 @@ std::optional<unsigned> entryIndex(std::string_view interface)
 
 } // namespace
 
-PolicyStore::PolicyStore(sdbusplus::bus_t& bus, const common::Event& event,
-                         std::function<void()> onReady) :
-    event(event), onReady(std::move(onReady))
+PolicyStore::PolicyStore(sdbusplus::bus_t& bus, std::function<void()> onReady) :
+    onReady(std::move(onReady))
 {
+    // Registered before arm() looks TopologyReadiness up, so one published in
+    // between is still seen.
     lateMatch = std::make_unique<sdbusplus::bus::match_t>(
         bus,
         sdbusplus::bus::match::rules::interfacesAdded(
@@ -87,8 +87,40 @@ void PolicyStore::arm()
         return;
     }
     armed = true;
-    lg2::info("Feature policy: waiting {MS} ms for NSM_Policy records", "MS",
-              NSM_FEATURE_POLICY_WAIT_MS);
+    if (topologyReady)
+    {
+        startLoad();
+        return;
+    }
+    requester::Coroutine::assign(lookupHandle,
+                                 [this]() { return lookupTopology(); });
+}
+
+requester::Coroutine PolicyStore::lookupTopology()
+{
+    GetSubTreeResponse subtree = co_await utils::coGetSubTree(
+        "/xyz/openbmc_project/inventory", 0,
+        dbus::Interfaces{topologyReadinessInterface});
+    if (subtree.empty())
+    {
+        lg2::info("Feature policy: waiting for TopologyReadiness");
+        // coverity[missing_return]
+        co_return NSM_SW_SUCCESS;
+    }
+    lg2::info("Feature policy: TopologyReadiness found by lookup");
+    topologyReady = true;
+    startLoad();
+    // coverity[missing_return]
+    co_return NSM_SW_SUCCESS;
+}
+
+void PolicyStore::startLoad()
+{
+    if (readStarted)
+    {
+        return;
+    }
+    readStarted = true;
     requester::Coroutine::assign(taskHandle, [this]() { return run(); });
 }
 
@@ -137,10 +169,6 @@ std::map<std::string, dbus::Value>
 
 requester::Coroutine PolicyStore::run()
 {
-    co_await common::Sleep{
-        event, static_cast<uint64_t>(NSM_FEATURE_POLICY_WAIT_MS) * 1000,
-        common::NonPriority};
-    readStarted = true;
     co_await load();
 
     isReady = true;
@@ -155,15 +183,11 @@ requester::Coroutine PolicyStore::run()
 
 requester::Coroutine PolicyStore::load()
 {
-    GetSubTreeResponse subtree;
-    try
+    GetSubTreeResponse subtree = co_await utils::coGetSubTree(
+        "/xyz/openbmc_project/inventory", 0, dbus::Interfaces{policyInterface});
+    if (subtree.empty())
     {
-        subtree = utils::DBusHandler().getSubtree(
-            "/xyz/openbmc_project/inventory", 0, {policyInterface});
-    }
-    catch (const std::exception& e)
-    {
-        lg2::info("No NSM_Policy records: {ERROR}", "ERROR", e);
+        lg2::info("No NSM_Policy records");
         // coverity[missing_return]
         co_return NSM_SW_SUCCESS;
     }
@@ -210,6 +234,8 @@ requester::Coroutine PolicyStore::loadRecord(std::string path,
         co_return NSM_SW_ERROR_DATA;
     }
 
+    // EM announces the Policy<N> interfaces before the NSM_Policy interface,
+    // and every record before TopologyReadiness, so all of them are listed.
     MapperServiceMap serviceMap =
         co_await utils::coGetServiceMap(path, dbus::Interfaces{});
     std::map<unsigned, std::string> entryInterfaces;
@@ -293,17 +319,14 @@ requester::Coroutine PolicyStore::loadRecord(std::string path,
             entry.overrides.size(), "VALUES", entry.templateValues.size());
         entries.push_back(std::move(entry));
     }
+    lg2::info("NSM_Policy {PATH}: Kind={KIND} entries={COUNT}", "PATH", path,
+              "KIND", *kind, "COUNT", entryInterfaces.size());
     // coverity[missing_return]
     co_return NSM_SW_SUCCESS;
 }
 
 void PolicyStore::interfacesAdded(sdbusplus::message::message& msg)
 {
-    if (!readStarted)
-    {
-        // Picked up by load() if it arrives before the wait expires.
-        return;
-    }
     sdbusplus::object_path objPath;
     AddedInterfaces interfaces;
     try
@@ -314,7 +337,19 @@ void PolicyStore::interfacesAdded(sdbusplus::message::message& msg)
     {
         return;
     }
-    if (interfaces.contains(policyInterface))
+    if (interfaces.contains(topologyReadinessInterface))
+    {
+        lg2::info("Feature policy: TopologyReadiness published on {PATH}",
+                  "PATH", objPath.str);
+        topologyReady = true;
+        if (armed)
+        {
+            startLoad();
+        }
+        return;
+    }
+    // One added before the read starts is picked up by load().
+    if (readStarted && interfaces.contains(policyInterface))
     {
         lg2::error(
             "NSM_Policy {PATH} added after the policy was read; not applied until nsmd restarts",

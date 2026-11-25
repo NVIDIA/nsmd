@@ -109,6 +109,8 @@ requester::Coroutine createDeviceFeatures(SensorManager& manager,
     {
         if (!feature.enabled)
         {
+            lg2::info("Feature {FEATURE} of {NAME} disabled, skipped",
+                      "FEATURE", feature.id, "NAME", dev.name);
             continue;
         }
         if (!feature.create)

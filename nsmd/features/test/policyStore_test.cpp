@@ -15,8 +15,9 @@
  * limitations under the License.
  */
 
-#include "common/event.hpp"
 #include "features/overrides/overrideApply.hpp"
+#include "features/overrides/overrideDecode.hpp"
+#include "test/mockDBusHandler.hpp"
 
 #include <boost/asio/io_context.hpp>
 #include <sdbusplus/asio/connection.hpp>
@@ -25,7 +26,9 @@
 #include <map>
 #include <memory>
 #include <set>
+#include <stdexcept>
 
+#include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
 // The cache is filled from D-Bus; the tests fill it directly
@@ -57,8 +60,21 @@ class PolicyStoreTest : public ::testing::Test
   protected:
     PolicyStoreTest() :
         bus(std::make_shared<sdbusplus::asio::connection>(io)),
-        store(*bus, event, [this]() { ++readyCalls; })
+        store(*bus, [this]() { ++readyCalls; })
     {}
+
+    ~PolicyStoreTest() override
+    {
+        ::testing::Mock::VerifyAndClearExpectations(&mockDBus);
+    }
+
+    void expectSubtree(const std::string& interface,
+                       GetSubTreeResponse response)
+    {
+        EXPECT_CALL(mockDBus, getSubtree("/xyz/openbmc_project/inventory", 0,
+                                         ::testing::ElementsAre(interface)))
+            .WillOnce(::testing::Return(std::move(response)));
+    }
 
     PolicyStore::Entry entry(bool allDevices, std::set<std::string> devices,
                              std::vector<Override> overrides,
@@ -74,7 +90,7 @@ class PolicyStoreTest : public ::testing::Test
 
     boost::asio::io_context io;
     std::shared_ptr<sdbusplus::asio::connection> bus;
-    common::Event event;
+    utils::MockDBusHandler& mockDBus = utils::MockDBusHandler::instance();
     int readyCalls = 0;
     PolicyStore store;
 };
@@ -83,6 +99,53 @@ TEST_F(PolicyStoreTest, InitialState_NotReady_NoCallback)
 {
     EXPECT_FALSE(store.ready());
     EXPECT_EQ(readyCalls, 0);
+}
+
+TEST_F(PolicyStoreTest, Arm_TopologyReadinessFound_LoadsAndBecomesReady)
+{
+    expectSubtree(topologyReadinessInterface,
+                  {{"/xyz/openbmc_project/inventory/system/topology",
+                    {{"xyz.openbmc_project.EntityManager",
+                      {topologyReadinessInterface}}}}});
+    expectSubtree(policyInterface, {});
+
+    store.arm();
+
+    EXPECT_TRUE(store.ready());
+    EXPECT_EQ(readyCalls, 1);
+}
+
+TEST_F(PolicyStoreTest, Arm_TopologyReadinessMissing_StaysNotReady)
+{
+    expectSubtree(topologyReadinessInterface, {});
+
+    store.arm();
+
+    EXPECT_FALSE(store.ready());
+    EXPECT_EQ(readyCalls, 0);
+}
+
+TEST_F(PolicyStoreTest, Arm_LookupError_StaysNotReady)
+{
+    EXPECT_CALL(mockDBus,
+                getSubtree("/xyz/openbmc_project/inventory", 0,
+                           ::testing::ElementsAre(topologyReadinessInterface)))
+        .WillOnce(::testing::Throw(std::runtime_error("ResourceNotFound")));
+
+    store.arm();
+
+    EXPECT_FALSE(store.ready());
+    EXPECT_EQ(readyCalls, 0);
+}
+
+TEST_F(PolicyStoreTest, Arm_SecondCall_DoesNotLookUpAgain)
+{
+    expectSubtree(topologyReadinessInterface, {});
+
+    store.arm();
+    store.arm();
+
+    EXPECT_FALSE(store.ready());
 }
 
 TEST_F(PolicyStoreTest, EmptyCache_NoOverridesNoValues)

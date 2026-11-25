@@ -258,6 +258,16 @@ bool coGetAllDbusProperty::await_suspend(
     return false;
 }
 
+bool coGetSubTree::await_ready() noexcept
+{
+    return true;
+}
+
+bool coGetSubTree::await_suspend(std::coroutine_handle<> /*handle*/) noexcept
+{
+    return false;
+}
+
 bool coLogEvent::await_ready() noexcept
 {
     success = true; // Default to success for tests
@@ -283,5 +293,22 @@ coGetAllDbusProperty::coGetAllDbusProperty(const std::string& service,
     }()),
     service(service), objectPath(objectPath), interface(interface)
 {}
+coGetSubTree::coGetSubTree(const std::string& subtreePath, int depth,
+                           const dbus::Interfaces& ifaceList) :
+    GetSubTreeResponse(), subtreePath(subtreePath), depth(depth),
+    ifaceList(ifaceList)
+{
+    try
+    {
+        static_cast<GetSubTreeResponse&>(*this) =
+            MockDBusHandler::instance().getSubtree(subtreePath, depth,
+                                                   ifaceList);
+        success = true;
+    }
+    catch (const std::exception&)
+    {
+        success = false;
+    }
+}
 
 } // namespace utils

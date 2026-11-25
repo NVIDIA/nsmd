@@ -39,6 +39,11 @@ constexpr auto policyInterface = "xyz.openbmc_project.Configuration.NSM_Policy";
 /** @brief Prefix of the Policy<N> entry interfaces of an NSM_Policy record */
 constexpr auto policyEntryPrefix =
     "xyz.openbmc_project.Configuration.NSM_Policy.Policy";
+/** @brief Added by entity-manager to the platform topology object once every
+ *  record that follows from it (policy, boards, entities) is on D-Bus
+ */
+constexpr auto topologyReadinessInterface =
+    "xyz.openbmc_project.Configuration.TopologyReadiness";
 
 /** @brief Reserved key of a feature's a{sv}: enables or disables the feature */
 constexpr auto enabledKey = "Enabled";

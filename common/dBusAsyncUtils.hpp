@@ -230,6 +230,47 @@ struct coGetAllDbusProperty : dbus::PropertyMap
                          const std::string& interface = "");
 };
 
+/** @struct coGetSubTree
+ *
+ * An awaitable object needed by co_await operator to get the mapper subtree
+ * e.g. auto subtree = co_await utils::coGetSubTree(path, 0, ifaceList);
+ */
+struct coGetSubTree : GetSubTreeResponse
+{
+    const std::string subtreePath;
+    const int depth;
+    const dbus::Interfaces ifaceList;
+
+    /** @brief True once a GetSubTree reply arrives without an error. The
+     * mapper may report no matching objects as an error.
+     */
+    bool success = false;
+
+    /** @brief Returning false to make await_suspend() to be called.
+     */
+    bool await_ready() noexcept;
+
+    /** @brief Called by co_await operator before suspending coroutine. The
+     * method will send out the D-Bus request, register a call back function
+     * for the event when D-Bus method done.
+     */
+    bool await_suspend(std::coroutine_handle<> handle) noexcept;
+
+    /** @brief Called by co_await operator to get return value when awaitable
+     * object completed.
+     */
+    GetSubTreeResponse await_resume() const noexcept
+    {
+        return static_cast<GetSubTreeResponse>(*this);
+    }
+
+    /** @brief Constructor of awaitable object to initialize necessary member
+     * variables.
+     */
+    coGetSubTree(const std::string& subtreePath, int depth,
+                 const dbus::Interfaces& ifaceList);
+};
+
 /* @struct coLogEvent
  *
  * An awaitable object for async D-Bus logging operations

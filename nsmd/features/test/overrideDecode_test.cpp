@@ -141,6 +141,8 @@ TEST(OverrideDecodeTest, InterfaceNames_AreTheEmContract)
                  "xyz.openbmc_project.Configuration.NSM_Policy");
     EXPECT_STREQ(policyEntryPrefix,
                  "xyz.openbmc_project.Configuration.NSM_Policy.Policy");
+    EXPECT_STREQ(topologyReadinessInterface,
+                 "xyz.openbmc_project.Configuration.TopologyReadiness");
     EXPECT_STREQ(enabledKey, "Enabled");
     EXPECT_STREQ(templateValuesKey, "TemplateValues");
 }

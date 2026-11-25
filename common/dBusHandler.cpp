@@ -410,6 +410,37 @@ bool coGetAllDbusProperty::await_suspend(
     return true;
 }
 
+bool coGetSubTree::await_ready() noexcept
+{
+    return false;
+}
+
+bool coGetSubTree::await_suspend(std::coroutine_handle<> handle) noexcept
+{
+    auto& asioConnection = utils::DBusHandler::getAsioConnection();
+
+    asioConnection->async_method_call(
+        [resumeHandle = handle, this](boost::system::error_code ec,
+                                      const GetSubTreeResponse& value) {
+        success = !ec;
+        if (ec)
+        {
+            lg2::info(
+                "xyz.openbmc_project.ObjectMapper GetSubTree failed for path={OBJECT_PATH}. {ERROR_MESSAGE} ",
+                "OBJECT_PATH", subtreePath, "ERROR_MESSAGE", ec.message());
+        }
+        else
+        {
+            static_cast<GetSubTreeResponse&>(*this) = value;
+        }
+        resumeHandle();
+    },
+        mapperService, mapperPath, mapperInterface, "GetSubTree",
+        subtreePath.c_str(), depth, ifaceList);
+
+    return true;
+}
+
 bool coLogEvent::await_ready() noexcept
 {
     return false;
@@ -447,6 +478,11 @@ coGetAllDbusProperty::coGetAllDbusProperty(const std::string& service,
                                            const std::string& interface) :
     dbus::PropertyMap(), service(service), objectPath(objectPath),
     interface(interface)
+{}
+coGetSubTree::coGetSubTree(const std::string& subtreePath, int depth,
+                           const dbus::Interfaces& ifaceList) :
+    GetSubTreeResponse(), subtreePath(subtreePath), depth(depth),
+    ifaceList(ifaceList)
 {}
 
 } // namespace utils

@@ -17,7 +17,6 @@
 
 #pragma once
 
-#include "common/event.hpp"
 #include "features/feature.hpp"
 
 #include <sdbusplus/bus.hpp>
@@ -32,30 +31,28 @@
 #include <string_view>
 #include <vector>
 
-#ifndef NSM_FEATURE_POLICY_WAIT_MS
-#define NSM_FEATURE_POLICY_WAIT_MS 5000
-#endif
-
 namespace nsm::features
 {
 
 /** @brief Cache of the platform policy (NSM_Policy records)
  *
- *  arm() starts a one-shot wait; when it expires every NSM_Policy record is
- *  read once into an immutable cache and onReady is called. The policy file
- *  is optional: no records still makes the cache ready. Records added after
- *  that are logged and not applied.
+ *  Every NSM_Policy record is read once into an immutable cache, and onReady
+ *  is called, when arm() has been called and entity-manager has published
+ *  Configuration.TopologyReadiness. A platform that does not publish it never
+ *  becomes ready. No records still makes the cache ready. Records added
+ *  after the read are logged and not applied.
  */
 class PolicyStore
 {
   public:
-    PolicyStore(sdbusplus::bus_t& bus, const common::Event& event,
-                std::function<void()> onReady);
+    PolicyStore(sdbusplus::bus_t& bus, std::function<void()> onReady);
 
     PolicyStore(const PolicyStore&) = delete;
     PolicyStore& operator=(const PolicyStore&) = delete;
 
-    /** @brief Start the wait. Only the first call has an effect. */
+    /** @brief Read the policy now if TopologyReadiness is published, otherwise
+     *  once it is. Only the first call has an effect.
+     */
     void arm();
 
     bool ready() const
@@ -84,18 +81,21 @@ class PolicyStore
         std::map<std::string, dbus::Value> templateValues;
     };
 
+    requester::Coroutine lookupTopology();
     requester::Coroutine run();
     requester::Coroutine load();
     requester::Coroutine loadRecord(std::string path, std::string service);
     void interfacesAdded(sdbusplus::message::message& msg);
+    void startLoad();
 
-    const common::Event& event;
     std::function<void()> onReady;
     std::unique_ptr<sdbusplus::bus::match_t> lateMatch;
 
     bool armed = false;
+    bool topologyReady = false;
     bool readStarted = false;
     bool isReady = false;
+    std::coroutine_handle<> lookupHandle;
     std::coroutine_handle<> taskHandle;
 
     /** @brief Kind -> entries, in index order */

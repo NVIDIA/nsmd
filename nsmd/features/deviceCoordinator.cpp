@@ -152,7 +152,13 @@ DeviceCoordinator::DeviceCoordinator(SensorManager& manager,
                                      const common::Event& event,
                                      std::function<void()> onDeviceCreated) :
     manager(manager), event(event), onDeviceCreated(std::move(onDeviceCreated)),
-    policy(bus, event, [this]() { start(); }),
+    policy(bus,
+           [this]() {
+               lg2::info(
+                   "Feature policy ready: creating {COUNT} queued devices",
+                   "COUNT", pending.size());
+               start();
+           }),
     discovery(bus, event,
               [this](DiscoveredDevice device) { onDevice(std::move(device)); })
 {}
@@ -164,7 +170,11 @@ void DeviceCoordinator::onDevice(DiscoveredDevice device)
     if (policy.ready())
     {
         start();
+        return;
     }
+    lg2::info("Device {NAME}: queued, waiting for feature policy ({COUNT} "
+              "pending)",
+              "NAME", pending.back().name, "COUNT", pending.size());
 }
 
 void DeviceCoordinator::start()
@@ -187,6 +197,9 @@ requester::Coroutine DeviceCoordinator::processQueue()
         {
             // Failed before any feature was created; a later
             // InterfacesAdded for the record may retry it.
+            lg2::info("NSM_Telemetry {PATH}: device not created, retried on "
+                      "the next InterfacesAdded",
+                      "PATH", telemetryPath);
             discovery.forget(telemetryPath);
             continue;
         }

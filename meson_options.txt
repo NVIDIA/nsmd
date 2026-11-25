@@ -592,15 +592,6 @@ option(
 )
 
 option(
-    'feature-policy-wait-ms',
-    type: 'integer',
-    min: 0,
-    max: 60000,
-    description: 'Wait after the first NSM_Telemetry record before reading NSM_Policy records, in milliseconds',
-    value: 5000,
-)
-
-option(
     'feature-yield-budget-us',
     type: 'integer',
     min: 100,

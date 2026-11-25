@@ -112,6 +112,8 @@ void TelemetryDiscovery::scan()
     {
         auto subtree = utils::DBusHandler().getSubtree(
             "/xyz/openbmc_project/inventory", 0, {telemetryInterface});
+        lg2::info("NSM_Telemetry startup scan: {COUNT} records", "COUNT",
+                  subtree.size());
         for (const auto& [objPath, _] : subtree)
         {
             enqueue(objPath);
@@ -170,6 +172,9 @@ requester::Coroutine TelemetryDiscovery::processQueue()
         if (rc != NSM_SW_SUCCESS)
         {
             // A later InterfacesAdded for the record may retry it.
+            lg2::info("NSM_Telemetry {PATH}: not read, retried on the next "
+                      "InterfacesAdded",
+                      "PATH", telemetryPath);
             seen.erase(telemetryPath);
             continue;
         }
@@ -278,6 +283,8 @@ requester::Coroutine TelemetryDiscovery::readDevice(std::string telemetryPath,
         out.variables.emplace(key, std::move(value));
     }
 
+    // EM announces a record's sub-interfaces, FeatureOverrides included,
+    // before its NSM_Telemetry interface, so one missing here is absent.
     if (hasInterface(recordServices, telemetryOverridesInterface))
     {
         FeaturesMap features = co_await coGetAllAs<FeaturesMap>(

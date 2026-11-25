@@ -61,11 +61,6 @@ add_project_arguments(
     language: ['cpp', 'c'],
 )
 
-add_project_arguments(
-    '-DNSM_FEATURE_POLICY_WAIT_MS=' + get_option('feature-policy-wait-ms').to_string(),
-    language: ['cpp', 'c'],
-)
-
 if get_option('grace-spi-operations').enabled()
     add_project_arguments(
         '-DENABLE_GRACE_SPI_OPERATIONS',
