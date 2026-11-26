@@ -253,6 +253,9 @@ if get_option('tests').enabled()
     subdir('nsmCommon/test')
     subdir('nsmProgressCounters/test')
     subdir('features/test')
+    if nst_enabled
+        subdir('nst/test')
+    endif
 
     # Conditional test subdirs (same logic as subdir processing above)
     foreach d : valid_nsmd_subdirs

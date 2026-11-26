@@ -32,6 +32,12 @@
 
 #include <limits>
 #include <memory>
+#include <string_view>
+
+namespace tal::nst
+{
+struct Definition; // nvidia-tal nst/types.hpp: a generated constant
+}
 
 namespace utils
 {
@@ -95,6 +101,20 @@ class NsmNumericSensorValue
     {
         (void)evaluator;
         return false;
+    }
+
+    /**
+     * @brief Hand this value object the two static NST facts of its sensor
+     * (producer contract v3): the catalog definition and the device
+     * the value belongs to. No-op for observers that do not feed nvidia-tal;
+     * NsmNumericSensorShmem stores them and puts them on every record it
+     * caches. nullptr definition: the value is not streamed.
+     */
+    virtual void setNstFacts(const tal::nst::Definition* definition,
+                             const NsmDevice* device)
+    {
+        (void)definition;
+        (void)device;
     }
 
     /**
@@ -208,6 +228,10 @@ class NsmNumericSensorValueAggregate : public NsmNumericSensorValue
     /** @brief Clear the threshold alarms of every object in the aggregate. */
     bool clearThresholdAlarms() override;
 
+    /** @brief Forward the NST facts to every object in the aggregate. */
+    void setNstFacts(const tal::nst::Definition* definition,
+                     const NsmDevice* device) override;
+
     const std::vector<std::unique_ptr<NsmNumericSensorValue>>&
         getObjects() const
     {
@@ -314,6 +338,12 @@ class NsmNumericSensorShmem : public NsmNumericSensorValue
         const std::string& association,
         std::unique_ptr<SMBusSensorBytesConverter> smbusSensorBytesConverter);
     void updateReading(double value, uint64_t timestamp = 0) final;
+    void setNstFacts(const tal::nst::Definition* definition,
+                     const NsmDevice* device) final
+    {
+        this->definition = definition;
+        this->device = device;
+    }
 
   private:
     static const std::string valueInterface;
@@ -322,6 +352,10 @@ class NsmNumericSensorShmem : public NsmNumericSensorValue
     const std::string objPath;
     const std::string association;
     std::unique_ptr<SMBusSensorBytesConverter> smbusSensorBytesConverter;
+    // NST facts (contract v3): put on every cached record; the identity view
+    // is taken from `device` per call, never cached (lifetime rule G-2).
+    const tal::nst::Definition* definition = nullptr;
+    const NsmDevice* device = nullptr;
 };
 
 /** @class NsmNumericSensorCompositeChildValue
