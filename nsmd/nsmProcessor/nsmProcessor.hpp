@@ -81,6 +81,7 @@
 #include <xyz/openbmc_project/State/ProcessorPerformance/server.hpp>
 
 #include <cstdint>
+#include <string_view>
 
 namespace nsm
 {
@@ -585,6 +586,11 @@ class NsmPowerCap : public NsmSensor
     {
         return powerCapIntf;
     }
+    /** Hand the requested persistent and one-shot limits to nvidia-tal under
+     *  the persistency interface, keyed like the PowerCap value (plain
+     *  records; the streamed power-limit rows are the GPU base power limit,
+     *  see createGPUPowerLimit). */
+    void updatePersistencyOnSharedMemory();
 
   private:
     std::shared_ptr<NsmPowerCapIntf> powerCapIntf = nullptr;
