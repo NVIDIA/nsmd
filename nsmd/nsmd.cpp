@@ -32,6 +32,7 @@
 #include "socket_manager.hpp"
 #ifdef ENABLE_NST
 #include "nst/nstKnobBridge.hpp"
+#include "nst/nstParticipant.hpp"
 #include "nst/nstReadout.hpp"
 #endif
 
@@ -106,6 +107,15 @@ int main(int argc, char** argv)
             bus, "/xyz/openbmc_project/inventory");
 
         bus.request_name("xyz.openbmc_project.NSM");
+#ifdef ENABLE_NST
+        // The NST participant object (com.nvidia.Telemetry.Nst.Participant)
+        // is on the bus from here on, before the TAL namespace init creates
+        // the module: Stopped, Reason LibraryNotReady. A participant is
+        // never invisible to the object mapper (owner rule, 19 Nov 2026).
+        // readout() first: it owns the ObjectManager that covers the path.
+        nsm::nst::readout();
+        nsm::nst::participant();
+#endif
         nsm::InstanceIdDb instanceIdDb;
         mctp_socket::Manager sockManager;
         nsm::EventManager eventManager;
@@ -188,6 +198,9 @@ int main(int argc, char** argv)
         try
         {
             nsm::nst::readout().start(nsm::nst::loopPost());
+            // Participant object (published above): from here it follows
+            // the module's lifecycle read-out, Role Producer.
+            nsm::nst::participant().start(nsm::nst::loopPost());
         }
         catch (const std::exception& e)
         {
