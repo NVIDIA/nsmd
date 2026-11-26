@@ -64,6 +64,11 @@ endif
 
 nsmd_headers = ['.', '..', '../libnsm', '../requester', '../common', '../dot']
 
+# NST streaming (design chapter 4; producer contract v3): the catalogue,
+# identity, library and transport live in the nvidia-tal NST module. nsmd
+# puts two static facts on the records it already feeds (nst/*.hpp,
+# header-only; nothing to compile here).
+
 # Subdirectories ALWAYS compiled (core functionality)
 subdir('nsmRawCommand')
 subdir('nsmLongRunning')
