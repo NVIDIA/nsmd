@@ -31,6 +31,9 @@
 #if defined(ENABLE_NST) && defined(NVIDIA_SHMEM)
 #include "nsmCommon/sharedMemCommon.hpp"
 #endif
+#ifdef ENABLE_NST
+#include <tal.hpp>
+#endif
 
 #include <phosphor-logging/lg2.hpp>
 
@@ -811,6 +814,30 @@ requester::Coroutine NsmDevice::updateFruDeviceIntf()
             lg2::error("getFRU() return failed, rc={RC} eid={EID}", "RC",
                        utils::nsmSwCodeToString(rc), "EID", eid);
         }
+#ifdef ENABLE_NST
+        // NST producer contract, device detail: hand the module the detail
+        // this fetch produced (device GUID, marketing name, serial). The
+        // module decides per device schema what reaches the manifest. This
+        // runs before setOnline(), so the first manifest is complete; the
+        // call copies the strings and never blocks.
+        else if (!uuid.empty())
+        {
+            const auto text = [&properties](uint8_t id) -> std::string_view {
+                const auto it = properties.find(id);
+                if (it == properties.end())
+                {
+                    return {};
+                }
+                const auto* str = std::get_if<std::string>(&it->second);
+                return str != nullptr ? std::string_view(*str)
+                                      : std::string_view{};
+            };
+            tal::TelemetryAggregator::describeDevice(
+                uuid,
+                tal::nst::DeviceInfo{text(DEVICE_GUID), text(MARKETING_NAME),
+                                     text(SERIAL_NUMBER)});
+        }
+#endif
     }
 
     // Determine currently supported properties by checking specific known
