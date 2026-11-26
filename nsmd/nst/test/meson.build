@@ -14,6 +14,23 @@ test(
     workdir: meson.current_source_dir(),
 )
 
+# The NST read-out publisher: read-outs fed on a mocked bus; the
+# object appears at /xyz/openbmc_project/telemetry/nst/devices/<URN> with
+# the six properties, an update is one PropertiesChanged, removal deletes
+# it, a change posted after the publisher is gone is dropped.
+test(
+    'nstReadout_test',
+    executable(
+        'nstReadout_test',
+        'nstReadout_test.cpp',
+        implicit_include_directories: false,
+        include_directories: ['.', '..'],
+        link_args: dynamic_linker,
+        dependencies: tests_deps,
+    ),
+    workdir: meson.current_source_dir(),
+)
+
 # The knob bridge: status mapping, value check and rounding, the setter
 # call with its persistency, the outcome reported once (success, device
 # unreachable, timeout, throwing setter), the loop-post hook.

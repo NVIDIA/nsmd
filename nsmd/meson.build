@@ -64,10 +64,15 @@ endif
 
 nsmd_headers = ['.', '..', '../libnsm', '../requester', '../common', '../dot']
 
-# NST streaming (design chapter 4; producer contract v3): the catalogue,
+# NST streaming (producer contract v3): the catalog,
 # identity, library and transport live in the nvidia-tal NST module. nsmd
 # puts two static facts on the records it already feeds (nst/*.hpp,
-# header-only; nothing to compile here).
+# header-only) and publishes the module's device read-out on its own tree
+# (nst/nstReadout.cpp; needs the Telemetry.Nst.Device binding of
+# phosphor-dbus-interfaces, checked in the top-level meson.build).
+if nst_enabled
+    sources += ['nst/nstReadout.cpp']
+endif
 
 # Subdirectories ALWAYS compiled (core functionality)
 subdir('nsmRawCommand')
