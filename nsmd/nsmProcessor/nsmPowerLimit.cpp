@@ -17,6 +17,8 @@
 
 #include "nsmPowerLimit.hpp"
 #ifdef ENABLE_NST
+#include "nst/nstKnobBridge.hpp"
+
 #include <nst/definitions.hpp>
 // The catalog row of a fed value: the generated constant, or null when
 // NST is compiled out (then the record takes nvidia-tal's legacy path).
@@ -730,6 +732,43 @@ void createGPUPowerLimit(std::shared_ptr<NsmDevice> nsmDevice,
                                    AsyncSetOperationInfo{setPowerLimitHandler,
                                                          nsmPowerLimitSensor,
                                                          nsmDevice});
+#ifdef ENABLE_NST
+        // Actuation (producer contract v3): the one-shot write of
+        // GPUBasePowerWatts.SetPoint as the catalog knob, same setter as
+        // the PATCH (the persistent write stays Redfish-only, the catalogue
+        // carries no knob for it). The knob is keyed on the real D-Bus
+        // property of this object whose value its write changes
+        // (Control.Power.Persistency OneShotPowerLimit, the record the
+        // one-shot sensor above feeds); the module never reads the key, it
+        // is the knob's name in the D-Bus read-out. The identity is usually
+        // empty here (EM configuration before MCTP discovery): the module
+        // holds the knob until the first record of this path carries it,
+        // so the anchor is the knob's own path. A failure (the poster could
+        // not be created) leaves the GPU without the knob; the control
+        // object and its PATCH path are unaffected.
+        try
+        {
+            nst::KnobSetter setter =
+                [sensor = nsmPowerLimitSensor](
+                    const AsyncSetOperationValueType& value,
+                    AsyncOperationStatusType* status,
+                    std::shared_ptr<NsmDevice> device) {
+                return sensor->setPowerLimit(value, status, std::move(device));
+            };
+            tal::TelemetryAggregator::registerKnob(
+                objPath, persistencyIntf->interface, "OneShotPowerLimit",
+                tal::nst::KnobMeta{
+                    &tal::nst::gpu::knobs::base_power_limit_oneshot,
+                    nsmDevice->uuidRef(), objPath},
+                nst::makeApply(std::move(setter), nsmDevice, false),
+                nst::loopPost());
+        }
+        catch (const std::exception& e)
+        {
+            lg2::error("NST: base power knob of {PATH} not declared: {ERR}",
+                       "PATH", objPath, "ERR", e.what());
+        }
+#endif
         auto nsmDefaultPowerLimit = std::make_shared<NsmDefaultPowerLimit>(
             name, type, RATED_GPU_BASE_POWER_LIMIT, powerLimitsIntf);
         nsmDevice->addStaticSensor(nsmDefaultPowerLimit);
