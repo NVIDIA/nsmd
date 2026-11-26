@@ -163,6 +163,63 @@ if get_option('shmem').enabled() and not cx8_features
     conf_data.set('NVIDIA_SHMEM', 0)
 endif
 
+# NST streaming (producer contract v3). With -Dnst=enabled the installed
+# nvidia-tal must carry the NST module (nst/definitions.hpp, the device
+# read-out API) and phosphor-dbus-interfaces the Telemetry.Nst interfaces,
+# or configure fails with the reason; with the default auto the feed is on
+# when they do and off otherwise, so a CI image or a developer build turns
+# NST on by installing a nvidia-tal built with the module. A platform
+# recipe sets the option explicitly. Subproject dependencies (local builds)
+# are built from source alongside and cannot be probed; they count as
+# current.
+nst_opt = get_option('nst')
+nst_enabled = false
+if nst_opt.allowed()
+    nvidia_tal_nst = dependency('nvidia-tal', required: nst_opt.enabled())
+    nst_missing = ''
+    if not nvidia_tal_nst.found()
+        nst_missing = 'nvidia-tal not found'
+    elif nvidia_tal_nst.type_name() != 'internal'
+        if not cpp.has_header(
+            'nst/definitions.hpp',
+            dependencies: nvidia_tal_nst,
+        )
+            nst_missing = 'the installed nvidia-tal was built without the NST module (nst/definitions.hpp)'
+        elif not cpp.compiles(
+            '''#include <tal.hpp>
+            void probe(tal::nst::DeviceReadoutChanged cb, tal::nst::LoopPost post)
+            { tal::TelemetryAggregator::onNstDeviceChanged(cb, post); }''',
+            name: 'nvidia-tal has the NST device read-out API',
+            dependencies: nvidia_tal_nst,
+        )
+            nst_missing = 'the installed nvidia-tal has no device read-out API (tal::TelemetryAggregator::onNstDeviceChanged); tal.hpp is older'
+        endif
+    endif
+    if nst_missing == '' and phosphor_dbus_interfaces.type_name() != 'internal'
+        if not cpp.has_header(
+            'com/nvidia/Telemetry/Nst/Device/server.hpp',
+            dependencies: phosphor_dbus_interfaces,
+        )
+            nst_missing = 'the installed phosphor-dbus-interfaces has no com.nvidia.Telemetry.Nst.Device'
+        elif not cpp.has_header(
+            'com/nvidia/Telemetry/Nst/Participant/server.hpp',
+            dependencies: phosphor_dbus_interfaces,
+        )
+            nst_missing = 'the installed phosphor-dbus-interfaces has no com.nvidia.Telemetry.Nst.Participant'
+        endif
+    endif
+    if nst_missing == ''
+        nst_enabled = true
+    elif nst_opt.enabled()
+        error('-Dnst=enabled: ' + nst_missing)
+    else
+        message('NST streaming off: ' + nst_missing)
+    endif
+endif
+if nst_enabled
+    conf_data.set('ENABLE_NST', 0)
+endif
+
 if get_option('enable-histogram').enabled()
     # FEC histogram is supported on CX devices (CX9+, and CX8 per-platform), so it
     # must be available even on cx8-features builds. The heavier histograms stay
@@ -390,6 +447,36 @@ deps = [
 if get_option('shmem').enabled() and not cx8_features
     nvidia_shmem = dependency('nvidia-tal', required: true)
     deps += nvidia_shmem
+endif
+
+if nst_enabled
+    # NST streaming is a nvidia-tal module: nsmd only puts the catalog
+    # definition and the device identity on the records it already feeds
+    # (producer contract v3); libnst is the module's dependency, not nsmd's.
+    # nvidia_tal_nst was resolved with the option above.
+    if not (get_option('shmem').enabled() and not cx8_features)
+        deps += nvidia_tal_nst
+    endif
+endif
+
+if (get_option('shmem').enabled() and not cx8_features) or nst_enabled
+    # Coordinated rebuild (contract v3 F): sharedMemCommon.cpp fills the two
+    # trailing record fields whenever nvidia-tal is a dependency (NST on or
+    # off), so they must exist in the installed nvidia-tal, or the image
+    # mixes record layouts. A subproject nvidia-tal (local builds) is built
+    # from source alongside and cannot be probed this way; it is current by
+    # construction.
+    nvidia_tal_probe = dependency('nvidia-tal', required: true)
+    if nvidia_tal_probe.type_name() != 'internal' and not cpp.has_member(
+        'tal::TelemetryData',
+        'definition',
+        prefix: '#include <tal.hpp>',
+        dependencies: nvidia_tal_probe,
+    )
+        error(
+            'nsmd needs a nvidia-tal with the producer contract v3 record (tal::TelemetryData::definition); the installed tal.hpp is older',
+        )
+    endif
 endif
 
 systemd = dependency('systemd')

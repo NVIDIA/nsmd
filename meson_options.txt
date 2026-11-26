@@ -12,6 +12,12 @@ option(
     value: 'enabled',
 )
 option(
+    'nst',
+    type: 'feature',
+    description: 'Feed the nvidia-tal NST streaming module as a producer contract v3 producer: catalog definition and device identity on every record, the GPU power knob, device detail, the device read-out (the module owns catalog, identity, libnst). enabled: the installed nvidia-tal and phosphor-dbus-interfaces must carry the module and the Telemetry.Nst interfaces; auto (default): on when they do, off otherwise; disabled: never',
+    value: 'auto',
+)
+option(
     'progressCounter',
     type: 'feature',
     description: 'Enable sensors progress counter functionality with memfd',
