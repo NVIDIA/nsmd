@@ -18,6 +18,24 @@ test(
 # object appears at /xyz/openbmc_project/telemetry/nst/devices/<URN> with
 # the six properties, an update is one PropertiesChanged, removal deletes
 # it, a change posted after the publisher is gone is dropped.
+# The NST participant publisher (Participant interface, 19 Nov 2026): the
+# one object at /xyz/openbmc_project/telemetry/nst/participant, Role
+# Producer, Name and Role constant; an applied read-out is one
+# PropertiesChanged naming what moved (State, Reason, Connected),
+# an unchanged one is silent; a change after the publisher is gone is dropped.
+test(
+    'nstParticipant_test',
+    executable(
+        'nstParticipant_test',
+        'nstParticipant_test.cpp',
+        implicit_include_directories: false,
+        include_directories: ['.', '..'],
+        link_args: dynamic_linker,
+        dependencies: tests_deps,
+    ),
+    workdir: meson.current_source_dir(),
+)
+
 test(
     'nstReadout_test',
     executable(

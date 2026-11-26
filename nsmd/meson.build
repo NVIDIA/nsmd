@@ -71,7 +71,7 @@ nsmd_headers = ['.', '..', '../libnsm', '../requester', '../common', '../dot']
 # (nst/nstReadout.cpp; needs the Telemetry.Nst.Device binding of
 # phosphor-dbus-interfaces, checked in the top-level meson.build).
 if nst_enabled
-    sources += ['nst/nstReadout.cpp']
+    sources += ['nst/nstReadout.cpp', 'nst/nstParticipant.cpp']
 endif
 
 # Subdirectories ALWAYS compiled (core functionality)

@@ -490,6 +490,48 @@ read-out API (`nstDevices`, `nstDevice`, `onNstDeviceChanged`,
 (`meson.build`: `has_header` of the binding, `cpp.compiles` of the API);
 with the option disabled neither is required.
 
+## The participant object
+
+Besides the read-out objects, nsmd serves one object implementing
+`com.nvidia.Telemetry.Nst.Participant` at
+
+```
+/xyz/openbmc_project/telemetry/nst/participant
+```
+
+(`nstParticipant.cpp`), under the same ObjectManager. It is the one
+interface every NST participant on a Manager has, the BMC gateway included,
+so bmcweb finds all of them through the object mapper by this interface
+alone and composes one Status view, with no service name or path of ours in
+its code. Five properties, all read-only: `Name` (`nsmd`) and `Role`
+(`Producer`) are constant, set once at construction and never signalled;
+`State`, `Reason` and `Connected` move. The object is on the bus as soon as
+nsmd owns its bus name, before the TAL namespace init creates the module
+(`State` `Stopped`, `Reason` `LibraryNotReady`), so a participant is never
+invisible to the mapper. `State`, `Reason` and `Connected` then follow the
+nvidia-tal module's participant read-out
+(`tal::TelemetryAggregator::nstParticipant`, `onNstParticipantChanged`;
+the derivation table is in nvidia-tal `lib/nst/README.md`, "Participant
+read-out"). Three states: `Stopped` with the `Reason` (`Disabled`,
+`SettingsNotRead`, `LibraryNotReady`); `Running` while sending (`Connected`
+true), also while the module retries by itself after send failures
+(`Connected` false, `Reason` stays `None`); `Failed` on a stored transport
+or destination the producer cannot use (`TransportNotAllowed`,
+`InvalidConfiguration`) or a library that is gone (`LibraryLost`).
+`IngressUnavailable` is the gateway's reason; a producer never reports it
+and the mapping carries it only to stay exhaustive. A change is one
+`PropertiesChanged` naming exactly what moved, the enumerations as their
+full dotted strings; an unchanged read-out is silent; a bus that refuses
+the signal never lets an exception out of the change callback.
+
+There is no method on the interface. The settings object stays the only
+configuration contract: the module acts on the stored settings when they
+change, and the outcome shows in these properties. Nothing in this path
+blocks nsmd's loop: no D-Bus call, no wait on the module (hard rule of
+4 Nov 2026).
+
+Needs the `com/nvidia/Telemetry/Nst/Participant/server.hpp` binding of
+phosphor-dbus-interfaces (checked in the top-level `meson.build`).
 ## Adding a value to the stream
 
 1. The value must reach nvidia-tal through `cacheTALData` with a stable
