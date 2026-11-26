@@ -28,6 +28,9 @@
 #include "requester/mctp_endpoint_discovery.hpp"
 #include "sensorManager.hpp"
 #include "utils.hpp"
+#if defined(ENABLE_NST) && defined(NVIDIA_SHMEM)
+#include "nsmCommon/sharedMemCommon.hpp"
+#endif
 
 #include <phosphor-logging/lg2.hpp>
 
@@ -545,6 +548,11 @@ bool NsmDevice::updateDiscoveryIdentifiers(eid_t eid, uuid_t uuid,
         this->eid = eid;
         this->mctpLocalEid =
             mctpLocalEid; // may be nullopt if MCTP did not provide LocalEID
+#if defined(ENABLE_NST) && defined(NVIDIA_SHMEM)
+        // Records cached since the last flush carry a view into this->uuid:
+        // a batch never straddles an identity change (contract v3 G-2).
+        nsm_shmem_utils::SharedMemoryManager::updateAggregateTelemetryOnTAL();
+#endif
         this->uuid = uuid;
         this->mctpMedium = mctpMedium;
         this->mctpBinding = mctpBinding;

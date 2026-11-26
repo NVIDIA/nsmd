@@ -423,6 +423,15 @@ class NsmDevice :
         return uuid;
     }
 
+    /** @brief The device identity (MCTP endpoint UUID) by reference, for the
+     *  NST identity view on each cached record (producer contract v3). The
+     *  buffer is reassigned only in updateDiscoveryIdentifiers(), after the
+     *  pending batch is flushed; the device itself is never destroyed. */
+    const uuid_t& uuidRef() const
+    {
+        return uuid;
+    }
+
     /** @brief MCTP LocalEID (BMC endpoint on the route to this device);
      *  nullopt if not yet set from MCTP discovery */
     std::optional<eid_t> getMctpLocalEid() const
