@@ -552,8 +552,12 @@ bool NsmDevice::updateDiscoveryIdentifiers(eid_t eid, uuid_t uuid,
         this->mctpLocalEid =
             mctpLocalEid; // may be nullopt if MCTP did not provide LocalEID
 #if defined(ENABLE_NST) && defined(NVIDIA_SHMEM)
-        // Records cached since the last flush carry a view into this->uuid:
-        // a batch never straddles an identity change (contract v3 G-2).
+        // Hand the pending batch over before the endpoint changes. The NST
+        // identity on the records is the position text (nstIdentity(), a
+        // buffer that is never reassigned), so this is no lifetime rule any
+        // more; it keeps the records read from the outgoing endpoint of this
+        // position apart from the incoming one (contract v3, revised
+        // 19 Nov 2026).
         nsm_shmem_utils::SharedMemoryManager::updateAggregateTelemetryOnTAL();
 #endif
         this->uuid = uuid;
@@ -818,7 +822,10 @@ requester::Coroutine NsmDevice::updateFruDeviceIntf()
         // this fetch produced (device GUID, marketing name, serial). The
         // module decides per device schema what reaches the manifest. This
         // runs before setOnline(), so the first manifest is complete; the
-        // call copies the strings and never blocks.
+        // call copies the strings and never blocks. Keyed on the position
+        // identity (nstIdentity(), non-empty once the UUID is set); the
+        // MCTP UUID itself is not part of the detail, the Redfish-matching
+        // id is the device GUID.
         else if (!uuid.empty())
         {
             const auto text = [&properties](uint8_t id) -> std::string_view {
@@ -832,7 +839,7 @@ requester::Coroutine NsmDevice::updateFruDeviceIntf()
                                       : std::string_view{};
             };
             tal::TelemetryAggregator::describeDevice(
-                uuid,
+                nstIdentity(),
                 tal::nst::DeviceInfo{text(DEVICE_GUID), text(MARKETING_NAME),
                                      text(SERIAL_NUMBER)});
         }

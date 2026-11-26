@@ -355,8 +355,9 @@ class NsmNumericSensorShmem : public NsmNumericSensorValue
     const std::string objPath;
     const std::string association;
     std::unique_ptr<SMBusSensorBytesConverter> smbusSensorBytesConverter;
-    // NST facts (contract v3): put on every cached record; the identity view
-    // is taken from `device` per call, never cached (lifetime rule G-2).
+    // NST facts (contract v3): put on every cached record; the identity
+    // (the device position, NsmDevice::nstIdentity()) is taken from `device`
+    // per call, so it is empty until the device is discovered.
     const tal::nst::Definition* definition = nullptr;
     const NsmDevice* device = nullptr;
 };

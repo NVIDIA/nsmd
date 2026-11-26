@@ -53,6 +53,62 @@ TEST(nsmDevice, GoodTest)
     EXPECT_EQ(nsmDevice.isOnline(), true);
 }
 
+// NST identity (decided 19 Nov 2026): the device position, not the
+// MCTP UUID. Two devices of one type with different instance numbers differ;
+// a type differs from another at the same instance; an undiscovered device
+// (no UUID yet) has an empty identity so the nvidia-tal module drops its
+// records and holds its knobs; a rediscovery with a new EID and UUID (the
+// part in this position was swapped) keeps the text and even its buffer, so
+// the URN hashed from it is unchanged.
+TEST(nsmDevice, TestNstIdentityIsThePositionAndSurvivesRediscovery)
+{
+    MockNsmDevice gpu0(0, 0, "MCTP_UUID",
+                       "11111111-1111-1111-1111-111111111111", 0);
+    MockNsmDevice gpu1(0, 1, "MCTP_UUID",
+                       "22222222-2222-2222-2222-222222222222", 0);
+    MockNsmDevice cpu0(6, 0, "MCTP_UUID",
+                       "33333333-3333-3333-3333-333333333333", 0);
+    // type 5 at instance 0 in two roles: GPU SMA (role 1) and
+    // processor-module SMA (role 3) are two devices, two identities
+    MockNsmDevice gpuSma0(5, 0, "MCTP_UUID",
+                          "44444444-4444-4444-4444-444444444444", 1);
+    MockNsmDevice pmSma0(5, 0, "MCTP_UUID",
+                         "55555555-5555-5555-5555-555555555555", 3);
+    EXPECT_EQ(gpu0.nstIdentity(), "GPU_0");
+    EXPECT_EQ(gpu1.nstIdentity(), "GPU_1");
+    EXPECT_EQ(cpu0.nstIdentity(), "CPU_0");
+    EXPECT_NE(gpu0.nstIdentity(), gpu1.nstIdentity());
+    EXPECT_NE(gpu0.nstIdentity(), cpu0.nstIdentity());
+    EXPECT_EQ(gpuSma0.nstIdentity(), "MCTPBRIDGE_0_R1");
+    EXPECT_EQ(pmSma0.nstIdentity(), "MCTPBRIDGE_0_R3");
+    EXPECT_NE(gpuSma0.nstIdentity(), pmSma0.nstIdentity());
+
+    // Configured from entity-manager, not discovered yet: no identity.
+    MockNsmDevice gpu2(0, 2, "MCTP_EID", "21", 0);
+    EXPECT_TRUE(gpu2.getUuid().empty());
+    EXPECT_TRUE(gpu2.nstIdentity().empty());
+
+    // First discovery gives the device its identity: the position text.
+    std::string assocPath = "/test/path";
+    std::string medium = "PCIe";
+    std::string binding = "PCIE";
+    EXPECT_TRUE(gpu2.updateDiscoveryIdentifiers(
+        21, "44444444-4444-4444-4444-444444444444", 2, assocPath, medium,
+        binding, std::nullopt));
+    EXPECT_EQ(gpu2.nstIdentity(), "GPU_2");
+    const char* buffer = gpu2.nstIdentity().data();
+
+    // The part behind the position is swapped: new EID, new UUID, same
+    // medium and binding (preferred). The identity text and buffer stay.
+    EXPECT_TRUE(gpu2.updateDiscoveryIdentifiers(
+        31, "55555555-5555-5555-5555-555555555555", 2, assocPath, medium,
+        binding, std::nullopt));
+    EXPECT_EQ(gpu2.getEid(), 31);
+    EXPECT_EQ(gpu2.getUuid(), "55555555-5555-5555-5555-555555555555");
+    EXPECT_EQ(gpu2.nstIdentity(), "GPU_2");
+    EXPECT_EQ(gpu2.nstIdentity().data(), buffer);
+}
+
 TEST(nsmDevice, TestMctpEid)
 {
     MockNsmDevice nsmDeviceBase(10, 5, "MCTP_EID", "8", 2);

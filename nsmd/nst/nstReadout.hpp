@@ -40,11 +40,12 @@
  * appear after nsmd acquired its name. The path needs no identity-to-
  * inventory mapping, is identical across producers, and a device can never
  * be missing because of how its inventory objects are named. The read-out
- * identity (the MCTP UUID text nsmd puts on its records, the text the URN
- * device id is hashed from) keys the objects here and has no property of
- * its own: the URN identifies the device to every reader. An Association
- * from the object to the device's inventory object is a possible later
- * addition, not part of this change.
+ * identity (the device position text nsmd puts on its records, e.g.
+ * "GPU_0", NsmDevice::nstIdentity(); the text the URN device id is hashed
+ * from) keys the objects here and has no property of its own: the URN
+ * identifies the device to every reader. An
+ * Association from the object to the device's inventory object is a
+ * possible later addition, not part of this change.
  *
  * Thread rule: the one subscription hands the module nsmd's LoopPost (the
  * same poster the knob Apply uses), so apply() always runs on nsmd's

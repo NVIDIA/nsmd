@@ -248,8 +248,7 @@ void NsmPersistentPowerLimit::updateLimitsOnSharedMemory()
     std::vector<uint8_t> smbusData = {};
     std::string_view identity;
 #ifdef ENABLE_NST
-    identity = nsmDevice ? std::string_view(nsmDevice->uuidRef())
-                         : std::string_view{};
+    identity = nsmDevice ? nsmDevice->nstIdentity() : std::string_view{};
 #endif
     nv::sensor_aggregation::DbusVariantType enforced{
         powerLimitsIntf->powerCap()};
@@ -570,8 +569,7 @@ void NsmOneShotPowerLimit::updateLimitOnSharedMemory()
     std::vector<uint8_t> smbusData = {};
     std::string_view identity;
 #ifdef ENABLE_NST
-    identity = device ? std::string_view(device->uuidRef())
-                      : std::string_view{};
+    identity = device ? device->nstIdentity() : std::string_view{};
 #endif
     nv::sensor_aggregation::DbusVariantType oneShot{
         persistencyIntf->oneShotPowerLimit()};
@@ -759,7 +757,7 @@ void createGPUPowerLimit(std::shared_ptr<NsmDevice> nsmDevice,
                 objPath, persistencyIntf->interface, "OneShotPowerLimit",
                 tal::nst::KnobMeta{
                     &tal::nst::gpu::knobs::base_power_limit_oneshot,
-                    nsmDevice->uuidRef(), objPath},
+                    nsmDevice->nstIdentity(), objPath},
                 nst::makeApply(std::move(setter), nsmDevice, false),
                 nst::loopPost());
         }

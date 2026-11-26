@@ -85,16 +85,17 @@ TEST(SharedMemoryManager, CacheTALData_NstFactsDefaultToNotStreamed)
     EXPECT_TRUE(SharedMemoryManager::telemetryData[0].identity.empty());
 
     const tal::nst::Definition row{7, 3, "row", nullptr};
-    const std::string uuid = "11111111-2222-3333-4444-555555555555";
+    // the identity as nsmd feeds it: the device position (19 Nov 2026)
+    const std::string identity = "GPU_0";
     SharedMemoryManager::cacheTALData("/test/path", "TestIface", "TestProp",
                                       raw, val, "/assoc/path", 0, &row,
-                                      std::string_view(uuid));
+                                      std::string_view(identity));
     ASSERT_EQ(SharedMemoryManager::telemetryData.size(), 2u);
     EXPECT_EQ(SharedMemoryManager::telemetryData[1].definition, &row);
-    EXPECT_EQ(SharedMemoryManager::telemetryData[1].identity, uuid);
-    // The view points into the caller's buffer (lifetime rule G-2).
+    EXPECT_EQ(SharedMemoryManager::telemetryData[1].identity, identity);
+    // The view points into the caller's buffer, not a copy.
     EXPECT_EQ(SharedMemoryManager::telemetryData[1].identity.data(),
-              uuid.data());
+              identity.data());
 
     SharedMemoryManager::telemetryData.clear();
 }

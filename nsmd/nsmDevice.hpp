@@ -225,6 +225,20 @@ class NsmDevice :
         discoveryPending = false;
         isDeviceActive = false;
         initMsgTypesSensor();
+        // NST identity (decided 19 Nov 2026): the device POSITION,
+        // fixed by the platform configuration; composed once, never
+        // reassigned. See nstIdentity().
+        nstIdentityText = utils::getDeviceInstanceName(this->deviceType,
+                                                       this->instanceNumber);
+        // Two device kinds share a type and differ only in role (the GPU SMA
+        // and the processor-module SMA are both type 5, roles 1 and 3), so a
+        // non-reserved role is part of the position text: "MCTPBRIDGE_0_R1"
+        // and "MCTPBRIDGE_0_R3" are two devices, not one.
+        if (this->deviceRole != NSM_DEV_ROLE_RESERVED)
+        {
+            nstIdentityText +=
+                "_R" + std::to_string(static_cast<int>(this->deviceRole));
+        }
     }
 
     uuid_t deviceUuid;
@@ -423,13 +437,27 @@ class NsmDevice :
         return uuid;
     }
 
-    /** @brief The device identity (MCTP endpoint UUID) by reference, for the
-     *  NST identity view on each cached record (producer contract v3). The
-     *  buffer is reassigned only in updateDiscoveryIdentifiers(), after the
-     *  pending batch is flushed; the device itself is never destroyed. */
-    const uuid_t& uuidRef() const
+    /** @brief The NST identity of this device (decided 19 Nov 2026):
+     *  its POSITION, utils::getDeviceInstanceName(deviceType, instanceNumber),
+     *  e.g. "GPU_0", "CPU_1". The position is fixed by the platform
+     *  configuration (the entity-manager STATIC:<type>:<instance>:MCTP_EID:
+     *  <eid> entries), so the text, and the URN device id the nvidia-tal NST
+     *  module hashes from it, is identical on every tray, survives reboot,
+     *  factory reset and firmware update, and survives a swap of the part in
+     *  that position; it is the same mapping as the Redfish HGX_GPU_<n>
+     *  names. The MCTP endpoint UUID, the device GUID and the serial stay in
+     *  the DeviceDetail (describeDevice), not in the identity.
+     *
+     *  Empty until MCTP discovery has set the UUID: the module reads an empty
+     *  identity as "device not discovered yet" (records dropped before any
+     *  lookup, knobs held, detail refused), and a configured position with no
+     *  part behind it must not announce a device. The view points into a
+     *  buffer written once in the constructor and never reassigned, so it is
+     *  valid for the life of the device, across any pending record batch. */
+    std::string_view nstIdentity() const
     {
-        return uuid;
+        return uuid.empty() ? std::string_view{}
+                            : std::string_view(nstIdentityText);
     }
 
     /** @brief MCTP LocalEID (BMC endpoint on the route to this device);
@@ -653,6 +681,8 @@ class NsmDevice :
     std::optional<std::vector<uint8_t>> lastEventSubscriptionResponse;
     bool hasNsmEventSettingConfigFlag = false;
     uuid_t uuid;
+    /** the position text nstIdentity() views; set once in the constructor */
+    std::string nstIdentityText;
     bool isDeviceActive = false;
     bool isDeviceReady = false;
     bool discoveryPending = false;

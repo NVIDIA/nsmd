@@ -41,12 +41,13 @@ class SharedMemoryManager
      * @param smbusData smbus data for the property
      * @param propValue dbus property value
      * @param associatedEntityPath associated entity path
-     * @param definition NST catalogue constant of this value (producer
-     *        contract v3, D4-15); nullptr: not an NST value
-     * @param identity identity of the device the value belongs to (MCTP
-     *        endpoint UUID text), a view into a buffer the caller owns that
-     *        outlives the next updateAggregateTelemetryOnTAL(); empty: the
-     *        device is not discovered yet
+     * @param definition NST catalog constant of this value (producer
+     *        contract v3); nullptr: not an NST value
+     * @param identity identity of the device the value belongs to (its
+     *        position text, NsmDevice::nstIdentity(), e.g. "GPU_0"), a view
+     *        into a buffer the caller owns that outlives the next
+     *        updateAggregateTelemetryOnTAL(); empty: the device is not
+     *        discovered yet
      */
     static void cacheTALData(const std::string& inventoryObjPath,
                              const std::string& ifaceName,

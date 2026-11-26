@@ -28,7 +28,7 @@
  *   key  = (object path, interface, property): the REAL D-Bus property of
  *          the control object whose value the knob's write changes; the
  *          module never reads it, it names the knob in the D-Bus read-out
- *   meta = KnobMeta{&tal::nst::gpu::knobs::<name>, device.uuidRef(),
+ *   meta = KnobMeta{&tal::nst::gpu::knobs::<name>, device.nstIdentity(),
  *          anchorPath}
  *
  * where the identity may still be empty (entity-manager configuration before
