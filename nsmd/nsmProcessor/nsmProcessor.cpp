@@ -16,6 +16,8 @@
  */
 
 #ifdef ENABLE_NST
+#include "nst/nstKnobBridge.hpp"
+
 #include <nst/definitions.hpp>
 #endif
 #include "config.h"
@@ -637,6 +639,10 @@ void createPowerCap(std::shared_ptr<NsmDevice> nsmDevice,
 
     auto persistencyIntf =
         std::make_shared<PowerPersistencyIntf>(bus, inventoryObjPath.c_str());
+
+    // The GPU power cap (Redfish PowerLimitWatts) has no NST knob: the
+    // catalogue carries only the announced GPU base power limit knob
+    // (createGPUPowerLimit); the PATCH path is unaffected.
 
     // create sensors for power cap properties
     // The GPU power cap (Redfish PowerLimitWatts) and its requested values
