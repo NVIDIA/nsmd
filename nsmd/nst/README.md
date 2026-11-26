@@ -34,13 +34,19 @@ three things to that path:
 3. **Device detail** handed to the module once per device after the FRU
    fetch through `tal::TelemetryAggregator::describeDevice`
    (`nsmd/nsmDevice.cpp:816-839`).
+4. **Read-out objects**: one `com.nvidia.Telemetry.Nst.Device`
+   object per NST device under `/xyz/openbmc_project/telemetry/nst/devices/`,
+   served by `xyz.openbmc_project.NSM`, filled from the module's read-out
+   API (`nsmd/nst/nstReadout.hpp/.cpp`; section "Read-out objects").
 
-Everything else (catalogue, URN derivation, registration, rebind, manifest,
-libnst, transport, settings, counters, D-Bus read-out) lives in the module
-(nvidia-tal `lib/nst/`, its contract in `lib/nst/README.md`). nsmd never
-includes libnst: its only new headers are nvidia-tal's `<tal.hpp>`,
-`<nst/types.hpp>` (through `tal.hpp`) and the generated
-`<nst/definitions.hpp>`.
+Everything else (catalog, URN derivation, registration, rebind, manifest,
+libnst, transport, settings, counters) lives in the module (nvidia-tal
+`lib/nst/`, its contract in `lib/nst/README.md`); the module serves
+nothing on D-Bus, it reports what it registered and nsmd publishes it. nsmd
+never includes libnst: its only new headers are nvidia-tal's `<tal.hpp>`,
+`<nst/types.hpp>` (through `tal.hpp`), the generated
+`<nst/definitions.hpp>` and the phosphor-dbus-interfaces binding
+`<com/nvidia/Telemetry/Nst/Device/server.hpp>`.
 
 Build switch: meson option `nst`, default disabled
 (`meson_options.txt:14-19`). Everything in this change is behind
@@ -98,11 +104,13 @@ Build switch: meson option `nst`, default disabled
 Thread rule: every call nsmd makes into the module runs on nsmd's loop
 thread; the module's worker never calls back into nsmd except through the
 poster (`loopPost`, `nstKnobBridge.hpp:100-110`), which re-posts onto the
-same sd_event loop. There is no new thread, mutex or blocking call in nsmd.
+same sd_event loop. The read-out subscription hands the module that same
+poster, so `ReadoutPublisher::apply` runs on the loop too. There is no new
+thread, mutex or blocking call in nsmd.
 
 ## How to review this change
 
-The MR is a series of six code commits, blocker first, plus this README;
+The MR is a series of code commits, blocker first, plus this README;
 each commit carries its own test and message (purpose, scenario, change,
 `Tested:`):
 
@@ -114,7 +122,8 @@ each commit carries its own test and message (purpose, scenario, change,
 | 07129f97 | `nsmd: GPU power-limit records carry their NST facts` | `NsmPowerCap` device, `NST_ROW`, the persistency records |
 | 2efc5b14 | `nsmd: declare the GPU power knobs to the NST module` | four `registerKnob` calls, `nstKnobBridge.hpp` |
 | 3caed192 | `nsmd: hand the device detail to the NST module after the FRU fetch` | `describeDevice` |
-| (this commit) | `nsmd: key the power knobs on the properties their writes change` | review A-1 (17 Nov 2026): the four knob keys move from `Control.Power.Cap` `PowerCap` / synthetic `PowerCap.OneShot` to the objects' real `Control.Power.Persistency` `PersistentPowerLimit` / `OneShotPowerLimit` properties; anchors, definitions and setters unchanged |
+| 3b9e14d3 | `nsmd: key the power knobs on the properties their writes change` | review A-1 (17 Nov 2026): the four knob keys move from `Control.Power.Cap` `PowerCap` / synthetic `PowerCap.OneShot` to the objects' real `Control.Power.Persistency` `PersistentPowerLimit` / `OneShotPowerLimit` properties; anchors, definitions and setters unchanged |
+| (read-out commit) | `nsmd: publish the NST device read-out under telemetry/nst` | D4-18 (17 Nov 2026): `ReadoutPublisher` (`nst/nstReadout.hpp/.cpp`), the one subscription at start-up, the ObjectManager, the PDI binding dependency, `nstReadout_test` |
 
 The table below maps each change to its commit and hunks, the test that
 pins it and the bench evidence (design repository
@@ -133,10 +142,11 @@ there; MR description "Verification").
 | 8 | knobs: GPUBasePowerWatts persistent/one-shot on the base power limit control object, anchored on itself (fed since 30 Nov 2026, item 6), keyed on its `Control.Power.Persistency` pair | 2efc5b14 + the key fix commit: `nsmPowerLimit.cpp` `createGPUPowerLimit`, the `registerKnob` block | none in nsmd; nvidia-tal knob tests | ACT-14/17/19/20 (FEED10c): one-shot base power applied, "updatePowerLimit success ... W" in the nsmd journal |
 | 9 | knob bridge: status mapping, watts validation and rounding, exception containment, the loop poster | 2efc5b14: `nstKnobBridge.hpp:59-74`, `:79-97`, `:100-110`, `:116-131` | none (Known gaps); nvidia-tal `RequestPostsToTheLoopAndNeverAppliesOnTheCaller`, `ApplyThrowingIsFailed` cover the module side | ACT-05/06 Ok after the suite fix (FEED7_fix); ACT-20 12/12 Ok p50 9.2 ms |
 | 10 | device detail: `describeDevice(uuid, {GUID, marketing name, serial})` after a successful FRU fetch, before `setOnline` | 3caed192: `nsmDevice.cpp:31-36`, `:816-839`; order: `updateNsmDevice :663` then `requester/mctp_endpoint_discovery.cpp:1312-1320`, `:1504-1516` | none in nsmd; nvidia-tal `DescribeBeforeFirstBindMakesTheFirstManifestCarryTheDetail`, `GpuSerialHandedOverIsNotSent` | IDN-01 10/10: DeviceDetail.id = Redfish Chassis UUID, model checked (FEED3 onward, FEED10_clean) |
+| 11 | read-out objects: one `Telemetry.Nst.Device` per device at `/xyz/openbmc_project/telemetry/nst/devices/<URN, '-' as '_'>` with an ObjectManager at `/xyz/openbmc_project/telemetry/nst`; one subscription with nsmd's poster, bound weakly; five setters with `skipSignal`, one `InterfacesAdded` on creation, one `PropertiesChanged` per update naming the changed properties, nothing when unchanged, `InterfacesRemoved` on withdrawal; PDI binding and nvidia-tal API checked at configure time | read-out commit: `nst/nstReadout.hpp`, `nst/nstReadout.cpp` (`readoutObjectPath`, `State::apply`, `create`, `update`, `callback`), `nsmd.cpp` (`readout().start(loopPost())` after the TAL init), `meson.build` (`has_header`, `cpp.compiles` probes), `nsmd/meson.build` | `NstReadoutPath.*`, `NstReadoutTest.*`, `NstReadoutLifetime.*` (`nsmd/nst/test/nstReadout_test.cpp`, eight cases): path rule; the five values on the NST path; one `PropertiesChanged` naming `DeviceId`, `SensorIds`, `Knobs`; unchanged emits nothing; removal deletes; empty URN skipped; two devices, two objects; late post after the publisher is gone dropped | none yet: designed and compile-checked (17 Nov 2026); bench proof is the suite's manifest rows (STR-04, STR-08, IDN-01) read through bmcweb after the hot-swap |
 
-Reading order for a first pass (about 90 minutes): 1 build (what is
+Reading order for a first pass (about 100 minutes): 1 build (what is
 compiled when), 2 and 4 (the record), 5 (the one lifetime rule), 3 (the
-rule table), 6 to 9 (knobs), 10 (detail).
+rule table), 6 to 9 (knobs), 10 (detail), 11 (read-out).
 
 ### Risk areas to look at
 
@@ -173,12 +183,21 @@ rule table), 6 to 9 (knobs), 10 (detail).
 | SMA: other ids and other types are not streamed | `NstDefinitionsTest.SmaSensorsOutsideTheRuleAreNotStreamed` |
 | other device types (NVSwitch, ...) are not streamed | `NstDefinitionsTest.OtherDeviceTypesAreNotStreamed` |
 | `NsmPowerCap` without a device (default) feeds records with no NST facts, as before | existing `nsmProcessor/test/*` constructing `NsmPowerCap` with the old six arguments |
+| the read-out path is the NST root + `/devices/` + the URN with every character outside `[A-Za-z0-9]` as `_`; empty for an empty URN | `NstReadoutPath.UrnDashesBecomeUnderscoresUnderTheNstRoot` |
+| a read-out creates one object on that path with the five properties and one `InterfacesAdded`, no `PropertiesChanged`; the read-out identity keys the object and is not a property | `NstReadoutTest.DeviceAppearsOnTheNstPathWithItsFiveProperties` |
+| a read-out that changes several properties emits one `PropertiesChanged` naming exactly those, no per-property signal | `NstReadoutTest.ChangedPropertiesAreOnePropertiesChanged` |
+| an unchanged read-out, or a change only in fields the interface does not carry (serial, catalog revision), emits nothing | `NstReadoutTest.UnchangedReadoutEmitsNothing` |
+| `removed == true` destroys the object (one `InterfacesRemoved`); a removal for an unpublished device is a no-op | `NstReadoutTest.RemovalDeletesTheObject` |
+| a read-out without a URN publishes nothing | `NstReadoutTest.ReadoutWithoutUrnIsSkipped` |
+| two devices are two objects on two paths | `NstReadoutTest.TwoDevicesAreTwoObjects` |
+| a change delivered after the publisher is destroyed is dropped (weak binding) | `NstReadoutLifetime.ChangePostedAfterThePublisherIsGoneIsDropped` |
 
 ### How to run the tests
 
 ```
 meson setup build -Dnst=enabled -Dshmem=enabled -Dtests=enabled
-meson test -C build nstDefinitions_test sharedMemCommon_test
+meson test -C build nstDefinitions_test nstKnobBridge_test nstReadout_test \
+    sharedMemCommon_test
 ```
 
 The option defaults to `auto`: with a nvidia-tal that carries the module
@@ -186,7 +205,13 @@ and a phosphor-dbus-interfaces with the Telemetry.Nst interfaces installed,
 the feed is on without any flag (this is how CI builds it: the image
 carries both); `-Dnst=enabled` turns a missing piece into a configure
 error, `-Dnst=disabled` leaves the feed out. Needs a nvidia-tal built with
-the module (for `<nst/definitions.hpp>` and the v3 record). `nsmd/nst/test` is only added when the option is
+the module (for `<nst/definitions.hpp>`,
+the v3 record and the read-out API) and a phosphor-dbus-interfaces with
+`com.nvidia.Telemetry.Nst.Device` (the configure step refuses
+older ones, `meson.build` after the record check). `nstReadout_test` runs
+on `sdbusplus::SdBusMock`: no bus daemon, no module; `nstKnobBridge_test`
+runs a recording setter on the default sd_event loop, no module and no
+bus. `nsmd/nst/test` is only added when the option is
 enabled (`nsmd/meson.build:253-255`); the test links `tests_deps` like
 every other nsmd test directory (`nsmd/nst/test/meson.build`). No D-Bus
 connection or device is needed. The full suite with the option disabled is
@@ -198,8 +223,8 @@ NST (MR description: 483 of 484, the one failure is the pre-existing
 
 The module itself (nvidia-tal !50), the catalog, the NST gateway on the
 BMC, the Redfish NST resource and manifests in bmcweb, the D-Bus interface
-definitions (PDI !1843), the openbmc enable for vr-nvl-hmc (!76619), and
-pldmd's CPU producer (!3279).
+definitions (PDI !1843 settings, !1923 read-out), the openbmc enable for
+vr-nvl-hmc (!76619), and pldmd's CPU producer (!3279).
 
 ## Lifecycle
 
@@ -215,6 +240,10 @@ nsmd has no NST state machine. What the module sees over a device's life:
 | device offline | sensors go NaN through the existing path; the record keeps its facts; nothing is unregistered | `NsmDevice::setOffline` unchanged |
 | nsmd restart | the whole sequence repeats; identity, triple and definition are the same, so the URN is the same (STR-14) | |
 | hardware replaced (UUID changes) | `updateDiscoveryIdentifiers` flushes, then writes the new UUID; the next records carry the new identity and the module rebinds the triple (nvidia-tal `IdentityChangeRebindsKeyAndRemovesTheEmptiedDevice`) | `nsmDevice.cpp:554-559` |
+| start-up, after the TAL namespace init | `readout().start(loopPost())`: the ObjectManager at `/xyz/openbmc_project/telemetry/nst` and the one subscription; the module replays the devices it holds (none at a cold start) | `nsmd.cpp`, the block after `initTALNamespace` |
+| first sight registers the first sensor of a device | one read-out callback on the loop: the `Telemetry.Nst.Device` object is created at `.../devices/<URN>` with all five properties, one `InterfacesAdded` | `nstReadout.cpp` `State::create` |
+| more sensors register, a knob binds, the detail arrives | one coalesced callback per change: setters with `skipSignal`, one `PropertiesChanged` naming what changed | `nstReadout.cpp` `State::update` |
+| the module withdraws the device's last registration (identity change, module stop) | callback with `removed == true`: the object is destroyed, one `InterfacesRemoved`; the rebound device appears again under its URN | `nstReadout.cpp` `State::apply` |
 
 Timestamps: every record of a batch is stamped at the flush
 (`sharedMemCommon.cpp:45-49`). Flushes happen after the priority sensors of
@@ -235,6 +264,12 @@ read, as before this change.
 | setter reports `InvalidArgument`, `UnsupportedRequest`, `Timeout`, anything else | `InvalidValue`, `Unsupported`, `Timeout`, `Failed` | `nstKnobBridge.hpp:59-74` |
 | setter throws | logged, reported `Failed`; the exception never leaves nsmd's loop | `nstKnobBridge.hpp:89-93` |
 | NST disabled at run time, transport down, module suspended | nothing changes in nsmd: records keep carrying the facts, the module decides | module |
+| read-out without a URN (not expected from the module) | warning, nothing published | `nstReadout.cpp` `State::apply` |
+| URN of a known identity changes (not expected: the module derives it from the identity) | warning; the object is removed from the old path and created at the new one | `nstReadout.cpp` `State::apply` |
+| `start()` before the TAL namespace init (shmem disabled) | the module logs and drops the subscription; no read-out objects (see Known gaps, option interplay) | nvidia-tal `onNstDeviceChanged` |
+| a change posted after the publisher is destroyed (process teardown) | the weakly bound callback finds no state and returns | `nstReadout.cpp` `callback` |
+| `apply` throws (sdbusplus) | caught and logged; the loop continues | `nstReadout.cpp` `callback`, `apply` |
+| older phosphor-dbus-interfaces or nvidia-tal installed | configure error, no binary | `meson.build`, the two probes after the record check |
 
 ## Producer: sensors
 
@@ -355,6 +390,81 @@ module share it; nvidia-tal `GpuSerialHandedOverIsNotSent`). A property the
 device did not report is passed as an empty view; the module keeps its
 current value for empty fields.
 
+## Read-out objects
+
+What a reader sees: for every device the NST module holds a registration
+for, nsmd serves one object implementing
+`com.nvidia.Telemetry.Nst.Device` under its own bus name
+`xyz.openbmc_project.NSM`, at
+
+```
+/xyz/openbmc_project/telemetry/nst/devices/<DeviceUUIDv8 with '-' as '_'>
+```
+
+for example
+`/xyz/openbmc_project/telemetry/nst/devices/0000164a_0100_8000_8000_0000000a1b2c`,
+with an ObjectManager at `/xyz/openbmc_project/telemetry/nst`
+(`readoutObjectPath`, `nstReadout.cpp`). bmcweb finds the objects through
+the object mapper by interface (any service, any path) and composes the
+Redfish SensorManifest and KnobManifest from them and the static catalog;
+the owning service names the producer, there is no `Producer` property. The
+module itself serves nothing on D-Bus.
+
+Why this path (decided 17 Nov 2026): the rule is the same for
+every producer (pldmd publishes its CPUs exactly so), it needs no mapping
+from the read-out identity to an inventory object, and a device can never
+be missing from the read-out because of how its inventory objects are
+named or when they appear. The read-out identity (the MCTP UUID text on
+nsmd's records) is used for logging only. An Association from the object
+to the device's inventory object is a possible later addition, not part
+of this change. The ObjectManager makes the mapper learn of objects
+created after nsmd acquired its name, which is every one of them: a
+device's object appears at its first registration, after discovery.
+
+Properties (PDI `com/nvidia/Telemetry/Nst/Device.interface.yaml`, from
+`tal::nst::DeviceReadout`):
+
+| property | from | meaning |
+|---|---|---|
+| `SchemaId` (uint32) | `schemaId` | the catalog device schema the device is an instance of |
+| `DeviceUUIDv8` (string) | `deviceUuidv8` | the device URN as UUID text, exactly as readings and the wire manifest carry it; the key of the SensorManifest Devices block and of the object path |
+| `DeviceId` (string) | `deviceId` | the device identifier as its Redfish resource shows it (the Chassis UUID), carried on the wire as DeviceDetail.id |
+| `SensorIds` (array[int32]) | `sensorIds` | the wire sensor ids the device streams now |
+| `Knobs` (array[struct[string,uint32]]) | `knobs` | announced knobs: NST knob type as the specification spells it (e.g. `GPUPower`), locator index (4294967295 when omitted); the catalog knob name is not carried, the catalog on the image maps a knob type of a schema to its name |
+
+The read-out's `identity` (the identity text nsmd registered the device
+under, the MCTP endpoint UUID, `NsmDevice::uuid`) keys the published
+objects and has no property: the URN already identifies the device to a
+reader, and the Redfish views do not show the producer's key. The
+read-out's `serialNumber` and `catalogueRevision` have no property and are
+not published (field audit, 17 Nov 2026).
+
+The one-callback rule: `ReadoutPublisher::start` subscribes once with
+`tal::TelemetryAggregator::onNstDeviceChanged(callback(), loopPost())`,
+the same poster the knobs use, so `apply` always runs on nsmd's loop,
+never under a module lock, never on the module's worker. The module
+coalesces per device: a device appearing is one callback with complete
+lists; on subscribe the current devices are replayed; `removed == true`
+when the last registration is withdrawn. `apply` serves objects and emits
+signals only; it makes no D-Bus call, no call into the module, and never
+blocks. The callback holds the publisher's state weakly, so a change the
+module posts during teardown finds nothing and returns.
+
+Signals: creation sets the five properties with `skipSignal` on an
+`object_t` constructed with `defer_emit`, then one `emit_object_added`
+(InterfacesAdded). An update sets each changed property with `skipSignal`
+and sends one `org.freedesktop.DBus.Properties.PropertiesChanged` naming
+them (`emitPropertiesChanged`); nothing when nothing changed. Removal
+destroys the `object_t` (InterfacesRemoved). `apply` returns a
+`ReadoutChange` (kind and the changed names) so the test pins exactly this.
+
+Dependencies: the generated binding of phosphor-dbus-interfaces
+`com.nvidia.Telemetry.Nst.Device` (PDI !1923) and the nvidia-tal
+read-out API (`nstDevices`, `nstDevice`, `onNstDeviceChanged`,
+`nst::DeviceReadout`). Both are checked when `nst` is enabled
+(`meson.build`: `has_header` of the binding, `cpp.compiles` of the API);
+with the option disabled neither is required.
+
 ## Adding a value to the stream
 
 1. The value must reach nvidia-tal through `cacheTALData` with a stable
@@ -429,5 +539,10 @@ that is fed with the device's identity.
   knob would ever bind. Nothing in meson refuses the combination; on VR it
   does not occur (shmem is enabled).
 - **GPM values** are not streamable (item 1 above).
+- **Read-out bench proof pending.** `nstReadout_test` covers the publisher
+  on a mocked bus; the end-to-end check (objects under
+  `/xyz/openbmc_project/telemetry/nst/devices`, bmcweb manifests composed
+  from them: suite STR-04, STR-08, IDN-01) waits for the nvidia-tal API,
+  PDI !1923 and bmcweb !12048 to land together on the bench.
 - **Knob bind latency** is bounded by the round-robin cadence of the
   anchor sensors (above); a priority anchor would shorten it.

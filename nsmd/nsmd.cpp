@@ -30,6 +30,10 @@
 #include "sensorManager.hpp"
 #include "socket_handler.hpp"
 #include "socket_manager.hpp"
+#ifdef ENABLE_NST
+#include "nst/nstKnobBridge.hpp"
+#include "nst/nstReadout.hpp"
+#endif
 
 #include <err.h>
 #include <getopt.h>
@@ -171,6 +175,25 @@ int main(int argc, char** argv)
             {
                 lg2::info("Initialized tal from nsmd.");
             }*/
+#endif
+#ifdef ENABLE_NST
+        // Device read-out: subscribe once to the NST module's
+        // device changes, delivered on this loop through the poster, and
+        // publish Telemetry.Nst.Device objects under
+        // /xyz/openbmc_project/telemetry/nst/devices. After the TAL
+        // namespace init above; the module replays the devices it holds.
+        // A failure here (the D-Bus manager or the poster could not be
+        // created) leaves nsmd running without the read-out objects: no
+        // streaming, nsmd itself unaffected.
+        try
+        {
+            nsm::nst::readout().start(nsm::nst::loopPost());
+        }
+        catch (const std::exception& e)
+        {
+            lg2::error("NST: device read-out not started: {ERR}", "ERR",
+                       e.what());
+        }
 #endif
 
         return event.loop();
