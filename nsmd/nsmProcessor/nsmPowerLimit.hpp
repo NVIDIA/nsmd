@@ -72,7 +72,8 @@ class NsmPersistentPowerLimit : public NsmSensor
         std::shared_ptr<NsmClearPowerLimitIntf> clearPowerLimitIntf,
         std::shared_ptr<AssociationDefinitionsIntf> associationDefinitionsIntf,
         std::shared_ptr<NsmDevice> nsmDevice, uint8_t powerLimitId,
-        std::shared_ptr<PowerPersistencyIntf> persistencyIntf = nullptr);
+        std::shared_ptr<PowerPersistencyIntf> persistencyIntf = nullptr,
+        const std::string& objPath = {});
 
     /**
      * @brief AsyncSetOperationHandler for setting the power limit
@@ -110,6 +111,13 @@ class NsmPersistentPowerLimit : public NsmSensor
     std::shared_ptr<NsmDevice> nsmDevice;
     std::shared_ptr<PowerPersistencyIntf> persistencyIntf;
     uint8_t powerLimitId;
+    /** The control object this sensor updates; empty: the enforced limit
+     *  is not handed to nvidia-tal (CPU and switch copies). Set for the GPU
+     *  base power limit, whose record carries the catalog row and the
+     *  device identity (the stream's read-back of GPUBasePowerWatts). */
+    std::string objPath;
+    /** Hand PowerCap (the enforced limit) to nvidia-tal. */
+    void updateLimitsOnSharedMemory();
 };
 
 class NsmPowerLimitRange : public NsmObject
@@ -143,10 +151,15 @@ class NsmDefaultPowerLimit : public NsmObject
 class NsmOneShotPowerLimit : public NsmSensor
 {
   public:
+    /** @param objPath the control object; with @p device set, its
+     *  OneShotPowerLimit record carries the catalog row and the device
+     *  identity (GPU base power limit). Empty: no record. */
     NsmOneShotPowerLimit(const std::string& name, const std::string& type,
                          uint8_t powerLimitId,
                          std::shared_ptr<PowerPersistencyIntf> persistencyIntf,
-                         std::shared_ptr<PowerLimitsIntf> powerLimitsIntf);
+                         std::shared_ptr<PowerLimitsIntf> powerLimitsIntf,
+                         const std::string& objPath = {},
+                         const NsmDevice* device = nullptr);
 
     std::optional<std::vector<uint8_t>>
         genRequestMsg(eid_t eid, uint8_t instanceId) override;
@@ -157,6 +170,10 @@ class NsmOneShotPowerLimit : public NsmSensor
     uint8_t powerLimitId;
     std::shared_ptr<PowerPersistencyIntf> persistencyIntf;
     std::shared_ptr<PowerLimitsIntf> powerLimitsIntf;
+    std::string objPath;
+    const NsmDevice* device = nullptr;
+    /** Hand OneShotPowerLimit to nvidia-tal. */
+    void updateLimitOnSharedMemory();
 };
 
 void createGPUPowerLimit(std::shared_ptr<NsmDevice> nsmDevice,

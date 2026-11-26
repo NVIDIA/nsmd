@@ -15,9 +15,10 @@
  * limitations under the License.
  */
 
+#ifdef ENABLE_NST
+#include <nst/definitions.hpp>
+#endif
 #include "config.h"
-
-#include "nsmProcessor.hpp"
 
 #include "device-configuration.h"
 #include "pci-links.h"
@@ -25,6 +26,7 @@
 #include "nsmCommon/nsmPcieGroup.hpp"
 #include "nsmCommon/nsmPciePortIntf.hpp"
 #include "nsmEvent/nsmCPEREvent.hpp"
+#include "nsmProcessor.hpp"
 #ifdef ENABLE_SYSTEM_GUID
 #include "network-ports.h"
 
@@ -624,7 +626,6 @@ void createPowerCap(std::shared_ptr<NsmDevice> nsmDevice, sdbusplus::bus_t& bus,
                 std::bind_front(&NsmPowerCapIntf::setPowerCap, powerCapIntf),
                 {},
                 nsmDevice});
-
     auto clearPowerCapIntf =
         std::make_shared<NsmClearPowerCapIntf>(bus, inventoryObjPath.c_str());
 
@@ -639,6 +640,9 @@ void createPowerCap(std::shared_ptr<NsmDevice> nsmDevice, sdbusplus::bus_t& bus,
         std::make_shared<PowerPersistencyIntf>(bus, inventoryObjPath.c_str());
 
     // create sensors for power cap properties
+    // The GPU power cap (Redfish PowerLimitWatts) and its requested values
+    // stay plain records: the streamed power-limit rows are the GPU base
+    // power limit (GPUBasePowerWatts), fed by createGPUPowerLimit.
     auto powerCap = std::make_shared<NsmPowerCap>(
         name, type, powerCapIntf, candidateForList, persistencyIntf,
         inventoryObjPath);
@@ -2645,6 +2649,24 @@ void NsmPowerCap::updateMetricOnSharedMemory()
 #endif
 }
 
+void NsmPowerCap::updatePersistencyOnSharedMemory()
+{
+#ifdef NVIDIA_SHMEM
+    auto ifaceName = std::string(persistencyIntf->interface);
+    std::vector<uint8_t> smbusData = {};
+    nv::sensor_aggregation::DbusVariantType persistentVal{
+        persistencyIntf->persistentPowerLimit()};
+    nv::sensor_aggregation::DbusVariantType oneShotVal{
+        persistencyIntf->oneShotPowerLimit()};
+    nsm_shmem_utils::SharedMemoryManager::cacheTALData(
+        inventoryObjPath, ifaceName, "PersistentPowerLimit", smbusData,
+        persistentVal);
+    nsm_shmem_utils::SharedMemoryManager::cacheTALData(
+        inventoryObjPath, ifaceName, "OneShotPowerLimit", smbusData,
+        oneShotVal);
+#endif
+}
+
 void NsmPowerCap::updateReading(uint32_t value)
 {
     // calling parent powercap to update the value on dbus
@@ -2746,6 +2768,7 @@ uint8_t NsmPowerCap::handleResponseMsg(const struct nsm_msg* responseMsg,
                 1000;
             persistencyIntf->oneShotPowerLimit(reading);
         }
+        updatePersistencyOnSharedMemory();
     }
     return cc ? cc : rc;
 }

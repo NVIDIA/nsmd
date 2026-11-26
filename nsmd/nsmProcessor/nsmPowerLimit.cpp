@@ -16,6 +16,17 @@
  */
 
 #include "nsmPowerLimit.hpp"
+#ifdef ENABLE_NST
+#include <nst/definitions.hpp>
+// The catalog row of a fed value: the generated constant, or null when
+// NST is compiled out (then the record takes nvidia-tal's legacy path).
+#define NST_ROW(constant) (constant)
+#else
+#define NST_ROW(constant) nullptr
+#endif
+#ifdef NVIDIA_SHMEM
+#include "sharedMemCommon.hpp"
+#endif
 
 #include "dBusAsyncUtils.hpp"
 #include "sensorManager.hpp"
@@ -64,12 +75,13 @@ NsmPersistentPowerLimit::NsmPersistentPowerLimit(
     std::shared_ptr<NsmClearPowerLimitIntf> clearPowerLimitIntf,
     std::shared_ptr<AssociationDefinitionsIntf> associationDefinitionsIntf,
     std::shared_ptr<NsmDevice> nsmDevice, uint8_t powerLimitId,
-    std::shared_ptr<PowerPersistencyIntf> persistencyIntf) :
+    std::shared_ptr<PowerPersistencyIntf> persistencyIntf,
+    const std::string& objPath) :
     NsmSensor(name, type), powerLimitsIntf(powerLimitsIntf),
     clearPowerLimitIntf(clearPowerLimitIntf),
     associationDefinitionsIntf(associationDefinitionsIntf),
     nsmDevice(nsmDevice), persistencyIntf(persistencyIntf),
-    powerLimitId(powerLimitId)
+    powerLimitId(powerLimitId), objPath(objPath)
 {
     powerLimitsIntf->powerCapEnable(true);
 }
@@ -194,6 +206,7 @@ uint8_t NsmPersistentPowerLimit::handleResponseMsg(
                 persistencyIntf->persistentPowerLimit(std::nan(""));
             }
         }
+        updateLimitsOnSharedMemory();
     }
     else
     {
@@ -221,6 +234,28 @@ void NsmPersistentPowerLimit::handleOfflineState()
             break;
     }
     return;
+}
+
+void NsmPersistentPowerLimit::updateLimitsOnSharedMemory()
+{
+#ifdef NVIDIA_SHMEM
+    if (objPath.empty())
+    {
+        return;
+    }
+    std::vector<uint8_t> smbusData = {};
+    std::string_view identity;
+#ifdef ENABLE_NST
+    identity = nsmDevice ? std::string_view(nsmDevice->uuidRef())
+                         : std::string_view{};
+#endif
+    nv::sensor_aggregation::DbusVariantType enforced{
+        powerLimitsIntf->powerCap()};
+    nsm_shmem_utils::SharedMemoryManager::cacheTALData(
+        objPath, std::string(powerLimitsIntf->interface), "PowerCap", smbusData,
+        enforced, "", 0, NST_ROW(&tal::nst::gpu::base_power_limit_enforced),
+        identity);
+#endif
 }
 
 requester::Coroutine NsmPersistentPowerLimit::setPowerLimit(
@@ -516,10 +551,34 @@ requester::Coroutine
 NsmOneShotPowerLimit::NsmOneShotPowerLimit(
     const std::string& name, const std::string& type, uint8_t powerLimitId,
     std::shared_ptr<PowerPersistencyIntf> persistencyIntf,
-    std::shared_ptr<PowerLimitsIntf> powerLimitsIntf) :
+    std::shared_ptr<PowerLimitsIntf> powerLimitsIntf,
+    const std::string& objPath, const NsmDevice* device) :
     NsmSensor(name, type), powerLimitId(powerLimitId),
-    persistencyIntf(persistencyIntf), powerLimitsIntf(powerLimitsIntf)
+    persistencyIntf(persistencyIntf), powerLimitsIntf(powerLimitsIntf),
+    objPath(objPath), device(device)
 {}
+
+void NsmOneShotPowerLimit::updateLimitOnSharedMemory()
+{
+#ifdef NVIDIA_SHMEM
+    if (objPath.empty() || !persistencyIntf)
+    {
+        return;
+    }
+    std::vector<uint8_t> smbusData = {};
+    std::string_view identity;
+#ifdef ENABLE_NST
+    identity = device ? std::string_view(device->uuidRef())
+                      : std::string_view{};
+#endif
+    nv::sensor_aggregation::DbusVariantType oneShot{
+        persistencyIntf->oneShotPowerLimit()};
+    nsm_shmem_utils::SharedMemoryManager::cacheTALData(
+        objPath, std::string(persistencyIntf->interface), "OneShotPowerLimit",
+        smbusData, oneShot, "", 0,
+        NST_ROW(&tal::nst::gpu::base_power_limit_requested_oneshot), identity);
+#endif
+}
 
 std::optional<std::vector<uint8_t>>
     NsmOneShotPowerLimit::genRequestMsg(eid_t eid, uint8_t instanceId)
@@ -597,6 +656,7 @@ uint8_t
                 persistencyIntf->oneShotPowerLimit(std::nan(""));
             }
         }
+        updateLimitOnSharedMemory();
     }
     else
     {
@@ -641,15 +701,23 @@ void createGPUPowerLimit(std::shared_ptr<NsmDevice> nsmDevice,
         std::vector<std::tuple<std::string, std::string, std::string>>
             associations = {{"", "Base_Power_Limit", inventoryObjPath}};
         associationDefinitionsIntf->associations(associations);
+        // NST streaming: the enforced GPU base power limit and the pending
+        // one-shot request (Redfish GPUBasePowerWatts SetPoint and
+        // RequestedOneshotSetPointWatts) carry their catalog row and the
+        // device identity on the records these two sensors hand to
+        // nvidia-tal; the persistent request is Redfish-only and has no
+        // row. The GPU power cap of the inventory object (PowerLimitWatts)
+        // stays a plain record.
         auto nsmPowerLimitSensor = std::make_shared<NsmPersistentPowerLimit>(
             name, type, powerLimitsIntf, clearPowerLimitIntf,
-            associationDefinitionsIntf, nsmDevice, GPU_BASE, persistencyIntf);
+            associationDefinitionsIntf, nsmDevice, GPU_BASE, persistencyIntf,
+            objPath);
         nsmDevice->addSensor(nsmPowerLimitSensor, false);
         nsmDevice->addCapabilityRefreshSensor(nsmPowerLimitSensor);
 
         auto nsmOneShotSensor = std::make_shared<NsmOneShotPowerLimit>(
             name + "_NSM_GPU_BASE_POWER_LIMIT" + "_OneShot", type, GPU_BASE,
-            persistencyIntf, powerLimitsIntf);
+            persistencyIntf, powerLimitsIntf, objPath, nsmDevice.get());
         nsmDevice->addSensor(nsmOneShotSensor, false);
 
         nsm::AsyncSetOperationHandler setPowerLimitHandler =
