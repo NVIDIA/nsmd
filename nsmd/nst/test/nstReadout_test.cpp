@@ -27,8 +27,10 @@ namespace
 
 using Knobs = std::vector<std::tuple<std::string, uint32_t>>;
 
-constexpr auto gpuIdentity = "11111111-2222-3333-4444-555555555555";
-constexpr auto smaIdentity = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+// Identities as nsmd feeds them: the device position (NsmDevice::
+// nstIdentity(), decided 19 Nov 2026), not the MCTP UUID.
+constexpr auto gpuIdentity = "GPU_0";
+constexpr auto smaIdentity = "MCTPBRIDGE_0";
 constexpr auto gpuUrn = "0000164a-0100-8000-8000-0000000a1b2c";
 constexpr auto smaUrn = "0000164a-0300-8000-8000-0000000a1b2d";
 const std::string gpuPath =

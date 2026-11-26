@@ -58,15 +58,15 @@ Build switch: meson option `nst`, default disabled
 |---|---|
 | record | one `tal::TelemetryData` as nsmd caches it (`sharedMemCommon.cpp:38-40`); the unit the module sees |
 | triple | object path, interface, property of a record: the module's key for a sensor |
-| definition | `const tal::nst::Definition*`: a generated catalogue constant such as `tal::nst::gpu::power` from nvidia-tal `<nst/definitions.hpp>`; `nullptr` means "not an NST value" |
-| identity | the device's MCTP endpoint UUID text (`NsmDevice::uuid`), carried on the record as a `std::string_view` (D4-15, identity decision DGXOPENBMC-30949); empty means "device not discovered yet" |
+| definition | `const tal::nst::Definition*`: a generated catalog constant such as `tal::nst::gpu::power` from nvidia-tal `<nst/definitions.hpp>`; `nullptr` means "not an NST value" |
+| identity | the device's POSITION text, `NsmDevice::nstIdentity()` = `utils::getDeviceInstanceName(type, instance)` (`GPU_0`, `CPU_1`), carried on the record as a `std::string_view` (revised 19 Nov 2026 from the MCTP UUID; see "Identity" below); empty means "device not discovered yet" |
 | facts | the pair definition + identity |
 | first sight | the first record of a triple that carries both facts; the module registers the sensor then |
 | anchor | for a knob, the object path whose records carry the identity the knob should bind to (`KnobMeta` third field) |
 | knob | a writable value announced over NST; here PowerLimitWatts.SetPoint and Oem.Nvidia.GPUBasePowerWatts.SetPoint, each as a persistent and a one-shot write; keyed on the real D-Bus property of its object whose value the write changes (`Control.Power.Persistency` `PersistentPowerLimit` or `OneShotPowerLimit`), never on a synthetic name |
 | setter | nsmd's existing `AsyncSetOperation` handler for a D-Bus PATCH, reused unchanged for a knob (`nstKnobBridge.hpp:55-57`) |
 | detail | `tal::nst::DeviceInfo{id, modelName, serialNumber}`: what the module puts into the manifest's DeviceDetail |
-| G-2 | the lifetime rule of the identity view (below) |
+| lifetime rule | the former rule on how long the identity view stays valid; moot since the identity buffer never changes (below) |
 | streamed set | the sensors for which `definitionFor` returns a constant (`nstDefinitions.hpp:46-97`) plus the three GPU power-limit values (`nsmProcessor.cpp:2686-2716`) |
 
 ## Architecture
@@ -78,14 +78,14 @@ Build switch: meson option `nst`, default disabled
  NumericSensorFactory::make   NsmDevice::update-        NsmNumericSensorShmem::updateReading
    setNstFacts(definitionFor  DiscoveryIdentifiers        NsmPowerCap::updateMetricOnSharedMemory
    (info, device), device)     flush batch, then          NsmPowerCap::updatePersistencyOnSharedMemory
-   [nsmNumericSensorFactory    uuid = <MCTP UUID>              |  record{triple, value, definition,
-    .cpp:204-212]              [nsmDevice.cpp:553-558]         |         identity = view(device->uuid)}
+   [nsmNumericSensorFactory    uuid set, identity              |  record{triple, value, definition,
+    .cpp:204-212]              live [nsmDevice.cpp]            |         identity = device->nstIdentity()}
         |                             |                        v
  createPowerCap /             NsmDevice::updateFru-     SharedMemoryManager::cacheTALData
  createGPUPowerLimit          DeviceIntf                 [sharedMemCommon.cpp:31-41]
-   registerKnob x2 each        describeDevice(uuid,           |  batch, flushed per poll cycle
+   registerKnob x2 each        describeDevice(nstIdentity(), |  batch, flushed per poll cycle
    KnobMeta{constant,          {GUID, marketing name,         v
-   uuidRef(), anchor}          serial})                 tal::TelemetryAggregator::updateAggregateTelemetry
+   nstIdentity(), anchor}     serial})                 tal::TelemetryAggregator::updateAggregateTelemetry
    [nsmProcessor.cpp:648-677,  [nsmDevice.cpp:815-838]   [sharedMemCommon.cpp:43-54]
     nsmPowerLimit.cpp:670-698]        |                        |
         |                             |                        |
@@ -122,8 +122,9 @@ each commit carries its own test and message (purpose, scenario, change,
 | 07129f97 | `nsmd: GPU power-limit records carry their NST facts` | `NsmPowerCap` device, `NST_ROW`, the persistency records |
 | 2efc5b14 | `nsmd: declare the GPU power knobs to the NST module` | four `registerKnob` calls, `nstKnobBridge.hpp` |
 | 3caed192 | `nsmd: hand the device detail to the NST module after the FRU fetch` | `describeDevice` |
-| 3b9e14d3 | `nsmd: key the power knobs on the properties their writes change` | review A-1 (17 Nov 2026): the four knob keys move from `Control.Power.Cap` `PowerCap` / synthetic `PowerCap.OneShot` to the objects' real `Control.Power.Persistency` `PersistentPowerLimit` / `OneShotPowerLimit` properties; anchors, definitions and setters unchanged |
-| (read-out commit) | `nsmd: publish the NST device read-out under telemetry/nst` | D4-18 (17 Nov 2026): `ReadoutPublisher` (`nst/nstReadout.hpp/.cpp`), the one subscription at start-up, the ObjectManager, the PDI binding dependency, `nstReadout_test` |
+| 3b9e14d3 | `nsmd: key the power knobs on the properties their writes change` | 17 Nov 2026: the four knob keys move from `Control.Power.Cap` `PowerCap` / synthetic `PowerCap.OneShot` to the objects' real `Control.Power.Persistency` `PersistentPowerLimit` / `OneShotPowerLimit` properties; anchors, definitions and setters unchanged |
+| (read-out commit) | `nsmd: publish the NST device read-out under telemetry/nst` | device read-out (17 Nov 2026): `ReadoutPublisher` (`nst/nstReadout.hpp/.cpp`), the one subscription at start-up, the ObjectManager, the PDI binding dependency, `nstReadout_test` |
+| (identity commit) | `nsmd: key the NST identity on the device position` | decided 19 Nov 2026: `NsmDevice::nstIdentity()` (the position text `GPU_0`, empty before discovery) replaces the MCTP UUID text on every record, in the four `KnobMeta`s and in `describeDevice`; `uuidRef()` removed; `nsmDevice_test` case |
 
 The table below maps each change to its commit and hunks, the test that
 pins it and the bench evidence (design repository
@@ -135,13 +136,13 @@ there; MR description "Verification").
 | 1 | build option, `ENABLE_NST` define, nvidia-tal dependency, configure-time check that the installed `tal::TelemetryData` has the v3 fields | dac6b02c: `meson_options.txt:14-19`, `meson.build:152-154`, `:382-391`, `:393-410`, `nsmd/meson.build:67-70`, `:253-255` | build itself: configure fails with "nsmd needs a nvidia-tal with the producer contract v3 record" against an old nvidia-tal | Docker CI 484/485 with `-Dnst=enabled`, 483/484 with `disabled` against a nvidia-tal built without NST (MR description) |
 | 2 | two trailing defaulted parameters on `cacheTALData`, copied into the record | 53a1cacc: `sharedMemCommon.hpp:44-59`, `sharedMemCommon.cpp:31-41` | `SharedMemoryManager.CacheTALData_NstFactsDefaultToNotStreamed` (`nsmCommon/test/sharedMemCommon_test.cpp:75-103`): defaults are null/empty; given facts land unchanged; the view aliases the caller's buffer | PERF-10/11: 36902 batches, 99.8 % within 1 ms CPU, max 2.1 ms (producer path unchanged in cost) |
 | 3 | the sensor rule `definitionFor` (GPU by type and sensor id, SMA by sensor id and board name) | f25899f1: `nsmd/nst/nstDefinitions.hpp:46-97` | `NstDefinitionsTest.*` five cases (`nsmd/nst/test/nstDefinitions_test.cpp:43-104`) | FEED10_clean: 54 sensors on 10 devices registered at first sight; STR-14 URNs identical after nsmd restart |
-| 4 | `setNstFacts` on the value objects; the factory sets it once; `NsmNumericSensorShmem` puts the facts on every record | f25899f1: `nsmNumericSensor.hpp:37-40`, `:106-118`, `:232-233`, `:341-346`, `:355-358`; `nsmNumericSensor.cpp:229-236`, `:338-344`; `nsmNumericSensorFactory.cpp:18-20`, `:204-212` | none in nsmd (the first-sight and rebind behaviour is nvidia-tal's: `FirstRecordWithDefinitionAndIdentityRegistersAndStreamsItsValue`, `RecordWithEmptyIdentityIsDroppedBeforeLookup`) | same as 3; IDN-01 10/10 |
-| 5 | identity view lifetime: `uuidRef()`, flush before the UUID is assigned | 53a1cacc: `nsmDevice.hpp:439-446`, `nsmDevice.cpp:554-559` | none (see Known gaps); nvidia-tal `SameBufferWithChangedContentIsARebind`, `SameIdentityInAnotherBufferIsNotARebind` cover the consumer side | STR-14 (restart), FEED10_clean reboot rows BLD-05/CTL-19 PASS: stream resumed alone after HMC and BMC reboot |
+| 4 | `setNstFacts` on the value objects; the factory sets it once; `NsmNumericSensorShmem` puts the facts on every record | f25899f1: `nsmNumericSensor.hpp:37-40`, `:106-118`, `:232-233`, `:341-346`, `:355-358`; `nsmNumericSensor.cpp:229-236`, `:338-344`; `nsmNumericSensorFactory.cpp:18-20`, `:204-212` | none in nsmd (the first-sight and rebind behavior is nvidia-tal's: `FirstRecordWithDefinitionAndIdentityRegistersAndStreamsItsValue`, `RecordWithEmptyIdentityIsDroppedBeforeLookup`) | same as 3; IDN-01 10/10 |
+| 5 | the identity: `NsmDevice::nstIdentity()`, the position text composed once in the constructor, empty until the UUID is set; the flush before the UUID assignment stays as a batch boundary | identity commit: `nsmDevice.hpp` (constructor tail, `nstIdentity()`, `nstIdentityText`), `nsmDevice.cpp` `updateDiscoveryIdentifiers` | `nsmDevice.TestNstIdentityIsThePositionAndSurvivesRediscovery` (`nsmd/test/nsmDevice_test.cpp`): `GPU_0` / `GPU_1` / `CPU_0` differ, undiscovered is empty, a rediscovery with new EID and UUID keeps text and buffer | STR-14 (restart) and the reboot rows BLD-05/CTL-19 were run with the UUID identity; to be re-run with the position identity (IDN-01..06 redo) |
 | 6 | GPU base power limit records carry their facts (`PowerCap` enforced and `OneShotPowerLimit` of `/control/<GPU>/Processor_Base_Power_Limit`, the object behind Redfish GPUBasePowerWatts; the persistent request has no row); `NsmPersistentPowerLimit` and `NsmOneShotPowerLimit` learn their object path and device; `NST_ROW` keeps the disabled build free of the constants. 30 Nov 2026: moved here from `NsmPowerCap`, whose records (the GPU power cap, PowerLimitWatts) are plain again | `nsmPowerLimit.cpp` (`NST_ROW`, `updateLimitsOnSharedMemory`, `updateLimitOnSharedMemory`, `createGPUPowerLimit`); `nsmPowerLimit.hpp` | existing `NsmPersistentPowerLimit` tests pass with the defaulted empty `objPath` (`nsmProcessor/test/*`); no new test (Known gaps) | STR-17 (FEED10c): GPU_0 power NST 310.7 W = Redfish 310.672 W = D-Bus 310.672 W; ACT-19: requested one-shot values applied in order |
 | 7 | knobs: PowerLimitWatts persistent/one-shot on the GPU inventory object, anchored on itself, keyed on `Control.Power.Persistency` `PersistentPowerLimit` / `OneShotPowerLimit` | 2efc5b14 + the key fix commit: `nsmProcessor.cpp:648-677` | none in nsmd; nvidia-tal `HeldKnobBindsOnFirstRecordOfItsAnchor`, `KnobWithIdentityBindsAtOnce` | ACT rows Ok: PERF-03 p50 11.1 ms, p95 21.3 ms; ACT-22 240/240 |
 | 8 | knobs: GPUBasePowerWatts persistent/one-shot on the base power limit control object, anchored on itself (fed since 30 Nov 2026, item 6), keyed on its `Control.Power.Persistency` pair | 2efc5b14 + the key fix commit: `nsmPowerLimit.cpp` `createGPUPowerLimit`, the `registerKnob` block | none in nsmd; nvidia-tal knob tests | ACT-14/17/19/20 (FEED10c): one-shot base power applied, "updatePowerLimit success ... W" in the nsmd journal |
-| 9 | knob bridge: status mapping, watts validation and rounding, exception containment, the loop poster | 2efc5b14: `nstKnobBridge.hpp:59-74`, `:79-97`, `:100-110`, `:116-131` | none (Known gaps); nvidia-tal `RequestPostsToTheLoopAndNeverAppliesOnTheCaller`, `ApplyThrowingIsFailed` cover the module side | ACT-05/06 Ok after the suite fix (FEED7_fix); ACT-20 12/12 Ok p50 9.2 ms |
-| 10 | device detail: `describeDevice(uuid, {GUID, marketing name, serial})` after a successful FRU fetch, before `setOnline` | 3caed192: `nsmDevice.cpp:31-36`, `:816-839`; order: `updateNsmDevice :663` then `requester/mctp_endpoint_discovery.cpp:1312-1320`, `:1504-1516` | none in nsmd; nvidia-tal `DescribeBeforeFirstBindMakesTheFirstManifestCarryTheDetail`, `GpuSerialHandedOverIsNotSent` | IDN-01 10/10: DeviceDetail.id = Redfish Chassis UUID, model checked (FEED3 onward, FEED10_clean) |
+| 9 | knob bridge: status mapping, watts validation and rounding, exception containment, the loop poster | 2efc5b14: `nstKnobBridge.hpp:59-74`, `:79-97`, `:100-110`, `:116-131` | `NstKnobBridgeTest.*` nine cases (`nsmd/nst/test/nstKnobBridge_test.cpp`): status mapping, rounded watts and persistency on the setter call, boundary values, out-of-range refused without a write, unreachable device and timeout reported, a throwing setter contained, the loop post; nvidia-tal `RequestPostsToTheLoopAndNeverAppliesOnTheCaller`, `ApplyThrowingIsFailed` cover the module side | ACT-05/06 Ok after the suite fix (FEED7_fix); ACT-20 12/12 Ok p50 9.2 ms |
+| 10 | device detail: `describeDevice(nstIdentity(), {GUID, marketing name, serial})` after a successful FRU fetch, before `setOnline` | 3caed192: `nsmDevice.cpp:31-36`, `:816-839`; order: `updateNsmDevice :663` then `requester/mctp_endpoint_discovery.cpp:1312-1320`, `:1504-1516` | none in nsmd; nvidia-tal `DescribeBeforeFirstBindMakesTheFirstManifestCarryTheDetail`, `GpuSerialHandedOverIsNotSent` | IDN-01 10/10: DeviceDetail.id = Redfish Chassis UUID, model checked (FEED3 onward, FEED10_clean) |
 | 11 | read-out objects: one `Telemetry.Nst.Device` per device at `/xyz/openbmc_project/telemetry/nst/devices/<URN, '-' as '_'>` with an ObjectManager at `/xyz/openbmc_project/telemetry/nst`; one subscription with nsmd's poster, bound weakly; five setters with `skipSignal`, one `InterfacesAdded` on creation, one `PropertiesChanged` per update naming the changed properties, nothing when unchanged, `InterfacesRemoved` on withdrawal; PDI binding and nvidia-tal API checked at configure time | read-out commit: `nst/nstReadout.hpp`, `nst/nstReadout.cpp` (`readoutObjectPath`, `State::apply`, `create`, `update`, `callback`), `nsmd.cpp` (`readout().start(loopPost())` after the TAL init), `meson.build` (`has_header`, `cpp.compiles` probes), `nsmd/meson.build` | `NstReadoutPath.*`, `NstReadoutTest.*`, `NstReadoutLifetime.*` (`nsmd/nst/test/nstReadout_test.cpp`, eight cases): path rule; the five values on the NST path; one `PropertiesChanged` naming `DeviceId`, `SensorIds`, `Knobs`; unchanged emits nothing; removal deletes; empty URN skipped; two devices, two objects; late post after the publisher is gone dropped | none yet: designed and compile-checked (17 Nov 2026); bench proof is the suite's manifest rows (STR-04, STR-08, IDN-01) read through bmcweb after the hot-swap |
 
 Reading order for a first pass (about 100 minutes): 1 build (what is
@@ -150,12 +151,14 @@ rule table), 6 to 9 (knobs), 10 (detail), 11 (read-out).
 
 ### Risk areas to look at
 
-- **Identity view lifetime (G-2).** The view on every cached record points
-  into `NsmDevice::uuid`. `updateDiscoveryIdentifiers` flushes the pending
-  batch immediately before it assigns the buffer (`nsmDevice.cpp:554-559`);
-  the view is taken per call, never stored (`nsmNumericSensor.cpp:342-344`,
-  `nsmProcessor.cpp:2667-2674`); the device object is never destroyed. Any
-  new writer of `uuid` must keep the flush in front of the assignment.
+- **Identity text and its gate.** The view on every cached record points
+  into `NsmDevice::nstIdentityText`, written once in the constructor and
+  never reassigned; the device object is never destroyed, so the view is
+  valid for the life of the process. `nstIdentity()` returns it only once
+  `uuid` is set: a value object caches a NaN record at construction (before
+  discovery), and that record must stay identity-less so a configured
+  position with no part behind it never registers a device. Any new
+  NST caller takes the identity from `nstIdentity()`, never from `uuid`.
 - **The disabled build.** With `-Dnst=disabled` the record still
   has the two fields (nvidia-tal v3 layout); nsmd fills them with
   `nullptr`/empty through the defaults and `NST_ROW` (`nsmProcessor.cpp:26`,
@@ -234,16 +237,16 @@ nsmd has no NST state machine. What the module sees over a device's life:
 |---|---|---|
 | entity-manager configuration creates the sensors (before MCTP discovery) | numeric sensor value objects hold their definition and a pointer to the device whose `uuid` is still empty; the four knobs are registered with an empty identity and their anchor path | `nsmNumericSensorFactory.cpp:204-212`, `nsmProcessor.cpp:648-677`, `nsmPowerLimit.cpp:670-702` |
 | polling before discovery | records with a definition and an **empty** identity: the module drops them before any lookup (nvidia-tal `RecordWithEmptyIdentityIsDroppedBeforeLookup`) | `nsmNumericSensor.cpp:342-344` |
-| MCTP discovery assigns the UUID | the pending batch is flushed, then `uuid` is written | `nsmDevice.cpp:554-559` |
-| FRU fetch succeeds (`updateNsmDevice`, before `setOnline`) | `describeDevice(uuid, {GUID, marketing name, serial})`; strings are copied by the module | `nsmDevice.cpp:816-839`, call order `:663`, `mctp_endpoint_discovery.cpp:1312-1320` |
+| MCTP discovery assigns the UUID | the pending batch is flushed, then `uuid` is written; from here `nstIdentity()` returns the position text | `nsmDevice.cpp` `updateDiscoveryIdentifiers` |
+| FRU fetch succeeds (`updateNsmDevice`, before `setOnline`) | `describeDevice(nstIdentity(), {GUID, marketing name, serial})`; strings are copied by the module | `nsmDevice.cpp:816-839`, call order `:663`, `mctp_endpoint_discovery.cpp:1312-1320` |
 | first poll after discovery | the first record of each triple carries both facts: the module registers the sensor (first sight) and binds every knob whose anchor path this record has | module |
 | device offline | sensors go NaN through the existing path; the record keeps its facts; nothing is unregistered | `NsmDevice::setOffline` unchanged |
 | nsmd restart | the whole sequence repeats; identity, triple and definition are the same, so the URN is the same (STR-14) | |
-| hardware replaced (UUID changes) | `updateDiscoveryIdentifiers` flushes, then writes the new UUID; the next records carry the new identity and the module rebinds the triple (nvidia-tal `IdentityChangeRebindsKeyAndRemovesTheEmptiedDevice`) | `nsmDevice.cpp:554-559` |
+| hardware replaced in the same position (EID or UUID changes) | `updateDiscoveryIdentifiers` flushes, then writes the new UUID; the identity is the position and does not change, so the module keeps every registration and the URN: the new part streams under the old device, its new GUID and serial reach the detail through the next `describeDevice` (test `TestNstIdentityIsThePositionAndSurvivesRediscovery`) | `nsmDevice.cpp` `updateDiscoveryIdentifiers` |
 | start-up, after the TAL namespace init | `readout().start(loopPost())`: the ObjectManager at `/xyz/openbmc_project/telemetry/nst` and the one subscription; the module replays the devices it holds (none at a cold start) | `nsmd.cpp`, the block after `initTALNamespace` |
 | first sight registers the first sensor of a device | one read-out callback on the loop: the `Telemetry.Nst.Device` object is created at `.../devices/<URN>` with all five properties, one `InterfacesAdded` | `nstReadout.cpp` `State::create` |
 | more sensors register, a knob binds, the detail arrives | one coalesced callback per change: setters with `skipSignal`, one `PropertiesChanged` naming what changed | `nstReadout.cpp` `State::update` |
-| the module withdraws the device's last registration (identity change, module stop) | callback with `removed == true`: the object is destroyed, one `InterfacesRemoved`; the rebound device appears again under its URN | `nstReadout.cpp` `State::apply` |
+| the module withdraws the device's last registration (module stop; an identity change cannot happen in nsmd any more) | callback with `removed == true`: the object is destroyed, one `InterfacesRemoved`; the rebound device appears again under its URN | `nstReadout.cpp` `State::apply` |
 
 Timestamps: every record of a batch is stamped at the flush
 (`sharedMemCommon.cpp:45-49`). Flushes happen after the priority sensors of
@@ -258,7 +261,7 @@ read, as before this change.
 |---|---|---|
 | older nvidia-tal installed (no `TelemetryData::definition`) | configure error, no binary | `meson.build:393-410` |
 | sensor outside the rule | `definitionFor` returns `nullptr`; the record is fed as before, not streamed | `nstDefinitions.hpp:76,93,96` |
-| device without a UUID yet (before discovery) | identity empty; module drops the record before any lookup; knobs stay held | `nsmNumericSensor.cpp:344`, `nsmProcessor.cpp:2670` |
+| device without a UUID yet (before discovery) | `nstIdentity()` empty; module drops the record before any lookup; knobs stay held; `describeDevice` is not called | `nsmDevice.hpp` `nstIdentity()`, `nsmNumericSensor.cpp` `updateReading`, `nsmProcessor.cpp` `NsmPowerCap::nstIdentity` |
 | `getFRU` fails or the command is unsupported | `describeDevice` is **not** called (it sits in the `else` of the failure branch, inside the supported-command block); the module keeps its fallback detail for the device | `nsmDevice.cpp:806-839` |
 | knob value negative, NaN or above `uint32_t` range | `done(InvalidValue)` without touching the setter; otherwise rounded to the nearest watt | `nstKnobBridge.hpp:122-127` |
 | setter reports `InvalidArgument`, `UnsupportedRequest`, `Timeout`, anything else | `InvalidValue`, `Unsupported`, `Timeout`, `Failed` | `nstKnobBridge.hpp:59-74` |
@@ -280,8 +283,8 @@ feed nvidia-tal (`nsmNumericSensor.hpp:113-118`), is forwarded by the
 aggregate to every member (`:232-233`, `nsmNumericSensor.cpp:229-236`), and
 is stored by `NsmNumericSensorShmem` (`nsmNumericSensor.hpp:341-346`,
 `:355-358`), which puts them on every record it caches
-(`nsmNumericSensor.cpp:338-344`). The identity view is taken from
-`device->uuidRef()` per call (`nsmDevice.hpp:439-446`).
+(`nsmNumericSensor.cpp:338-344`). The identity is taken from
+`device->nstIdentity()` per call (`nsmDevice.hpp`, next to `getUuid()`).
 
 The rule (`nstDefinitions.hpp:46-97`), inputs: `NsmDevice::getDeviceType()`,
 `NumericSensorInfo::type` and `::sensorId`, and for SMAs the entity-manager
@@ -326,15 +329,37 @@ Power Limit, Redfish `PowerLimitWatts`) is a different control; its
 revision `2026.11.30a-catalogue`), dropped the persistent request row and
 the feed moved here.
 
-### Lifetime of the identity view (G-2)
+### Identity: the device position (decided 19 Nov 2026)
 
-The view points into `NsmDevice::uuid`. Records are cached between polls
-and consumed at the batch flush, so the buffer must not be reassigned while
-a batch is pending: `updateDiscoveryIdentifiers` flushes immediately before
-it assigns `uuid` (`nsmDevice.cpp:554-559`). The view is taken per call,
-never cached (`nsmNumericSensor.cpp:342-344`, `nsmProcessor.cpp:2667-2674`);
-the device object is never destroyed. The module compares content, not the
-pointer (an equal-length `std::string` assignment reuses the buffer).
+The identity nsmd hands to the module, on every record, in every
+`KnobMeta` and in `describeDevice`, is the device's position:
+`NsmDevice::nstIdentity()` = `utils::getDeviceInstanceName(deviceType,
+instanceNumber)`, the text nsmd already uses as `deviceIdentifier`
+(`GPU_0` .. `GPU_3`, `CPU_0`, `CPU_1`, `EROT_0` on VR-NVL; a non-reserved
+device role is appended as `_R<role>`: `MCTPBRIDGE_0_R1` is GPU SMA 0,
+`MCTPBRIDGE_0_R3` the processor-module SMA 0).
+Until 18 Nov 2026 it was the MCTP endpoint UUID text (`NsmDevice::uuid`).
+
+Why the position: it is fixed by the platform configuration (the
+entity-manager `STATIC:<type>:<instance>:MCTP_EID:<eid>` entries), so the
+URN the module hashes from it is identical on every tray and survives
+reboot, factory reset, firmware update and a swap of the part in that
+position, and it is the same mapping as the Redfish `HGX_GPU_<n>` names.
+What identifies the part itself (MCTP UUID, device GUID, serial) belongs in the
+DeviceDetail, not in the identity. The module needs no change: it hashes
+any identity text into `DeviceURN.device_id` and digests non-UUID text
+into the knob locator. Open with the NST team: confirming tray plus URN
+as the listener's key.
+
+Two rules follow. The text is composed once in the constructor and never
+reassigned, so the `std::string_view` on a cached record is valid for the
+life of the process (the former lifetime rule is moot; the flush in
+`updateDiscoveryIdentifiers` stays as the boundary between the records of
+the outgoing and the incoming endpoint). And `nstIdentity()` is empty
+until MCTP discovery has set `uuid`: the module reads an empty identity
+as "not discovered yet" (record dropped, knob held, detail refused), and a
+configured position with no part behind it must not become a device.
+Pinned by `nsmDevice.TestNstIdentityIsThePositionAndSurvivesRediscovery`.
 
 ## Producer: knobs
 
@@ -342,7 +367,7 @@ A control object declares each catalog knob with one `registerKnob` call
 at creation, key = a real D-Bus triple of that object (the property whose
 value the knob's write changes; the module never reads it, the triple names
 the knob in the module's D-Bus read-out), meta =
-`KnobMeta{&constant, device.uuidRef(), anchorPath}`, apply =
+`KnobMeta{&constant, device.nstIdentity(), anchorPath}`, apply =
 `nst::makeApply(setter, device, persistent)`, post = `nst::loopPost()`.
 Both power-limit objects carry `xyz.openbmc_project.Control.Power.Persistency`
 with `PersistentPowerLimit` (what a persistent write lands in) and
@@ -379,7 +404,7 @@ runs for a D-Bus PATCH with `tuple{persistent, watts}` and maps the
 
 After a successful `getFRU` in `updateFruDeviceIntf`, and only when the
 device already has its UUID, nsmd calls
-`describeDevice(uuid, DeviceInfo{DEVICE_GUID, MARKETING_NAME, SERIAL_NUMBER})`
+`describeDevice(nstIdentity(), DeviceInfo{DEVICE_GUID, MARKETING_NAME, SERIAL_NUMBER})`
 (`nsmDevice.cpp:816-839`; property ids `libnsm/platform-environmental.h:170-179`).
 `updateFruDeviceIntf` runs from `updateNsmDevice` (`:663`), which discovery
 awaits before `setOnline` (`mctp_endpoint_discovery.cpp:1312-1320`,
@@ -414,8 +439,8 @@ Why this path (decided 17 Nov 2026): the rule is the same for
 every producer (pldmd publishes its CPUs exactly so), it needs no mapping
 from the read-out identity to an inventory object, and a device can never
 be missing from the read-out because of how its inventory objects are
-named or when they appear. The read-out identity (the MCTP UUID text on
-nsmd's records) is used for logging only. An Association from the object
+named or when they appear. The read-out identity (the position text on
+nsmd's records, `GPU_0`) is used for logging only. An Association from the object
 to the device's inventory object is a possible later addition, not part
 of this change. The ObjectManager makes the mapper learn of objects
 created after nsmd acquired its name, which is every one of them: a
@@ -432,8 +457,8 @@ Properties (PDI `com/nvidia/Telemetry/Nst/Device.interface.yaml`, from
 | `SensorIds` (array[int32]) | `sensorIds` | the wire sensor ids the device streams now |
 | `Knobs` (array[struct[string,uint32]]) | `knobs` | announced knobs: NST knob type as the specification spells it (e.g. `GPUPower`), locator index (4294967295 when omitted); the catalog knob name is not carried, the catalog on the image maps a knob type of a schema to its name |
 
-The read-out's `identity` (the identity text nsmd registered the device
-under, the MCTP endpoint UUID, `NsmDevice::uuid`) keys the published
+The read-out's `identity` (the device position text nsmd registered the
+device under, `NsmDevice::nstIdentity()`, e.g. `GPU_0`) keys the published
 objects and has no property: the URN already identifies the device to a
 reader, and the Redfish views do not show the producer's key. The
 read-out's `serialNumber` and `catalogueRevision` have no property and are
@@ -476,7 +501,7 @@ with the option disabled neither is required.
 3. A rule must name the row from what nsmd knows at creation: numeric
    sensors extend `definitionFor` (`nstDefinitions.hpp:46-97`); another
    source passes its constant where it calls `cacheTALData`, with
-   `device->uuidRef()` as the identity (pattern: `nsmProcessor.cpp:2686-2688`;
+   `device->nstIdentity()` as the identity (pattern: `nsmProcessor.cpp:2686-2688`;
    use `NST_ROW(&constant)` if the file is compiled without the option).
    Do not key on entity-manager names (the one documented stopgap is marked
    in `nstDefinitions.hpp:41-44`).
@@ -495,42 +520,29 @@ that is fed with the device's identity.
   `processor_module` is decided by whether the entity-manager name contains
   `GPU_SMA` (`nstDefinitions.hpp:41-44`, `:81-87`), because the NSM fields
   do not tell the two boards apart on VR-NVL. To be replaced when the
-  entity-manager definition carries the catalogue device type.
-- **Four nsmd unit tests are still to be written** (covered today on the
-  bench: ACT rows, STR-14, STR-17, IDN-01; consumer side in nvidia-tal). They
+  entity-manager definition carries the catalog device type.
+- **Two nsmd unit tests are still to be written** (covered today on the
+  bench: STR-14, STR-17, IDN-01; consumer side in nvidia-tal). They
   are not in this series because an unexecuted test must not enter CI; the
-  plans below are sized for one CI slot each.
-  1. `nsmd/nst/test/nstKnobBridge_test.cpp` (new, `-Dnst-telemetry`
-     only; fixture: a `KnobSetter` lambda that records its arguments and
-     sets a chosen `AsyncOperationStatusType`, run on
-     `sdeventplus::Event::get_default()`): `knobStatus` maps Success,
-     InvalidArgument, UnsupportedRequest, Timeout, InternalFailure to Ok,
-     InvalidValue, Unsupported, Timeout, Failed; `makeApply` with -1.0, NaN
-     and 5e9 calls `done(InvalidValue)` and never the setter; `makeApply`
-     with 1799.6 calls the setter with `tuple{persistent, 1800}`; a setter
-     that throws yields `done(Failed)` and the test process survives;
-     `loopPost()` returns the same poster twice (one static instance).
-  2. `nsmd/test/nsmDeviceBranch_test.cpp` (existing fixture around
-     `updateDiscoveryIdentifiers`, lines 238-256; `#ifdef ENABLE_NST &&
-     NVIDIA_SHMEM`): cache one record through `cacheTALData` with
-     `std::string_view(dev.uuidRef())`, call `updateDiscoveryIdentifiers`
-     with a new UUID, assert `SharedMemoryManager::pendingTelemetryCount()`
-     is 0 afterwards (flushed), assert `dev.uuidRef()` is the new text,
-     assert a record cached after the call views the new buffer.
-  3. `nsmd/test/nsmDeviceBranch2_test.cpp` (existing `MockNsmDevice`;
+  plans below are sized for one CI slot each. (The knob bridge plan became
+  `nstKnobBridge_test`; plan 2 of the earlier list,
+  the identity across `updateDiscoveryIdentifiers`, is now
+  `nsmDevice.TestNstIdentityIsThePositionAndSurvivesRediscovery`.)
+  1. `nsmd/test/nsmDeviceBranch2_test.cpp` (existing `MockNsmDevice`;
      mock `getFRU` to fill `InventoryProperties` with DEVICE_GUID,
      MARKETING_NAME, SERIAL_NUMBER; intercept `describeDevice` through a
      test seam in nvidia-tal or a link-time stub): `updateFruDeviceIntf`
-     with a UUID calls `describeDevice` once with identity = `uuid`, id =
-     GUID, modelName = marketing name, serialNumber = serial; with an empty
-     UUID it is not called; with `getFRU` failing it is not called; a
-     missing MARKETING_NAME yields an empty `modelName` view.
-  4. `nsmd/nsmProcessor/test/nsmProcessorBranch2_test.cpp` (existing
+     with a UUID calls `describeDevice` once with identity = the position
+     text (`GPU_0`), id = GUID, modelName = marketing name, serialNumber =
+     serial; with an empty UUID it is not called; with `getFRU` failing it
+     is not called; a missing MARKETING_NAME yields an empty `modelName`
+     view.
+  2. `nsmd/nsmProcessor/test/nsmProcessorBranch2_test.cpp` (existing
      `NsmPersistentPowerLimit` construction; `NVIDIA_SHMEM` build):
      construct with a `MockNsmDevice` whose UUID is set and a non-empty
      `objPath`, call `updateLimitsOnSharedMemory`, assert one record with
      `PowerCap` carrying `&gpu::base_power_limit_enforced` and the identity
-     equal to the device UUID; the same for
+     equal to the device position text (`GPU_0`); the same for
      `NsmOneShotPowerLimit` and `OneShotPowerLimit`;
      construct with an empty `objPath` and assert no record is cached.
 - **Option interplay.** With `-Dnst=enabled` and `-Dshmem=disabled`
@@ -546,3 +558,11 @@ that is fed with the device's identity.
   PDI !1923 and bmcweb !12048 to land together on the bench.
 - **Knob bind latency** is bounded by the round-robin cadence of the
   anchor sensors (above); a priority anchor would shorten it.
+- **Position text carries the device role when it is not reserved.**
+  `getDeviceInstanceName` is type plus instance; on VR-NVL the two SMA
+  entries `STATIC:261:0` and `STATIC:773:0` (type 5, roles 1 and 3, both
+  instance 0) would both read `MCTPBRIDGE_0`. The constructor therefore
+  appends `_R<role>` for a non-reserved role: `MCTPBRIDGE_0_R1` (GPU SMA 0)
+  and `MCTPBRIDGE_0_R3` (processor-module SMA 0) are two devices with two
+  URNs (19 Nov 2026). GPUs and CPUs (role 0) keep the plain `GPU_n` /
+  `CPU_n` text.

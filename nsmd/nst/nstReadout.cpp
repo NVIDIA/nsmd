@@ -88,7 +88,8 @@ struct ReadoutPublisher::State
      *  learns of objects created after nsmd acquired its name. */
     sdbusplus::server::manager_t manager;
     // identity text -> the object; identities the module reports are the
-    // MCTP UUID texts, unique per device
+    // device position texts nsmd fed ("GPU_0", NsmDevice::nstIdentity()),
+    // unique per device
     std::map<std::string, ReadoutObject, std::less<>> objects;
 
     ReadoutChange apply(const tal::nst::DeviceReadout& readout, bool removed);

@@ -335,13 +335,14 @@ void NsmNumericSensorShmem::updateReading(double value, uint64_t /*timestamp*/)
     std::vector<uint8_t> smbusData = smbusSensorBytesConverter->convert(value);
 
     uint8_t rc = std::isnan(value) ? 1 : 0;
-    // NST facts ride on the record (contract v3). The identity view is taken
-    // here, per call, from the device's uuid buffer; it is consumed at the
-    // next batch flush, before which the buffer is never reassigned (G-2).
+    // NST facts ride on the record (contract v3). The identity is the
+    // device's position text (nstIdentity(): a buffer that never changes,
+    // empty before MCTP discovery), taken per call so the record of an
+    // undiscovered device stays identity-less and is dropped by the module.
     nsm_shmem_utils::SharedMemoryManager::cacheTALData(
         objPath, valueInterface, valueProperty, smbusData, valueVariant,
         association, rc, definition,
-        device ? std::string_view(device->uuidRef()) : std::string_view{});
+        device ? device->nstIdentity() : std::string_view{});
 }
 #endif
 
