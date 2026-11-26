@@ -18,6 +18,8 @@
 #ifdef NVIDIA_SHMEM
 #include <tal.hpp>
 
+#include <string_view>
+
 namespace nsm_shmem_utils
 {
 
@@ -39,6 +41,12 @@ class SharedMemoryManager
      * @param smbusData smbus data for the property
      * @param propValue dbus property value
      * @param associatedEntityPath associated entity path
+     * @param definition NST catalogue constant of this value (producer
+     *        contract v3, D4-15); nullptr: not an NST value
+     * @param identity identity of the device the value belongs to (MCTP
+     *        endpoint UUID text), a view into a buffer the caller owns that
+     *        outlives the next updateAggregateTelemetryOnTAL(); empty: the
+     *        device is not discovered yet
      */
     static void cacheTALData(const std::string& inventoryObjPath,
                              const std::string& ifaceName,
@@ -46,7 +54,9 @@ class SharedMemoryManager
                              std::vector<uint8_t>& smbusData,
                              nv::sensor_aggregation::DbusVariantType propValue,
                              const std::string& associatedEntityPath = "",
-                             uint8_t rc = 0);
+                             uint8_t rc = 0,
+                             const tal::nst::Definition* definition = nullptr,
+                             std::string_view identity = {});
 
     /*
      * @brief update telemtry on shmem/smbus

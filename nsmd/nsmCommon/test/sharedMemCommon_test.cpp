@@ -68,6 +68,37 @@ TEST(SharedMemoryManager,
     EXPECT_TRUE(SharedMemoryManager::telemetryData.empty());
 }
 
+// NST producer contract v3: the two trailing parameters default to
+// "not an NST value" (null definition, empty identity), so the ~200 callers
+// that do not stream compile and behave unchanged; a caller that streams
+// passes both and the record carries them as given.
+TEST(SharedMemoryManager, CacheTALData_NstFactsDefaultToNotStreamed)
+{
+    SharedMemoryManager::telemetryData.clear();
+    std::vector<uint8_t> raw = {0x01};
+    nv::sensor_aggregation::DbusVariantType val{double{1.5}};
+
+    SharedMemoryManager::cacheTALData("/test/path", "TestIface", "TestProp",
+                                      raw, val, "/assoc/path", 0);
+    ASSERT_EQ(SharedMemoryManager::telemetryData.size(), 1u);
+    EXPECT_EQ(SharedMemoryManager::telemetryData[0].definition, nullptr);
+    EXPECT_TRUE(SharedMemoryManager::telemetryData[0].identity.empty());
+
+    const tal::nst::Definition row{7, 3, "row", nullptr};
+    const std::string uuid = "11111111-2222-3333-4444-555555555555";
+    SharedMemoryManager::cacheTALData("/test/path", "TestIface", "TestProp",
+                                      raw, val, "/assoc/path", 0, &row,
+                                      std::string_view(uuid));
+    ASSERT_EQ(SharedMemoryManager::telemetryData.size(), 2u);
+    EXPECT_EQ(SharedMemoryManager::telemetryData[1].definition, &row);
+    EXPECT_EQ(SharedMemoryManager::telemetryData[1].identity, uuid);
+    // The view points into the caller's buffer (lifetime rule G-2).
+    EXPECT_EQ(SharedMemoryManager::telemetryData[1].identity.data(),
+              uuid.data());
+
+    SharedMemoryManager::telemetryData.clear();
+}
+
 // When telemetryData is already empty, the loop body is skipped but the
 // updateAggregateTelemetry and clear calls are still reached.
 TEST(SharedMemoryManager, UpdateAggregateTelemetryOnTAL_EmptyData_NoOp)
