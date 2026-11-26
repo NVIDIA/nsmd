@@ -22,6 +22,9 @@
 #include "nsmPeakPower.hpp"
 #include "nsmThresholdFactory.hpp"
 #include "utils.hpp"
+#ifdef ENABLE_NST
+#include "nst/nstDefinitions.hpp"
+#endif
 
 #include <phosphor-logging/lg2.hpp>
 #ifdef NVIDIA_SHMEM
@@ -240,6 +243,17 @@ void NumericSensorFactory::makeAggregatorAndAddSensor(
     std::shared_ptr<NsmNumericSensor> sensor, const uuid_t& uuid,
     NsmDevice* nsmDevice)
 {
+#ifdef ENABLE_NST
+    // NST streaming (producer contract v3): the sensor's value object
+    // learns its catalog definition and device once; both facts then ride
+    // on every record of the existing per-poll hand-over to nvidia-tal, and
+    // the module registers the value at first sight of a record that carries
+    // the device identity. No registration call, no lifecycle hook. Every
+    // numeric sensor type passes through here (the per-feature creators
+    // since the device feature framework), so this is the one place.
+    sensor->getSensorValueObject()->setNstFacts(
+        nst::definitionFor(info, *nsmDevice), nsmDevice);
+#endif
     std::shared_ptr<NsmNumericAggregator> aggregator{};
     // Check if Aggregator object for the NSM Command already exists.
     if (info.aggregated)
