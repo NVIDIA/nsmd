@@ -17,6 +17,7 @@ tests = [
     'nsmEventInfoBranch_test',
     'nsmEventBranch_test',
     'nsmRediscoveryEventBranch_test',
+    'nsmEnforcedPowerLimitEvent_test',
 ]
 
 if include_all_events or include_event_list.contains('event-logger')

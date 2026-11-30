@@ -28,6 +28,7 @@
 #include "nsmCommon/nsmPcieGroup.hpp"
 #include "nsmCommon/nsmPciePortIntf.hpp"
 #include "nsmEvent/nsmCPEREvent.hpp"
+#include "nsmEvent/nsmEnforcedPowerLimitEvent.hpp"
 #include "nsmProcessor.hpp"
 #ifdef ENABLE_SYSTEM_GUID
 #include "network-ports.h"
@@ -4003,6 +4004,13 @@ requester::Coroutine createNsmProcessorSensor(SensorManager& manager,
             std::get<bool>(allCurrentIfaceProperties.at("CPEREventSupported")))
         {
             createNsmCPEREvent(nsmDevice, name, "NSM_Event_CPER");
+        }
+        if (allCurrentIfaceProperties.count(
+                "EnforcedPowerLimitEventSupported") &&
+            std::get<bool>(allCurrentIfaceProperties.at(
+                "EnforcedPowerLimitEventSupported")))
+        {
+            createNsmEnforcedPowerLimitEvent(nsmDevice, name);
         }
     }
     else if (type == "NSM_PCIe")

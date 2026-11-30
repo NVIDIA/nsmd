@@ -38,6 +38,12 @@ three things to that path:
    object per NST device under `/xyz/openbmc_project/telemetry/nst/devices/`,
    served by `xyz.openbmc_project.NSM`, filled from the module's read-out
    API (`nsmd/nst/nstReadout.hpp/.cpp`; section "Read-out objects").
+5. **The knob's read-back pushed by the GPU**: the GPU's Enforced Power
+   Limit Changed event (NSM Type 3, event ID 0x03) puts the enforced base
+   power limit on its control object and hands the
+   `gpu::base_power_limit_enforced` record over at once, instead of after
+   the next round-robin poll (`nsmd/nsmEvent/nsmEnforcedPowerLimitEvent.hpp/.cpp`;
+   section "Knob read-back pushed by the GPU").
 
 Everything else (catalog, URN derivation, registration, rebind, manifest,
 libnst, transport, settings, counters) lives in the module (nvidia-tal
@@ -194,13 +200,17 @@ rule table), 6 to 9 (knobs), 10 (detail), 11 (read-out).
 | a read-out without a URN publishes nothing | `NstReadoutTest.ReadoutWithoutUrnIsSkipped` |
 | two devices are two objects on two paths | `NstReadoutTest.TwoDevicesAreTwoObjects` |
 | a change delivered after the publisher is destroyed is dropped (weak binding) | `NstReadoutLifetime.ChangePostedAfterThePublisherIsGoneIsDropped` |
+| Enforced Power Limit Changed: one record is the spec layout (Data Size 8, metadata 0x05); records decode in order; unknown tags and V = 0 are returned; a short count, trailing bytes, another record width, another event or a truncated message are refused | `EnforcedPowerLimitChangedEvent.*` (`libnsm/test/libnsm_platform_environmental_power_limit_event_test.cpp`) |
+| the pushed limit lands on `PowerCap` in watts like the poll; persistency follows the last pending limit; the record is `gpu::base_power_limit_enforced` with the position `GPU_0` | `NsmEnforcedPowerLimitEventTest.EventLandsOnPowerCapInWattsLikeThePoll`, `.PersistencyFollowsThePendingLimitOfTheLastPoll`, `.RecordIsTheEnforcedRowOfTheDevicePosition` |
+| a tag 0 record is applied and the batch is flushed; tag 1, unknown tags and V = 0 apply and flush nothing; the latest tag 0 record wins; a malformed event and a gone object leave the object alone; the device dispatches Type 3 / 0x03 to the handler; the handler is created on the base power limit (not a copy limit) and not at all without one | `NsmEnforcedPowerLimitEventTest.*` (`nsmd/nsmEvent/test/nsmEnforcedPowerLimitEvent_test.cpp`) |
 
 ### How to run the tests
 
 ```
 meson setup build -Dnst=enabled -Dshmem=enabled -Dtests=enabled
 meson test -C build nstDefinitions_test nstKnobBridge_test nstReadout_test \
-    sharedMemCommon_test
+    nsmEnforcedPowerLimitEvent_test sharedMemCommon_test \
+    libnsm_platform_environmental_power_limit_event_test
 ```
 
 The option defaults to `auto`: with a nvidia-tal that carries the module
@@ -240,6 +250,7 @@ nsmd has no NST state machine. What the module sees over a device's life:
 | MCTP discovery assigns the UUID | the pending batch is flushed, then `uuid` is written; from here `nstIdentity()` returns the position text | `nsmDevice.cpp` `updateDiscoveryIdentifiers` |
 | FRU fetch succeeds (`updateNsmDevice`, before `setOnline`) | `describeDevice(nstIdentity(), {GUID, marketing name, serial})`; strings are copied by the module | `nsmDevice.cpp:816-839`, call order `:663`, `mctp_endpoint_discovery.cpp:1312-1320` |
 | first poll after discovery | the first record of each triple carries both facts: the module registers the sensor (first sight) and binds every knob whose anchor path this record has | module |
+| the GPU enforces a new base power limit (a knob write, or any other cause) | Enforced Power Limit Changed event: `PowerCap` set, the `gpu::base_power_limit_enforced` record handed over at once | `nsmEvent/nsmEnforcedPowerLimitEvent.cpp` `handle` |
 | device offline | sensors go NaN through the existing path; the record keeps its facts; nothing is unregistered | `NsmDevice::setOffline` unchanged |
 | nsmd restart | the whole sequence repeats; identity, triple and definition are the same, so the URN is the same (STR-14) | |
 | hardware replaced in the same position (EID or UUID changes) | `updateDiscoveryIdentifiers` flushes, then writes the new UUID; the identity is the position and does not change, so the module keeps every registration and the URN: the new part streams under the old device, its new GUID and serial reach the detail through the next `describeDevice` (test `TestNstIdentityIsThePositionAndSurvivesRediscovery`) | `nsmDevice.cpp` `updateDiscoveryIdentifiers` |
@@ -273,6 +284,9 @@ read, as before this change.
 | a change posted after the publisher is destroyed (process teardown) | the weakly bound callback finds no state and returns | `nstReadout.cpp` `callback` |
 | `apply` throws (sdbusplus) | caught and logged; the loop continues | `nstReadout.cpp` `callback`, `apply` |
 | older phosphor-dbus-interfaces or nvidia-tal installed | configure error, no binary | `meson.build`, the two probes after the record check |
+| Enforced Power Limit Changed event malformed (count, record width, length) | refused with the decoder's code, logged once per state change; the object keeps its value | `nsmEvent/nsmEnforcedPowerLimitEvent.cpp` `handle` |
+| the event is lost (best effort) or the GPU firmware does not send it | nothing in nsmd; the round-robin poll reads the enforced limit within its period, as before | `NsmPersistentPowerLimit::handleResponseMsg` |
+| the GPU firmware does not support event ID 3 and leaves that bit out of its current sources | the existing subscription check logs "Event ID 3 for Message Type 3 is not supported" once per state change and re-sends the Type 3 mask each poll, as it does for any unsupported ID (such firmware is not supported for NST: Known gaps) | `nsmEventConfig.cpp` `NsmGetEventConfig::update`, `validateEventIds` |
 
 ## Producer: sensors
 
@@ -399,6 +413,63 @@ validates and rounds the watts, then runs `applyPowerLimit` as a detached
 coroutine (`:116-131`), which calls the same setter the AsyncOperationManager
 runs for a D-Bus PATCH with `tuple{persistent, watts}` and maps the
 `AsyncOperationStatusType` to `tal::nst::KnobStatus` (`:59-74`, `:79-97`).
+
+## Knob read-back pushed by the GPU
+
+`Ok` from the knob means the GPU accepted the write, not what it enforces
+now. The enforced value is `gpu::base_power_limit_enforced`, the `PowerCap`
+record of the base power limit control object, fed by
+`NsmPersistentPowerLimit` after each round-robin poll (catalogue period
+30 s). The GPU pushes it instead (OOB PLC "GPU Enforced Power Limit Change
+Notification"): NSM Type 3 event 0x03, Enforced Power Limit
+Changed, whenever its enforced limit changes, evaluated every 20 ms. The
+event reports the latest value (intermediate values may be coalesced), is
+best effort and asks for no acknowledgement.
+
+Event data (`libnsm/platform-environmental.h`,
+`decode_nsm_enforced_power_limit_changed_event`): a Telemetry count
+(NvU16), then that many aggregate sample records of the NSM Base
+Specification, each tag + validity/length (V = 1, B = 0, Length = 2) + the
+enforced limit in milliwatts (NvU32), little-endian. Tag 0 is GPU Base
+Power, tag 1 Total GPU Power; tags are defined for this event ID only.
+
+The event is not tied to NST: it updates the D-Bus `PowerCap` on any
+build; NST only adds the catalog row and identity to the record.
+
+| piece | where | built |
+|---|---|---|
+| subscription: event ID 3 in the GPU's Type 3 sources, one mask with Reset Required, XID, CPER, set like them | platform entity-manager configuration: `SubscribedEventIDs` `[0, 1, 2, 3]` of the GPU's `PlatformEnvironmentEventSetting` (`NSM_EventConfig`, `MessageType` 3) | platforms whose configuration lists it (VR NVL HMC) |
+| routing: Type 3 event 0x03 delegated to the device's dispatcher | `eventTypeHandlers.cpp`, `EventType3Handler` | always |
+| handler: one `NsmEnforcedPowerLimitEvent` per GPU on its base power limit control object, holding the poll sensor weakly; enabled like the CPER event (`CPEREventSupported`) | `EnforcedPowerLimitEventSupported` in the GPU's `ProcessorAttributes` (entity-manager configuration), read in `nsmProcessor.cpp` after `GPUBasePowerLimitSupported`; `createNsmEnforcedPowerLimitEvent` (`nsmEvent/nsmEnforcedPowerLimitEvent.cpp`) | always; created when the flag is true and the GPU has the base power limit object |
+| decode, select, apply, flush | `nsmEvent/nsmEnforcedPowerLimitEvent.cpp` `NsmEnforcedPowerLimitEvent::handle` | always |
+| the value on the object | `NsmPersistentPowerLimit::onEnforcedLimitEvent` | always |
+| the NST row and identity on the record | `updateLimitsOnSharedMemory` (`NST_ROW`, `nstIdentity()`) | with `nst` |
+
+`handle` decodes the event, takes the latest valid tag 0 record and calls
+`onEnforcedLimitEvent`, which sets `PowerCap` with the poll's conversion
+(`enforcedWatts`: milliwatts / 1000, `INVALID_POWER_LIMIT` as 0, shared with
+`handleResponseMsg` so poll and event never disagree), re-derives
+`Persistency` against the pending limit the last poll read (unchanged when
+none is pending), and caches the `PowerCap` record through
+`updateLimitsOnSharedMemory` with the row and the identity. `handle` then
+calls `updateAggregateTelemetryOnTAL()`: the batch end makes the module
+dispatch at once rather than after the next priority-sensor flush.
+Tag 1 and unknown tags have no catalog row and are skipped, as are records
+with V = 0; nothing is flushed then. A malformed event is refused with the
+decoder's code and logged once per state change (`StateChangeLogger`).
+Applied and skipped records are logged at `debug`. The poll is
+unchanged and stays the safety net for a lost event: it corrects the value
+within its period.
+
+The record goes through the D-Bus property, as every nsmd record does (the
+value is read from `powerLimitsIntf->powerCap()`), so Redfish
+`GPUBasePowerWatts.SetPoint` shows the pushed value too; NST and D-Bus never
+disagree. A GPU not subscribed to event ID 3 (a platform configuration
+whose Type 3 `SubscribedEventIDs` leaves it out) sends no event and nothing
+changes: the handler stays idle and the poll alone updates the value, as
+before. Without `EnforcedPowerLimitEventSupported` no handler is created; an
+event the GPU still sends is then logged by the dispatcher ("No NsmEvent
+found") and the poll alone updates the value.
 
 ## Device detail
 
@@ -593,6 +664,14 @@ that is fed with the device's identity.
   knob would ever bind. Nothing in meson refuses the combination; on VR it
   does not occur (shmem is enabled).
 - **GPM values** are not streamable (item 1 above).
+- **Enforced Power Limit Changed**.
+  NST/Max LPS requires GPU firmware that supports Type 3 event ID 3;
+  the platform configuration subscribes it like event IDs 0, 1, 2
+  (`SubscribedEventIDs` `[0, 1, 2, 3]`). Firmware without the event is not
+  supported (see the failure table). The event payload version is TBD in
+  the specification; the decoder, like every libnsm event decoder, does not
+  check it (structural checks only). Tag 1 (Total GPU Power) has no catalog
+  row and is not applied.
 - **Read-out bench proof pending.** `nstReadout_test` covers the publisher
   on a mocked bus; the end-to-end check (objects under
   `/xyz/openbmc_project/telemetry/nst/devices`, bmcweb manifests composed

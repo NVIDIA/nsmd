@@ -123,6 +123,13 @@ TEST_F(EventType3HandlerTest, testDelegatedEvents)
               handler->handlers.end());
 }
 
+// The GPU's push of its enforced power limit
+TEST_F(EventType3HandlerTest, testEnforcedPowerLimitChangedIsDelegated)
+{
+    EXPECT_NE(handler->handlers.find(NSM_ENFORCED_POWER_LIMIT_CHANGED_EVENT),
+              handler->handlers.end());
+}
+
 // DelegatingEventHandler::enableDelegation() - duplicate handler
 // → NSM_SW_ERROR_DATA
 TEST_F(EventType0HandlerTest, EnableDelegation_Duplicate_ReturnsError)

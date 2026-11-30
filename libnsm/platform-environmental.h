@@ -148,7 +148,44 @@ enum nsm_spi_status { NSM_SPI_READY, NSM_SPI_BUSY, NSM_SPI_ERROR };
 enum nsm_platform_environmental_events {
 	NSM_RESET_REQUIRED_EVENT = 0x00,
 	NSM_XID_EVENT = 0x01,
-	NSM_CPER_EVENT = 0x02
+	NSM_CPER_EVENT = 0x02,
+	NSM_ENFORCED_POWER_LIMIT_CHANGED_EVENT = 0x03
+};
+
+/** @brief Tags of the Enforced Power Limit Changed event records
+ *
+ *  Defined for this event ID only (Event ID and Tag together name the
+ *  field); not the Power Limit ID of Get Power Limits.
+ */
+enum nsm_enforced_power_limit_tag {
+	NSM_ENFORCED_POWER_LIMIT_TAG_GPU_BASE_POWER = 0x00,
+	NSM_ENFORCED_POWER_LIMIT_TAG_TOTAL_GPU_POWER = 0x01
+};
+
+/* Enforced Power Limit Changed event data: a Telemetry count (NvU16), then
+ * that many aggregate sample records of the NSM Base Specification, each a
+ * tag, a validity/length byte (V = 1, B = 0, Length = 2) and four data bytes
+ * holding the enforced limit in milliwatts (NvU32), little-endian. */
+#define NSM_ENFORCED_POWER_LIMIT_COUNT_LEN 2
+#define NSM_ENFORCED_POWER_LIMIT_RECORD_DATA_LEN 4
+#define NSM_ENFORCED_POWER_LIMIT_RECORD_LEN                                    \
+	(2 + NSM_ENFORCED_POWER_LIMIT_RECORD_DATA_LEN)
+/* Event Data Size is one byte: (255 - 2) / 6 records at most */
+#define NSM_ENFORCED_POWER_LIMIT_CHANGED_MAX_RECORDS 42
+/* Event Data Size of an event carrying n records */
+#define NSM_ENFORCED_POWER_LIMIT_CHANGED_DATA_LEN(n)                           \
+	(NSM_ENFORCED_POWER_LIMIT_COUNT_LEN +                                  \
+	 (n) * NSM_ENFORCED_POWER_LIMIT_RECORD_LEN)
+
+/** @struct nsm_enforced_power_limit_record
+ *
+ *  One record of the Enforced Power Limit Changed event, decoded (host byte
+ *  order; not a wire layout).
+ */
+struct nsm_enforced_power_limit_record {
+	uint8_t tag;	   /* enum nsm_enforced_power_limit_tag, or unknown */
+	bool valid;	   /* V bit of the record */
+	uint32_t limit_mw; /* enforced power limit, milliwatts */
 };
 
 /** @brief Table 27 – CPEREvent class eventData header (not the UEFI CPER
@@ -3335,6 +3372,46 @@ int encode_nsm_reset_required_event(uint8_t instance_id, bool ackr,
 int decode_nsm_reset_required_event(const struct nsm_msg *msg, size_t msg_len,
 				    uint8_t *event_class,
 				    uint16_t *event_state);
+
+/** @brief Create an Enforced Power Limit Changed event message (Type 3,
+ *         event ID 0x03, General class, event state 0)
+ *
+ *  The caller sizes msg for sizeof(struct nsm_msg_hdr) + NSM_EVENT_MIN_LEN +
+ *  NSM_ENFORCED_POWER_LIMIT_CHANGED_DATA_LEN(record_count).
+ *
+ *  @param[in] instance_id - NSM instance ID
+ *  @param[in] ackr - acknowledgement request
+ *  @param[in] records - records to carry, in order
+ *  @param[in] record_count - number of records, at most
+ *                            NSM_ENFORCED_POWER_LIMIT_CHANGED_MAX_RECORDS
+ *  @param[out] msg - Message will be written to this
+ *  @return nsm_completion_codes
+ */
+int encode_nsm_enforced_power_limit_changed_event(
+    uint8_t instance_id, bool ackr,
+    const struct nsm_enforced_power_limit_record *records,
+    uint16_t record_count, struct nsm_msg *msg);
+
+/** @brief Decode an Enforced Power Limit Changed event message
+ *
+ *  Structural validation only: the event ID and class, the Telemetry count,
+ *  every record holding exactly four data bytes, and the records filling
+ *  Data Size exactly. Records of an unknown tag and records with V = 0 are
+ *  returned as they are; the caller decides what to use.
+ *
+ *  @param[in] msg - event message
+ *  @param[in] msg_len - Length of event message
+ *  @param[out] event_state - event state
+ *  @param[out] records - decoded records, in order
+ *  @param[in] max_records - capacity of records
+ *  @param[out] record_count - number of records decoded (0 on failure)
+ *  @return nsm_completion_codes: NSM_SW_ERROR_LENGTH also when the event
+ *          carries more than max_records records
+ */
+int decode_nsm_enforced_power_limit_changed_event(
+    const struct nsm_msg *msg, size_t msg_len, uint16_t *event_state,
+    struct nsm_enforced_power_limit_record *records, size_t max_records,
+    uint16_t *record_count);
 
 /** @brief Encode a Get Supported GPM Metrics request message
  *

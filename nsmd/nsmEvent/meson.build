@@ -49,6 +49,11 @@ endif
 if include_all_events or include_event_list.contains('runtime-ist-complete')
     sources += ['nsmEvent/nsmRuntimeISTCompleteEvent.cpp']
 endif
+# Enforced Power Limit Changed: always built, as its creation (nsmProcessor.cpp,
+# EnforcedPowerLimitEventSupported like CPEREventSupported) and delegation
+# (eventTypeHandlers.cpp); subscribed like event IDs 0, 1, 2 (platform
+# entity-manager configuration)
+sources += ['nsmEvent/nsmEnforcedPowerLimitEvent.cpp']
 
 if include_all_events or include_event_list.contains('event-logger')
     sources += ['nsmEvent/nsmEventLoggerEvent.cpp']

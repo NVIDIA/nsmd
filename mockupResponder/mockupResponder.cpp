@@ -141,7 +141,8 @@ std::unordered_map<uint8_t, EventSource>
          std::vector<uint64_t>{NSM_THRESHOLD_EVENT,
                                NSM_FABRIC_MANAGER_STATE_EVENT}},
         {NSM_TYPE_PLATFORM_ENVIRONMENTAL,
-         std::vector<uint64_t>{NSM_RESET_REQUIRED_EVENT, NSM_XID_EVENT}},
+         std::vector<uint64_t>{NSM_RESET_REQUIRED_EVENT, NSM_XID_EVENT,
+                               NSM_ENFORCED_POWER_LIMIT_CHANGED_EVENT}},
         {NSM_TYPE_DIAGNOSTIC,
          std::vector<uint64_t>{
              NSM_DIAG_GET_SYSTEM_CONFIG_EVENT, NSM_DIAG_GET_TID_CONFIG_EVENT,
@@ -261,6 +262,14 @@ MockupResponder::MockupResponder(bool verbose, sdeventplus::Event& event,
     iface->register_method(
         "genResetRequiredEvent",
         [&](uint8_t eid, bool ackr) { sendResetRequiredEvent(eid, ackr); });
+
+    // One record: tag 0 GPU Base Power, 1 Total GPU Power; milliwatts
+    iface->register_method(
+        "genEnforcedPowerLimitChangedEvent",
+        [&](uint8_t eid, bool ackr, uint8_t tag, uint32_t milliwatts) {
+        sendEnforcedPowerLimitChangedEvent(eid, ackr,
+                                           {{tag, true, milliwatts}});
+    });
 
     iface->register_method("genRuntimeISTCompleteEvent",
                            [&](uint8_t eid, bool ackr,
@@ -4461,6 +4470,39 @@ void MockupResponder::sendEventLoggerEvent(
     if (rc != NSM_SUCCESS)
     {
         lg2::error("Event Logger send failed, rc={RC}", "RC", rc);
+    }
+}
+
+void MockupResponder::sendEnforcedPowerLimitChangedEvent(
+    uint8_t dest, bool ackr,
+    const std::vector<nsm_enforced_power_limit_record>& records)
+{
+    if (verbose)
+    {
+        lg2::info(
+            "sendEnforcedPowerLimitChangedEvent dest eid={EID} records={N}",
+            "EID", dest, "N", records.size());
+    }
+
+    uint8_t instanceId = 23;
+    std::vector<uint8_t> eventMsg(
+        sizeof(nsm_msg_hdr) + NSM_EVENT_MIN_LEN +
+        NSM_ENFORCED_POWER_LIMIT_CHANGED_DATA_LEN(records.size()));
+    auto msg = reinterpret_cast<nsm_msg*>(eventMsg.data());
+    auto rc = encode_nsm_enforced_power_limit_changed_event(
+        instanceId, ackr, records.data(), static_cast<uint16_t>(records.size()),
+        msg);
+    if (rc != NSM_SUCCESS)
+    {
+        lg2::error("sendEnforcedPowerLimitChangedEvent failed, rc={RC}", "RC",
+                   rc);
+        return;
+    }
+
+    rc = mctpSockSend(dest, eventMsg);
+    if (rc != NSM_SUCCESS)
+    {
+        lg2::error("mctpSockSend() failed, rc={RC}", "RC", rc);
     }
 }
 
