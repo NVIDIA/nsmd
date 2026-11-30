@@ -462,6 +462,10 @@ subdir('services')
 subdir('nsmtool')
 subdir('nsmd')
 
+if get_option('stel-recorder').enabled() or get_option('tests').enabled()
+    subdir('stel-recorder')
+endif
+
 if get_option('mockup-responder').enabled()
     subdir('mockupResponder')
 endif

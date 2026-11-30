@@ -576,3 +576,71 @@ option(
     description: 'Replace GPU_<n> labels with "GPU UUID <uuid>" in NSM Redfish event payloads (REDFISH_MESSAGE_ARGS and DEVICE_NAME for XID, ResetRequired, and Rediscovery events) so log messages identify the physical GPU instead of only its logical index. Disable on platforms that want to keep the original GPU_<n> labels.',
     value: 'disabled',
 )
+
+option(
+    'stel-recorder',
+    type: 'feature',
+    value: 'disabled',
+    description: 'Standalone persistent STEL recorder',
+)
+option(
+
+    'STEL_STORE_PATH',
+    type: 'string',
+    value: '/var/emmc/fdr/diagnostics/stel',
+    description: 'Directory for retained STEL history',
+)
+option(
+    'STEL_REQUIRED_MOUNT',
+    type: 'string',
+    value: '/var/emmc/fdr',
+    description: 'Required persistent filesystem mount for STEL',
+)
+option(
+    'STEL_DUMP_REQUIRED_MOUNT',
+    type: 'string',
+    value: '/var/emmc/user-logs',
+    description: 'Required output filesystem mount for STEL System Dump archives',
+)
+option(
+    'STEL_DUMP_MAX_SIZE',
+    type: 'integer',
+    min: 1,
+    max: 32768,
+    value: 32768,
+    description: 'Maximum STEL System Dump archive size in KiB',
+)
+option(
+    'STEL_HISTORY_BYTES',
+    type: 'integer',
+    min: 0,
+    value: 209715200,
+    description: 'STEL retained history cap in bytes',
+)
+option(
+    'STEL_HIGH_WATER_BYTES',
+    type: 'integer',
+    min: 0,
+    value: 199229440,
+    description: 'STEL history rotation threshold in bytes',
+)
+option(
+    'STEL_SEGMENT_BYTES',
+    type: 'integer',
+    min: 0,
+    value: 1048576,
+    description: 'STEL resident segment cap in bytes',
+)
+option(
+    'STEL_FILESYSTEM_RESERVE_BYTES',
+    type: 'integer',
+    min: 0,
+    value: 52428800,
+    description: 'Minimum free filesystem space reserved in bytes',
+)
+option(
+    'STEL_FDR_TELEMETRY_RECLAIM_HELPER',
+    type: 'string',
+    value: '',
+    description: 'Absolute path to optional Core FDR telemetry reclaim helper',
+)

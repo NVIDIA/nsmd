@@ -1,0 +1,13 @@
+[Unit]
+Description=NVIDIA STEL event recorder
+After=nvidia-emmc-partition.service
+
+[Service]
+Type=dbus
+BusName=com.nvidia.STEL.Manager
+ExecStart="@STEL_MANAGER_PATH@"
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target
