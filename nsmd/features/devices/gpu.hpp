@@ -232,12 +232,12 @@ inline FeatureList gpuFeatures()
          .params = {{"Name", "NetworkPortEventSetting"s},
                     {"MessageType", u64(1)},
                     {"SubscribedEventIDs", std::vector<uint64_t>{0}}}});
-    features.push_back(
-        {.id = "EventConfigPlatformEnvironment",
-         .create = createEventConfigFeature,
-         .params = {{"Name", "PlatformEnvironmentEventSetting"s},
-                    {"MessageType", u64(3)},
-                    {"SubscribedEventIDs", std::vector<uint64_t>{0, 1, 2}}}});
+    features.push_back({.id = "EventConfigPlatformEnvironment",
+                        .create = createEventConfigFeature,
+                        .params = {{"Name", "PlatformEnvironmentEventSetting"s},
+                                   {"MessageType", u64(3)},
+                                   {"SubscribedEventIDs",
+                                    std::vector<uint64_t>{0, 1, 2, 3}}}});
     features.push_back(
         {.id = "EventConfigDiagnostics",
          .create = createEventConfigFeature,
@@ -391,7 +391,8 @@ inline FeatureList gpuFeatures()
              {"GPUCopyCPUPowerLimitSupported", true},
              {"GPUCopySwitchPowerLimitSupported", true},
              {"SoCPowerSmoothingSupported", true},
-             {"CPEREventSupported", true}}});
+             {"CPEREventSupported", true},
+             {"EnforcedPowerLimitEventSupported", true}}});
 
     features.push_back({.id = "PowerCap",
                         .create = createPowerCapFeature,

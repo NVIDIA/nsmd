@@ -64,6 +64,11 @@ endif
 if include_all_events or include_event_list.contains('diag-set-flow-control')
     sources += ['nsmEvent/nsmDiagSetFlowControlEvent.cpp']
 endif
+# Enforced Power Limit Changed: always built, as its creation (nsmProcessor.cpp,
+# EnforcedPowerLimitEventSupported like CPEREventSupported) and delegation
+# (eventTypeHandlers.cpp); subscribed like event IDs 0, 1, 2
+# (features/devices/gpu.hpp)
+sources += ['nsmEvent/nsmEnforcedPowerLimitEvent.cpp']
 
 nsmd_headers += ['.', '..', 'nsmEvent']
 

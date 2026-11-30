@@ -4399,6 +4399,110 @@ int decode_nsm_reset_required_event(const struct nsm_msg *msg, size_t msg_len,
 	return result;
 }
 
+int encode_nsm_enforced_power_limit_changed_event(
+    uint8_t instance_id, bool ackr,
+    const struct nsm_enforced_power_limit_record *records,
+    uint16_t record_count, struct nsm_msg *msg)
+{
+	if (msg == NULL || (records == NULL && record_count > 0)) {
+		return NSM_SW_ERROR_NULL;
+	}
+	if (record_count > NSM_ENFORCED_POWER_LIMIT_CHANGED_MAX_RECORDS) {
+		return NSM_SW_ERROR_LENGTH;
+	}
+
+	uint8_t event_data[NSM_EVENT_DATA_MAX_LEN];
+	uint16_t count = htole16(record_count);
+	memcpy(event_data, &count, sizeof(count));
+	size_t offset = NSM_ENFORCED_POWER_LIMIT_COUNT_LEN;
+
+	for (uint16_t i = 0; i < record_count; ++i) {
+		uint32_t limit = htole32(records[i].limit_mw);
+		size_t sample_len = 0;
+		int rc = encode_aggregate_resp_sample(
+		    records[i].tag, records[i].valid, (const uint8_t *)&limit,
+		    sizeof(limit),
+		    (struct nsm_aggregate_resp_sample *)&event_data[offset],
+		    &sample_len, 0);
+		if (rc != NSM_SW_SUCCESS) {
+			return rc;
+		}
+		offset += sample_len;
+	}
+
+	return encode_nsm_event(
+	    instance_id, NSM_TYPE_PLATFORM_ENVIRONMENTAL, ackr,
+	    NSM_EVENT_VERSION, NSM_ENFORCED_POWER_LIMIT_CHANGED_EVENT,
+	    NSM_GENERAL_EVENT_CLASS, 0, (uint8_t)offset, event_data, msg);
+}
+
+int decode_nsm_enforced_power_limit_changed_event(
+    const struct nsm_msg *msg, size_t msg_len, uint16_t *event_state,
+    struct nsm_enforced_power_limit_record *records, size_t max_records,
+    uint16_t *record_count)
+{
+	if (msg == NULL || event_state == NULL || records == NULL ||
+	    record_count == NULL) {
+		return NSM_SW_ERROR_NULL;
+	}
+	*record_count = 0;
+
+	uint8_t data_size = 0;
+	int rc = decode_nsm_event(
+	    msg, msg_len, NSM_ENFORCED_POWER_LIMIT_CHANGED_EVENT,
+	    NSM_GENERAL_EVENT_CLASS, event_state, &data_size);
+	if (rc != NSM_SW_SUCCESS) {
+		return rc;
+	}
+	if (data_size < NSM_ENFORCED_POWER_LIMIT_COUNT_LEN) {
+		return NSM_SW_ERROR_DATA;
+	}
+
+	const struct nsm_event *event = (const struct nsm_event *)msg->payload;
+	const uint8_t *event_data = &event->data[0];
+	uint16_t count = 0;
+	memcpy(&count, event_data, sizeof(count));
+	count = le16toh(count);
+	if (count > max_records) {
+		return NSM_SW_ERROR_LENGTH;
+	}
+
+	size_t offset = NSM_ENFORCED_POWER_LIMIT_COUNT_LEN;
+	for (uint16_t i = 0; i < count; ++i) {
+		size_t consumed = 0;
+		uint8_t tag = 0;
+		bool valid = false;
+		const uint8_t *data = NULL;
+		size_t data_len = 0;
+		/* a count larger than the records present, or a record cut
+		 * short, is a malformed event */
+		rc = decode_aggregate_resp_sample(
+		    (const struct nsm_aggregate_resp_sample *)(event_data +
+							       offset),
+		    data_size - offset, &consumed, &tag, &valid, &data,
+		    &data_len);
+		if (rc != NSM_SW_SUCCESS ||
+		    data_len != NSM_ENFORCED_POWER_LIMIT_RECORD_DATA_LEN) {
+			return NSM_SW_ERROR_DATA;
+		}
+
+		uint32_t limit = 0;
+		memcpy(&limit, data, sizeof(limit));
+		records[i].tag = tag;
+		records[i].valid = valid;
+		records[i].limit_mw = le32toh(limit);
+		offset += consumed;
+	}
+
+	/* the records must fill Data Size exactly */
+	if (offset != data_size) {
+		return NSM_SW_ERROR_DATA;
+	}
+
+	*record_count = count;
+	return NSM_SW_SUCCESS;
+}
+
 int decode_query_aggregate_gpm_metrics_req(
     const struct nsm_msg *msg, size_t msg_len, uint8_t *retrieval_source,
     uint8_t *gpu_instance, uint8_t *compute_instance,

@@ -92,7 +92,17 @@ class NsmPersistentPowerLimit : public NsmSensor
                               size_t responseLen) override;
     void handleOfflineState() override;
 
+    /**
+     * @brief Apply the enforced limit pushed by the GPU as a poll does and
+     * cache its record (the NST row when NST is built)
+     * @param milliwatts[in] enforced limit from the event
+     */
+    void onEnforcedLimitEvent(uint32_t milliwatts);
+
   private:
+    /** @brief Enforced limit in watts, INVALID_POWER_LIMIT as 0 */
+    static uint32_t enforcedWatts(uint32_t milliwatts);
+
     /**
      * @brief set power limit
      * @param status[in] Pointer to the async call action result

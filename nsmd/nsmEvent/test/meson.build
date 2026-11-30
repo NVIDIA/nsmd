@@ -17,6 +17,7 @@ tests = [
     'nsmEventInfoBranch_test',
     'nsmEventBranch_test',
     'nsmEventLogRecordV2_test',
+    'nsmEnforcedPowerLimitEvent_test',
 ]
 
 foreach t : tests

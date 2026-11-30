@@ -151,9 +151,7 @@ uint8_t NsmPersistentPowerLimit::handleResponseMsg(
             uint32_t currentLimit;
             memcpy(&currentLimit, currentModeData, sizeof(uint32_t));
             currentLimit = le32toh(currentLimit);
-            uint32_t reading =
-                (currentLimit == INVALID_POWER_LIMIT) ? 0 : currentLimit / 1000;
-            powerLimitsIntf->powerCap(reading);
+            powerLimitsIntf->powerCap(enforcedWatts(currentLimit));
         }
         else
         {
@@ -257,6 +255,29 @@ void NsmPersistentPowerLimit::updateLimitsOnSharedMemory()
         enforced, "", 0, NST_ROW(&tal::nst::gpu::base_power_limit_enforced),
         identity);
 #endif
+}
+
+uint32_t NsmPersistentPowerLimit::enforcedWatts(uint32_t milliwatts)
+{
+    return (milliwatts == INVALID_POWER_LIMIT) ? 0 : milliwatts / 1000;
+}
+
+void NsmPersistentPowerLimit::onEnforcedLimitEvent(uint32_t milliwatts)
+{
+    const uint32_t watts = enforcedWatts(milliwatts);
+    powerLimitsIntf->powerCap(watts);
+
+    // Persistency against the pending limit the last poll read (NaN: none)
+    if (persistencyIntf)
+    {
+        const double pending = persistencyIntf->persistentPowerLimit();
+        if (!std::isnan(pending))
+        {
+            persistencyIntf->persistency(static_cast<double>(watts) == pending);
+        }
+    }
+
+    updateLimitsOnSharedMemory();
 }
 
 requester::Coroutine NsmPersistentPowerLimit::setPowerLimit(

@@ -544,6 +544,12 @@ class MockupResponder
 
     void sendResetRequiredEvent(uint8_t eid, bool ackr);
 
+    /** Type 3, event ID 0x03 -- Enforced Power Limit Changed: the GPU's
+     *  push of its enforced power limits, one record per tag. */
+    void sendEnforcedPowerLimitChangedEvent(
+        uint8_t dest, bool ackr,
+        const std::vector<nsm_enforced_power_limit_record>& records);
+
     /** Type 4, event ID 0x01 -- Runtime IST Complete v1 (Diagnostics).
      *  Mockup hardcodes the spec-mandated event_state = 0; libnsm encoder
      *  itself takes the value as a parameter so it stays generic.

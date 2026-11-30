@@ -44,6 +44,9 @@ EventType3Handler::EventType3Handler()
     enableDelegation(NSM_XID_EVENT);
     enableDelegation(NSM_RESET_REQUIRED_EVENT);
     enableDelegation(NSM_CPER_EVENT);
+    // GPU base power limit enforced by the GPU
+    // (nsmEvent/nsmEnforcedPowerLimitEvent.cpp)
+    enableDelegation(NSM_ENFORCED_POWER_LIMIT_CHANGED_EVENT);
 }
 
 EventType4Handler::EventType4Handler()

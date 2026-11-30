@@ -340,3 +340,45 @@ TEST_F(NsmProcessorFactory6Test, Attributes_CPEREventFalse_NoDeviceEvent)
     EXPECT_EQ(rc.data(), NSM_SUCCESS);
     EXPECT_EQ(gpu->deviceEvents.size(), eventsBefore);
 }
+
+// ============================================================================
+// ProcessorAttributes: EnforcedPowerLimitEventSupported registers the Enforced
+// Power Limit Changed device event on the GPU base power limit
+// ============================================================================
+TEST_F(NsmProcessorFactory6Test,
+       Attributes_EnforcedPowerLimitEventTrue_AddsDeviceEvent)
+{
+    const size_t eventsBefore = gpu->deviceEvents.size();
+    auto rc = runFeature(nsm::features::createProcessorAttributesFeature,
+                         "GPU_F6_EnforcedLimit",
+                         {{"GPUBasePowerLimitSupported", true},
+                          {"EnforcedPowerLimitEventSupported", true}});
+    EXPECT_FALSE(rc.exception());
+    EXPECT_EQ(rc.data(), NSM_SUCCESS);
+    EXPECT_EQ(gpu->deviceEvents.size(), eventsBefore + 1);
+}
+
+TEST_F(NsmProcessorFactory6Test,
+       Attributes_EnforcedPowerLimitEventFalse_NoDeviceEvent)
+{
+    const size_t eventsBefore = gpu->deviceEvents.size();
+    auto rc = runFeature(nsm::features::createProcessorAttributesFeature,
+                         "GPU_F6_EnforcedLimitFalse",
+                         {{"GPUBasePowerLimitSupported", true},
+                          {"EnforcedPowerLimitEventSupported", false}});
+    EXPECT_FALSE(rc.exception());
+    EXPECT_EQ(rc.data(), NSM_SUCCESS);
+    EXPECT_EQ(gpu->deviceEvents.size(), eventsBefore);
+}
+
+TEST_F(NsmProcessorFactory6Test,
+       Attributes_EnforcedPowerLimitEventWithoutBaseLimit_NoDeviceEvent)
+{
+    const size_t eventsBefore = gpu->deviceEvents.size();
+    auto rc = runFeature(nsm::features::createProcessorAttributesFeature,
+                         "GPU_F6_EnforcedLimitNoBase",
+                         {{"EnforcedPowerLimitEventSupported", true}});
+    EXPECT_FALSE(rc.exception());
+    EXPECT_EQ(rc.data(), NSM_SUCCESS);
+    EXPECT_EQ(gpu->deviceEvents.size(), eventsBefore);
+}
