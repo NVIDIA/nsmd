@@ -246,10 +246,13 @@ TEST(NsmGPMPerInstanceBranch2, HandleResponseMsg_DecodeSuccess_StoresValue)
     auto sensor = makePerInstanceB2("decode_ok", updator,
                                     GPMMetricsUnit::PERCENTAGE);
 
-    EXPECT_CALL(*updator, updateMetric(_)).Times(1);
-
-    // Encode a valid percentage sample (needs 8 bytes for double)
+    // Encode a valid percentage sample (4 bytes, NvS24.8)
     double percentage = 42.5;
+
+    // Tag 2 is the third instance; the two before it are not in the response
+    EXPECT_CALL(*updator,
+                updateMetric(ElementsAre(IsNan(), IsNan(), percentage)))
+        .Times(1);
     std::array<uint8_t, sizeof(double)> pctData{};
     size_t pctDataLen{};
     auto erc = encode_aggregate_gpm_metric_percentage_data(
