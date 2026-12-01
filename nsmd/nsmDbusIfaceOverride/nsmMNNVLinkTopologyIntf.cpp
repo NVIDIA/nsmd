@@ -17,6 +17,8 @@
 
 #include "nsmMNNVLinkTopologyIntf.hpp"
 
+#include "../../common/nsmPropertySupport.hpp"
+
 namespace nsm
 {
 
@@ -24,6 +26,9 @@ NsmMNNVLinkTopologyIntf::NsmMNNVLinkTopologyIntf(sdbusplus::bus_t& bus,
                                                  const char* path) :
     MNNVLinkTopologyIntf(bus, path)
 {
+    // No NSM inventory property carries these
+    MNNVLinkTopologyIntf::traySerialNumber(std::string(propertyNotSupported));
+    MNNVLinkTopologyIntf::systemGUID(std::string(propertyNotSupported));
     MNNVLinkTopologyIntf::traySlotNumber(std::numeric_limits<uint32_t>::max());
     MNNVLinkTopologyIntf::traySlotIndex(std::numeric_limits<uint32_t>::max());
     MNNVLinkTopologyIntf::hostID(std::numeric_limits<uint32_t>::max());

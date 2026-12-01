@@ -91,7 +91,8 @@ TEST(NsmMNNVLinkTopologyIntf, Constructor)
 
     // Empty strings and type-max numbers until the device reports
     EXPECT_EQ(topoIntf.chassisSerialNumber(), "");
-    EXPECT_EQ(topoIntf.traySerialNumber(), "");
+    EXPECT_EQ(topoIntf.traySerialNumber(), "NOT_SUPPORTED");
+    EXPECT_EQ(topoIntf.systemGUID(), "NOT_SUPPORTED");
     EXPECT_EQ(topoIntf.traySlotNumber(), UINT32_MAX);
     EXPECT_EQ(topoIntf.traySlotIndex(), UINT32_MAX);
     EXPECT_EQ(topoIntf.hostID(), UINT32_MAX);
