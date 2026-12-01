@@ -254,11 +254,15 @@ class NsmDevice :
     void updateMessageTypesToCommandCodeMatrix(
         uint8_t messageType, const bitfield8_t supportedCommands[],
         size_t supportedCommandsSize);
-    void addDeviceEvent(std::shared_ptr<NsmEvent> event, NsmType type,
-                        NsmEventId eventId)
+    int addDeviceEvent(std::shared_ptr<NsmEvent> event, NsmType type,
+                       NsmEventId eventId)
     {
-        deviceEvents.push_back(event);
-        eventDispatcher.addEvent(type, eventId, event);
+        const auto status = eventDispatcher.addEvent(type, eventId, event);
+        if (status == NSM_SW_SUCCESS)
+        {
+            deviceEvents.push_back(std::move(event));
+        }
+        return status;
     }
 
     void addDumpCollectionSensor(std::shared_ptr<NsmObject> sensor)

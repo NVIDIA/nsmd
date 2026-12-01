@@ -1797,6 +1797,106 @@ int decode_diag_set_tid_config_req(const struct nsm_msg *msg, size_t msg_len,
 	return NSM_SW_SUCCESS;
 }
 
+int encode_nsm_event_logger_event(uint8_t instance_id, uint8_t flags,
+				  uint16_t sequence_number,
+				  const uint8_t *source_data,
+				  size_t source_data_len, struct nsm_msg *msg,
+				  size_t msg_len)
+{
+	if (msg == NULL || (source_data == NULL && source_data_len != 0)) {
+		return NSM_SW_ERROR_NULL;
+	}
+	if (source_data_len > NSM_EVENT_LOGGER_SOURCE_DATA_MAX_LEN ||
+	    msg_len < sizeof(struct nsm_msg_hdr) + NSM_EVENT_MIN_LEN +
+			  NSM_EVENT_LOGGER_ENVELOPE_SIZE + source_data_len) {
+		return NSM_SW_ERROR_LENGTH;
+	}
+	if ((flags & ~NSM_EVENT_LOGGER_FLAG_LOST) != 0) {
+		return NSM_SW_ERROR_DATA;
+	}
+
+	const struct nsm_event_logger_envelope envelope = {
+	    .record_version = NSM_EVENT_LOGGER_RECORD_VERSION,
+	    .flags = flags,
+	    .log_type = htole16(0),
+	    .record_count = htole16(1),
+	    .sequence_number = htole16(sequence_number),
+	};
+	uint8_t data[NSM_EVENT_DATA_MAX_LEN];
+	memcpy(data, &envelope, sizeof(envelope));
+	if (source_data_len != 0) {
+		memcpy(data + NSM_EVENT_LOGGER_ENVELOPE_SIZE, source_data,
+		       source_data_len);
+	}
+	int rc = encode_nsm_event(
+	    instance_id, NSM_TYPE_DIAGNOSTIC, false, NSM_EVENT_VERSION,
+	    NSM_EVENT_LOGGER_EVENT, NSM_GENERAL_EVENT_CLASS, 0,
+	    (uint8_t)(NSM_EVENT_LOGGER_ENVELOPE_SIZE + source_data_len), data,
+	    msg);
+	if (rc == NSM_SW_SUCCESS) {
+		/* The common encoder leaves these bits untouched. STEL requires
+		 * them to be zero on transmit.
+		 */
+		((struct nsm_event *)msg->payload)->resvd = 0;
+	}
+	return rc;
+}
+
+int decode_nsm_event_logger_event(const struct nsm_msg *msg, size_t msg_len,
+				  uint8_t *flags, uint16_t *sequence_number,
+				  uint16_t *record_count,
+				  const uint8_t **source_data,
+				  size_t *source_data_len)
+{
+	if (msg == NULL || flags == NULL || sequence_number == NULL ||
+	    record_count == NULL || source_data == NULL ||
+	    source_data_len == NULL) {
+		return NSM_SW_ERROR_NULL;
+	}
+	const size_t header_len =
+	    sizeof(struct nsm_msg_hdr) + NSM_EVENT_MIN_LEN;
+	if (msg_len < header_len + NSM_EVENT_LOGGER_ENVELOPE_SIZE) {
+		return NSM_SW_ERROR_LENGTH;
+	}
+	struct nsm_header_info header = {0};
+	int rc = unpack_nsm_header(&msg->hdr, &header);
+	if (rc != NSM_SW_SUCCESS) {
+		return rc;
+	}
+	if (header.nsm_msg_type != NSM_EVENT ||
+	    header.nvidia_msg_type != NSM_TYPE_DIAGNOSTIC) {
+		return NSM_SW_ERROR_DATA;
+	}
+
+	const struct nsm_event *event = (const struct nsm_event *)msg->payload;
+	if (event->data_size != msg_len - header_len ||
+	    event->data_size < NSM_EVENT_LOGGER_ENVELOPE_SIZE) {
+		return NSM_SW_ERROR_LENGTH;
+	}
+	/* Ignore reserved event and envelope bits on receive. */
+	if (event->version != NSM_EVENT_VERSION || event->ackr != 0 ||
+	    event->event_id != NSM_EVENT_LOGGER_EVENT ||
+	    event->event_class != NSM_GENERAL_EVENT_CLASS ||
+	    le16toh(event->event_state) != 0) {
+		return NSM_SW_ERROR_DATA;
+	}
+
+	struct nsm_event_logger_envelope envelope;
+	memcpy(&envelope, event->data, sizeof(envelope));
+	const uint16_t count = le16toh(envelope.record_count);
+	if (envelope.record_version != NSM_EVENT_LOGGER_RECORD_VERSION ||
+	    le16toh(envelope.log_type) != 0 || count == 0) {
+		return NSM_SW_ERROR_DATA;
+	}
+	*flags = envelope.flags & NSM_EVENT_LOGGER_FLAG_LOST;
+	*sequence_number = le16toh(envelope.sequence_number);
+	*record_count = count;
+	/* An envelope-only record still carries sequence and loss information. */
+	*source_data = event->data + NSM_EVENT_LOGGER_ENVELOPE_SIZE;
+	*source_data_len = event->data_size - NSM_EVENT_LOGGER_ENVELOPE_SIZE;
+	return NSM_SW_SUCCESS;
+}
+
 int encode_nsm_runtime_ist_complete_event(
     uint8_t instance_id, bool ackr, uint16_t event_state,
     const struct nsm_runtime_ist_complete_event_payload *payload,

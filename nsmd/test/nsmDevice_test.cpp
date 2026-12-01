@@ -1546,15 +1546,11 @@ TEST(nsmDevice, TestAddDeviceEventDuplicateEventIdFails)
     auto event1 = std::make_shared<MockNsmEvent>("Evt1", "EvtType1");
     auto event2 = std::make_shared<MockNsmEvent>("Evt2", "EvtType2");
 
-    // First add should succeed (addEvent returns NSM_SW_SUCCESS = 0)
-    nsmDevice.addDeviceEvent(event1, 5, 10);
-
-    // Second add with same type/eventId should fail at eventDispatcher level
-    // but deviceEvents still grows. The dispatcher returns NSM_SW_ERROR_DATA
-    size_t beforeSize = nsmDevice.deviceEvents.size();
-    nsmDevice.addDeviceEvent(event2, 5, 10);
-    // deviceEvents always adds
-    EXPECT_EQ(nsmDevice.deviceEvents.size(), beforeSize + 1);
+    const auto beforeSize = nsmDevice.deviceEvents.size();
+    ASSERT_EQ(nsmDevice.addDeviceEvent(event1, 5, 10), NSM_SW_SUCCESS);
+    EXPECT_EQ(nsmDevice.addDeviceEvent(event2, 5, 10), NSM_SW_ERROR_DATA);
+    ASSERT_EQ(nsmDevice.deviceEvents.size(), beforeSize + 1);
+    EXPECT_EQ(nsmDevice.deviceEvents.back(), event1);
 }
 
 // ---- isCommandSupported after clearing the matrix ----

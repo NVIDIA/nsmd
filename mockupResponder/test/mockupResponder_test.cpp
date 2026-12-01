@@ -11928,3 +11928,197 @@ TEST_F(MockupResponderTest, CovDestructorClosesOwnedSocket)
     close(fds[0]);
     close(fds[1]);
 }
+
+TEST_F(MockupResponderTest, EventLoggerDefaultsToEffectiveEnabled)
+{
+    std::vector<uint8_t> current;
+    std::vector<uint8_t> pending;
+    covGetDeviceModeSettingsV2(*this, DEVICE_MODE_EVENT_LOGGER, current,
+                               pending);
+    EXPECT_EQ(current, std::vector<uint8_t>{NSM_EVENT_LOGGER_MODE_ENABLED});
+    EXPECT_TRUE(pending.empty());
+}
+
+TEST_F(MockupResponderTest, EventLoggerModeChangesImmediatelyAndDefaultResolves)
+{
+    for (uint8_t mode :
+         {NSM_EVENT_LOGGER_MODE_DISABLED, NSM_EVENT_LOGGER_MODE_DEFAULT,
+          NSM_EVENT_LOGGER_MODE_DISABLED, NSM_EVENT_LOGGER_MODE_ENABLED})
+    {
+        SCOPED_TRACE(mode);
+        const auto response =
+            covSetDeviceModeSettingsV2(*this, DEVICE_MODE_EVENT_LOGGER, {mode});
+        ASSERT_FALSE(response.empty());
+        EXPECT_EQ(respCompletionCode(response), NSM_SUCCESS);
+        std::vector<uint8_t> current;
+        std::vector<uint8_t> pending;
+        covGetDeviceModeSettingsV2(*this, DEVICE_MODE_EVENT_LOGGER, current,
+                                   pending);
+        const auto expected =
+            mode == NSM_EVENT_LOGGER_MODE_DEFAULT
+                ? static_cast<uint8_t>(NSM_EVENT_LOGGER_MODE_ENABLED)
+                : mode;
+        EXPECT_EQ(current,
+                  std::vector<uint8_t>{static_cast<uint8_t>(expected)});
+        EXPECT_TRUE(pending.empty());
+    }
+}
+
+TEST_F(MockupResponderTest, EventLoggerRejectsInvalidValueWithoutChangingMode)
+{
+    auto response = covSetDeviceModeSettingsV2(
+        *this, DEVICE_MODE_EVENT_LOGGER, {NSM_EVENT_LOGGER_MODE_DISABLED});
+    ASSERT_FALSE(response.empty());
+    ASSERT_EQ(respCompletionCode(response), NSM_SUCCESS);
+    for (uint8_t invalid : {3, 0xff})
+    {
+        // Construct an invalid peer request using the generic transport
+        // codec, then select mode 33. The typed encoder correctly rejects
+        // invalid mode-33 values and cannot generate this negative fixture.
+        Request request(sizeof(nsm_msg_hdr) +
+                        sizeof(nsm_set_device_mode_settings_v2_req));
+        auto* msg = reinterpret_cast<nsm_msg*>(request.data());
+        ASSERT_EQ(encode_set_device_mode_settings_v2_req(instanceId, 0x7777,
+                                                         &invalid, 1, msg),
+                  NSM_SW_SUCCESS);
+        auto* req = reinterpret_cast<nsm_set_device_mode_settings_v2_req*>(
+            msg->payload);
+        req->device_mode_index = htole32(DEVICE_MODE_EVENT_LOGGER);
+        const auto rejected = mockupResponder->setDeviceModeSettingsV2Handler(
+            msg, request.size());
+        ASSERT_TRUE(rejected.has_value());
+        EXPECT_EQ(respCompletionCode(*rejected), NSM_ERR_INVALID_DATA);
+        ASSERT_EQ(rejected->size(),
+                  sizeof(nsm_msg_hdr) + sizeof(nsm_common_non_success_resp));
+        uint8_t decodedCc = NSM_SUCCESS;
+        uint16_t decodedReason = 0xffff;
+        ASSERT_EQ(decode_set_device_mode_settings_v2_resp(
+                      reinterpret_cast<const nsm_msg*>(rejected->data()),
+                      rejected->size(), &decodedCc, &decodedReason),
+                  NSM_SW_SUCCESS);
+        EXPECT_EQ(decodedCc, NSM_ERR_INVALID_DATA);
+        EXPECT_EQ(decodedReason, ERR_NULL);
+        std::vector<uint8_t> current;
+        std::vector<uint8_t> pending;
+        covGetDeviceModeSettingsV2(*this, DEVICE_MODE_EVENT_LOGGER, current,
+                                   pending);
+        EXPECT_EQ(current,
+                  std::vector<uint8_t>{NSM_EVENT_LOGGER_MODE_DISABLED});
+        EXPECT_TRUE(pending.empty());
+    }
+}
+
+TEST_F(MockupResponderTest, EventLoggerRejectsWrongSizeWithoutChangingMode)
+{
+    for (size_t length : {size_t{0}, size_t{2}, size_t{4}})
+    {
+        SCOPED_TRACE(length);
+        const std::vector<uint8_t> data(length, 1);
+        Request request(sizeof(nsm_msg_hdr) +
+                        sizeof(nsm_set_device_mode_settings_v2_req) - 1 +
+                        data.size());
+        auto* msg = reinterpret_cast<nsm_msg*>(request.data());
+        ASSERT_EQ(encode_set_device_mode_settings_v2_req(
+                      instanceId, 0x7777, data.data(), data.size(), msg),
+                  NSM_SW_SUCCESS);
+        auto* req = reinterpret_cast<nsm_set_device_mode_settings_v2_req*>(
+            msg->payload);
+        req->device_mode_index = htole32(DEVICE_MODE_EVENT_LOGGER);
+        const auto rejected = mockupResponder->setDeviceModeSettingsV2Handler(
+            msg, request.size());
+        ASSERT_TRUE(rejected.has_value());
+        EXPECT_EQ(respCompletionCode(*rejected), NSM_ERR_INVALID_DATA_LENGTH);
+        ASSERT_EQ(rejected->size(),
+                  sizeof(nsm_msg_hdr) + sizeof(nsm_common_non_success_resp));
+        uint8_t decodedCc = NSM_SUCCESS;
+        uint16_t decodedReason = 0xffff;
+        ASSERT_EQ(decode_set_device_mode_settings_v2_resp(
+                      reinterpret_cast<const nsm_msg*>(rejected->data()),
+                      rejected->size(), &decodedCc, &decodedReason),
+                  NSM_SW_SUCCESS);
+        EXPECT_EQ(decodedCc, NSM_ERR_INVALID_DATA_LENGTH);
+        EXPECT_EQ(decodedReason, ERR_NULL);
+        std::vector<uint8_t> current;
+        std::vector<uint8_t> pending;
+        covGetDeviceModeSettingsV2(*this, DEVICE_MODE_EVENT_LOGGER, current,
+                                   pending);
+        EXPECT_EQ(current, std::vector<uint8_t>{NSM_EVENT_LOGGER_MODE_ENABLED});
+        EXPECT_TRUE(pending.empty());
+    }
+}
+
+TEST_F(MockupResponderTest, EventLoggerSendsCompleteInlineRecord)
+{
+    CovSocketPair sockets;
+    ASSERT_GE(sockets.fds[0], 0);
+    CovSockFdGuard guard(*mockupResponder, sockets.fds[0]);
+    std::vector<uint8_t> native(247);
+    for (size_t i = 0; i < native.size(); ++i)
+    {
+        native[i] = static_cast<uint8_t>(i);
+    }
+    mockupResponder->sendEventLoggerEvent(30, NSM_EVENT_LOGGER_FLAG_LOST,
+                                          0xabcd, native);
+    std::array<uint8_t, 512> received{};
+    const auto length = recv(sockets.fds[1], received.data(), received.size(),
+                             0);
+    const size_t expectedMessageLength =
+        sizeof(nsm_msg_hdr) + NSM_EVENT_MIN_LEN +
+        NSM_EVENT_LOGGER_ENVELOPE_SIZE + native.size();
+    ASSERT_EQ(length, static_cast<ssize_t>(expectedMessageLength + 3));
+    EXPECT_EQ(received[1], 30);
+    const auto* msg = reinterpret_cast<const nsm_msg*>(received.data() + 3);
+    EXPECT_EQ(msg->hdr.nvidia_msg_type, NSM_TYPE_DIAGNOSTIC);
+    const auto* event = reinterpret_cast<const nsm_event*>(msg->payload);
+    EXPECT_EQ(event->event_id, 0x05);
+    EXPECT_EQ(event->event_state, 0);
+    EXPECT_EQ(event->ackr, 0);
+    EXPECT_EQ(event->data_size, 255);
+    uint8_t flags = 0;
+    uint16_t sequence = 0;
+    uint16_t count = 0;
+    const uint8_t* decoded = nullptr;
+    size_t nativeLength = 0;
+    ASSERT_EQ(decode_nsm_event_logger_event(msg, expectedMessageLength, &flags,
+                                            &sequence, &count, &decoded,
+                                            &nativeLength),
+              NSM_SW_SUCCESS);
+    EXPECT_EQ(flags, NSM_EVENT_LOGGER_FLAG_LOST);
+    EXPECT_EQ(sequence, 0xabcd);
+    EXPECT_EQ(count, 1);
+    ASSERT_EQ(nativeLength, native.size());
+    EXPECT_TRUE(std::equal(native.begin(), native.end(), decoded));
+    EXPECT_EQ(sockets.drain(), 0); // one record, one event; no fragments
+}
+
+TEST_F(MockupResponderTest, EventLoggerDisableStopsNewMockEvents)
+{
+    CovSocketPair sockets;
+    ASSERT_GE(sockets.fds[0], 0);
+    CovSockFdGuard guard(*mockupResponder, sockets.fds[0]);
+    auto response = covSetDeviceModeSettingsV2(
+        *this, DEVICE_MODE_EVENT_LOGGER, {NSM_EVENT_LOGGER_MODE_DISABLED});
+    ASSERT_FALSE(response.empty());
+    ASSERT_EQ(respCompletionCode(response), NSM_SUCCESS);
+    mockupResponder->sendEventLoggerEvent(30, 0, 0, {1, 2, 3});
+    EXPECT_EQ(sockets.drain(), 0);
+
+    response = covSetDeviceModeSettingsV2(*this, DEVICE_MODE_EVENT_LOGGER,
+                                          {NSM_EVENT_LOGGER_MODE_DEFAULT});
+    ASSERT_FALSE(response.empty());
+    ASSERT_EQ(respCompletionCode(response), NSM_SUCCESS);
+    mockupResponder->sendEventLoggerEvent(30, 0, 1, {1, 2, 3});
+    EXPECT_EQ(sockets.drain(), 1);
+}
+
+TEST_F(MockupResponderTest, EventLoggerRejectsOversizedOrMalformedInjection)
+{
+    CovSocketPair sockets;
+    ASSERT_GE(sockets.fds[0], 0);
+    CovSockFdGuard guard(*mockupResponder, sockets.fds[0]);
+    mockupResponder->sendEventLoggerEvent(30, 0, 0,
+                                          std::vector<uint8_t>(248, 0));
+    EXPECT_EQ(sockets.drain(), 0);
+    mockupResponder->sendEventLoggerEvent(30, 0x80, 0, {1});
+    EXPECT_EQ(sockets.drain(), 0);
+}

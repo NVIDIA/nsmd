@@ -2361,6 +2361,14 @@ int encode_set_device_mode_settings_v2_req(uint8_t instance_id,
 	if (device_mode_data == NULL && device_mode_data_length > 0) {
 		return NSM_SW_ERROR_NULL;
 	}
+	if (device_mode_index == DEVICE_MODE_EVENT_LOGGER) {
+		if (device_mode_data_length != sizeof(uint8_t)) {
+			return NSM_SW_ERROR_LENGTH;
+		}
+		if (device_mode_data[0] > NSM_EVENT_LOGGER_MODE_DISABLED) {
+			return NSM_SW_ERROR_DATA;
+		}
+	}
 
 	int rc = encode_common_req(instance_id, NSM_TYPE_DEVICE_CONFIGURATION,
 				   NSM_SET_DEVICE_MODE_SETTINGS_V2, msg);

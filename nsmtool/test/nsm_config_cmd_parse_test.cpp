@@ -888,4 +888,319 @@ TEST(NsmConfigCmdParse,
     EXPECT_NO_THROW(commands[6]->createRequestMsg());
 }
 
+// ---- Event Logger mode (index 33) -------------------------------------------
+
+static void parseDeviceModeArgs(CLI::App& app, std::vector<std::string> args)
+{
+    auto* command =
+        app.get_subcommand("config")->get_subcommand("SetDeviceModeSettingsV2");
+    // Validate the full CLI parse without contacting a device.
+    command->callback([]() {});
+    std::reverse(args.begin(), args.end());
+    command->parse(args);
+}
+
+TEST(NsmConfigCmdParse, EventLoggerSetUsesEnum8WithoutExplicitSize)
+{
+    for (unsigned int value = 0; value <= 2; ++value)
+    {
+        CLI::App app;
+        setupConfigCommands(app);
+        ASSERT_NO_THROW(
+            parseDeviceModeArgs(app, {"--deviceModeIndex", "33", "--value",
+                                      std::to_string(value)}));
+        auto [rc, wire] = commands[17]->createRequestMsg();
+        ASSERT_EQ(rc, NSM_SW_SUCCESS);
+        ASSERT_EQ(wire.size(), sizeof(nsm_msg_hdr) +
+                                   sizeof(nsm_set_device_mode_settings_v2_req));
+        const auto* req =
+            reinterpret_cast<const nsm_set_device_mode_settings_v2_req*>(
+                reinterpret_cast<const nsm_msg*>(wire.data())->payload);
+        EXPECT_EQ(le32toh(req->device_mode_index), 33u);
+        EXPECT_EQ(req->hdr.data_size, 5);
+        EXPECT_EQ(req->device_mode_data[0], value);
+    }
+}
+
+TEST(NsmConfigCmdParse, EventLoggerSetAcceptsExplicitOneByteSize)
+{
+    CLI::App app;
+    setupConfigCommands(app);
+    ASSERT_NO_THROW(parseDeviceModeArgs(
+        app, {"--deviceModeIndex", "33", "--value", "1", "--size", "1"}));
+    auto [rc, wire] = commands[17]->createRequestMsg();
+    ASSERT_EQ(rc, NSM_SW_SUCCESS);
+    EXPECT_EQ(wire.back(), 1);
+}
+
+TEST(NsmConfigCmdParse, EventLoggerSetRejectsExplicitWrongSize)
+{
+    for (const auto* size : {"0", "2", "4", "65537"})
+    {
+        SCOPED_TRACE(size);
+        CLI::App app;
+        setupConfigCommands(app);
+        ASSERT_NO_THROW(parseDeviceModeArgs(
+            app, {"--deviceModeIndex", "33", "--value", "1", "--size", size}));
+        auto [rc, wire] = commands[17]->createRequestMsg();
+        EXPECT_EQ(rc, NSM_SW_ERROR_LENGTH);
+        EXPECT_TRUE(wire.empty());
+    }
+}
+
+TEST(NsmConfigCmdParse, EventLoggerSetRejectsInvalidValueBeforeNarrowing)
+{
+    for (const auto* value : {"3", "256", "4294967295"})
+    {
+        SCOPED_TRACE(value);
+        CLI::App app;
+        setupConfigCommands(app);
+        ASSERT_NO_THROW(parseDeviceModeArgs(
+            app, {"--deviceModeIndex", "33", "--value", value}));
+        auto [rc, wire] = commands[17]->createRequestMsg();
+        EXPECT_EQ(rc, NSM_SW_ERROR_DATA);
+        EXPECT_TRUE(wire.empty());
+    }
+}
+
+TEST(NsmConfigCmdParse, DeviceModeSettingsRequireIndexAndValue)
+{
+    const std::vector<std::vector<std::string>> missingRequiredOptions = {
+        {"--deviceModeIndex", "33", "--size", "1"},
+        {"--deviceModeIndex", "11", "--size", "4"},
+        {"--value", "1", "--size", "1"},
+    };
+    for (const auto& args : missingRequiredOptions)
+    {
+        SCOPED_TRACE(::testing::PrintToString(args));
+        CLI::App app;
+        setupConfigCommands(app);
+        EXPECT_THROW(parseDeviceModeArgs(app, args), CLI::RequiredError);
+        auto [rc, wire] = commands[17]->createRequestMsg();
+        EXPECT_EQ(rc, NSM_SW_ERROR_DATA);
+        EXPECT_TRUE(wire.empty());
+    }
+}
+
+TEST(NsmConfigCmdParse, DeviceModeSettingsRejectOversizedLengthBeforeNarrowing)
+{
+    CLI::App app;
+    setupConfigCommands(app);
+    ASSERT_NO_THROW(parseDeviceModeArgs(
+        app, {"--deviceModeIndex", "11", "--value", "1", "--size", "65540"}));
+    auto [rc, wire] = commands[17]->createRequestMsg();
+    EXPECT_EQ(rc, NSM_SW_ERROR);
+    EXPECT_TRUE(wire.empty());
+}
+
+TEST(NsmConfigCmdParse, EventLoggerChangesKeepOtherModesDefaultSize)
+{
+    CLI::App app;
+    setupConfigCommands(app);
+    ASSERT_NO_THROW(parseDeviceModeArgs(
+        app, {"--deviceModeIndex", "11", "--value", "66051"}));
+    auto [rc, wire] = commands[17]->createRequestMsg();
+    ASSERT_EQ(rc, NSM_SW_SUCCESS);
+    ASSERT_EQ(wire.size(), sizeof(nsm_msg_hdr) +
+                               sizeof(nsm_set_device_mode_settings_v2_req) + 3);
+    const auto* req =
+        reinterpret_cast<const nsm_set_device_mode_settings_v2_req*>(
+            reinterpret_cast<const nsm_msg*>(wire.data())->payload);
+    EXPECT_EQ(req->hdr.data_size, 8);
+    EXPECT_EQ(req->device_mode_data[0], 3);
+    EXPECT_EQ(req->device_mode_data[1], 2);
+    EXPECT_EQ(req->device_mode_data[2], 1);
+    EXPECT_EQ(req->device_mode_data[3], 0);
+}
+
+TEST(NsmConfigCmdParse, EventLoggerChangesKeepOtherModesExplicitSize)
+{
+    CLI::App app;
+    setupConfigCommands(app);
+    ASSERT_NO_THROW(parseDeviceModeArgs(
+        app, {"--deviceModeIndex", "4", "--value", "66051", "--size", "3"}));
+    auto [rc, wire] = commands[17]->createRequestMsg();
+    ASSERT_EQ(rc, NSM_SW_SUCCESS);
+    ASSERT_EQ(wire.size(), sizeof(nsm_msg_hdr) +
+                               sizeof(nsm_set_device_mode_settings_v2_req) + 2);
+    const auto* req =
+        reinterpret_cast<const nsm_set_device_mode_settings_v2_req*>(
+            reinterpret_cast<const nsm_msg*>(wire.data())->payload);
+    EXPECT_EQ(req->hdr.data_size, 7);
+    EXPECT_EQ(req->device_mode_data[0], 3);
+    EXPECT_EQ(req->device_mode_data[1], 2);
+    EXPECT_EQ(req->device_mode_data[2], 1);
+}
+
+static std::vector<uint8_t>
+    eventLoggerModeResponse(const std::vector<uint8_t>& current,
+                            const std::vector<uint8_t>& pending = {})
+{
+    std::vector<uint8_t> wire(sizeof(nsm_msg_hdr) +
+                              sizeof(nsm_get_device_mode_settings_v2_resp) - 1 +
+                              current.size() + pending.size());
+    EXPECT_EQ(encode_get_device_mode_settings_v2_resp(
+                  0, NSM_SUCCESS, ERR_NULL, current.data(), current.size(),
+                  pending.data(), pending.size(),
+                  reinterpret_cast<nsm_msg*>(wire.data())),
+              NSM_SW_SUCCESS);
+    return wire;
+}
+
+TEST(NsmConfigCmdParse, EventLoggerGetDisplaysEffectiveEnabledOrDisabled)
+{
+    for (uint8_t mode : {1, 2})
+    {
+        CLI::App app;
+        setupConfigCommands(app);
+        parseSubcmdArgs(app, "GetDeviceModeSettingsV2",
+                        {"--deviceModeIndex", "33"});
+        auto wire = eventLoggerModeResponse({mode});
+        testing::internal::CaptureStdout();
+        commands[16]->parseResponseMsg(reinterpret_cast<nsm_msg*>(wire.data()),
+                                       wire.size());
+        const auto output = testing::internal::GetCapturedStdout();
+        const auto result = ordered_json::parse(output);
+        EXPECT_EQ(result["Event Logger"], mode == 1 ? "Enabled" : "Disabled");
+        EXPECT_EQ(result["Current Mode Length"], 1);
+        EXPECT_EQ(result["Pending Mode Length"], 0);
+        EXPECT_EQ(result["Current Mode Data"], std::vector<uint8_t>{mode});
+    }
+}
+
+TEST(NsmConfigCmdParse, EventLoggerGetAcceptsOneEffectivePendingByte)
+{
+    CLI::App app;
+    setupConfigCommands(app);
+    parseSubcmdArgs(app, "GetDeviceModeSettingsV2",
+                    {"--deviceModeIndex", "33"});
+    auto wire = eventLoggerModeResponse({1}, {2});
+    testing::internal::CaptureStdout();
+    commands[16]->parseResponseMsg(reinterpret_cast<nsm_msg*>(wire.data()),
+                                   wire.size());
+    const auto output = testing::internal::GetCapturedStdout();
+    const auto result = ordered_json::parse(output);
+    EXPECT_EQ(result["Pending Mode Length"], 1);
+    EXPECT_EQ(result["Pending Mode Data"], std::vector<uint8_t>{2});
+}
+
+TEST(NsmConfigCmdParse, EventLoggerGetRejectsWrongCurrentLengths)
+{
+    for (size_t length : {size_t{0}, size_t{2}, size_t{65}})
+    {
+        SCOPED_TRACE(length);
+        CLI::App app;
+        setupConfigCommands(app);
+        parseSubcmdArgs(app, "GetDeviceModeSettingsV2",
+                        {"--deviceModeIndex", "33"});
+        auto wire = eventLoggerModeResponse(std::vector<uint8_t>(length, 1));
+        testing::internal::CaptureStdout();
+        testing::internal::CaptureStderr();
+        commands[16]->parseResponseMsg(reinterpret_cast<nsm_msg*>(wire.data()),
+                                       wire.size());
+        const auto error = testing::internal::GetCapturedStderr();
+        const auto output = testing::internal::GetCapturedStdout();
+        EXPECT_TRUE(output.empty());
+        EXPECT_NE(error.find("Invalid Event Logger response"),
+                  std::string::npos);
+    }
+}
+
+TEST(NsmConfigCmdParse, EventLoggerGetRejectsOversizedPendingLength)
+{
+    CLI::App app;
+    setupConfigCommands(app);
+    parseSubcmdArgs(app, "GetDeviceModeSettingsV2",
+                    {"--deviceModeIndex", "33"});
+    auto wire = eventLoggerModeResponse({1}, std::vector<uint8_t>(65, 2));
+    testing::internal::CaptureStdout();
+    testing::internal::CaptureStderr();
+    commands[16]->parseResponseMsg(reinterpret_cast<nsm_msg*>(wire.data()),
+                                   wire.size());
+    const auto error = testing::internal::GetCapturedStderr();
+    const auto output = testing::internal::GetCapturedStdout();
+    EXPECT_TRUE(output.empty());
+    EXPECT_NE(error.find("Invalid Event Logger response"), std::string::npos);
+}
+
+TEST(NsmConfigCmdParse, EventLoggerGetRejectsDefaultAndReservedValues)
+{
+    for (uint8_t value : {0, 3, 0xff})
+    {
+        for (bool invalidPending : {false, true})
+        {
+            CLI::App app;
+            setupConfigCommands(app);
+            parseSubcmdArgs(app, "GetDeviceModeSettingsV2",
+                            {"--deviceModeIndex", "33"});
+            auto wire = invalidPending ? eventLoggerModeResponse({1}, {value})
+                                       : eventLoggerModeResponse({value});
+            testing::internal::CaptureStdout();
+            testing::internal::CaptureStderr();
+            commands[16]->parseResponseMsg(
+                reinterpret_cast<nsm_msg*>(wire.data()), wire.size());
+            const auto error = testing::internal::GetCapturedStderr();
+            const auto output = testing::internal::GetCapturedStdout();
+            EXPECT_TRUE(output.empty());
+            EXPECT_NE(error.find("Invalid Event Logger mode"),
+                      std::string::npos);
+        }
+    }
+}
+
+TEST(NsmConfigCmdParse, EventLoggerGetReportsCompletionErrorWithoutMode)
+{
+    CLI::App app;
+    setupConfigCommands(app);
+    parseSubcmdArgs(app, "GetDeviceModeSettingsV2",
+                    {"--deviceModeIndex", "33"});
+    std::vector<uint8_t> wire(sizeof(nsm_msg_hdr) +
+                              sizeof(nsm_common_non_success_resp));
+    ASSERT_EQ(encode_get_device_mode_settings_v2_resp(
+                  0, NSM_ERROR, 0x1234, nullptr, 0, nullptr, 0,
+                  reinterpret_cast<nsm_msg*>(wire.data())),
+              NSM_SW_SUCCESS);
+    testing::internal::CaptureStdout();
+    testing::internal::CaptureStderr();
+    commands[16]->parseResponseMsg(reinterpret_cast<nsm_msg*>(wire.data()),
+                                   wire.size());
+    const auto error = testing::internal::GetCapturedStderr();
+    const auto output = testing::internal::GetCapturedStdout();
+    EXPECT_TRUE(output.empty());
+    EXPECT_NE(error.find("Response message error"), std::string::npos);
+    EXPECT_NE(error.find("reasonCode=4660"), std::string::npos);
+}
+
+TEST(NsmConfigCmdParse, EventLoggerGetRejectsTruncatedResponse)
+{
+    CLI::App app;
+    setupConfigCommands(app);
+    parseSubcmdArgs(app, "GetDeviceModeSettingsV2",
+                    {"--deviceModeIndex", "33"});
+    auto wire = eventLoggerModeResponse({1});
+    testing::internal::CaptureStdout();
+    testing::internal::CaptureStderr();
+    commands[16]->parseResponseMsg(reinterpret_cast<nsm_msg*>(wire.data()),
+                                   wire.size() - 1);
+    const auto error = testing::internal::GetCapturedStderr();
+    const auto output = testing::internal::GetCapturedStdout();
+    EXPECT_TRUE(output.empty());
+    EXPECT_NE(error.find("Response message error"), std::string::npos);
+}
+
+TEST(NsmConfigCmdParse, EventLoggerModeHelpDocumentsEnum8)
+{
+    CLI::App app;
+    setupConfigCommands(app);
+    auto* config = app.get_subcommand("config");
+    ASSERT_NE(config, nullptr);
+    const auto getHelp =
+        config->get_subcommand("GetDeviceModeSettingsV2")->help();
+    const auto setHelp =
+        config->get_subcommand("SetDeviceModeSettingsV2")->help();
+    EXPECT_NE(getHelp.find("33 - Event Logger"), std::string::npos);
+    EXPECT_NE(setHelp.find("33 - Event Logger"), std::string::npos);
+    EXPECT_NE(setHelp.find("0=Default"), std::string::npos);
+}
+
 } // namespace nsmtool::config

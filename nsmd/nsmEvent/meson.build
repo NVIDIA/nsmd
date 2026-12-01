@@ -17,6 +17,7 @@ valid_events = [
     'gpio-state',
     'cper',
     'runtime-ist-complete',
+    'event-logger',
 ]
 foreach name : include_event_list
     if not valid_events.contains(name)
@@ -47,6 +48,10 @@ if include_all_events or include_event_list.contains('cper')
 endif
 if include_all_events or include_event_list.contains('runtime-ist-complete')
     sources += ['nsmEvent/nsmRuntimeISTCompleteEvent.cpp']
+endif
+
+if include_all_events or include_event_list.contains('event-logger')
+    sources += ['nsmEvent/nsmEventLoggerEvent.cpp']
 endif
 
 nsmd_headers += ['.', '..', 'nsmEvent']

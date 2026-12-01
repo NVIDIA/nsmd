@@ -147,7 +147,68 @@ enum nsm_debug_information_type {
 /** @brief NSM Type4 (Diagnostics) event ids */
 enum nsm_diagnostics_event_id {
 	NSM_RUNTIME_IST_COMPLETE_EVENT = 0x04,
+	NSM_EVENT_LOGGER_EVENT = 0x05,
 };
+
+/** @brief GPU inline Event Logger v1 envelope and source-data limits. */
+#define NSM_EVENT_LOGGER_ENVELOPE_SIZE 8
+#define NSM_EVENT_LOGGER_SOURCE_DATA_MAX_LEN                                   \
+	(UINT8_MAX - NSM_EVENT_LOGGER_ENVELOPE_SIZE)
+#define NSM_EVENT_LOGGER_RECORD_VERSION 1
+#define NSM_EVENT_LOGGER_FLAG_LOST 0x01
+
+/** @brief Event Logger v1 wire envelope; multi-byte fields are little-endian.
+ */
+struct nsm_event_logger_envelope {
+	uint8_t record_version;
+	uint8_t flags;
+	uint16_t log_type;
+	uint16_t record_count;
+	uint16_t sequence_number;
+} __attribute__((packed));
+
+/** @brief Encode one complete GPU Event Logger record inline.
+ *
+ * The event uses Type 4, event ID 0x05, version 0, class 0, ACKR 0 and state
+ * 0. The envelope uses record version 1, log type 0 and record count 1.
+ * Records are not fragmented across events. Source data remains opaque.
+ *
+ * @param[in] instance_id - NSM instance ID
+ * @param[in] flags - LOST bit 0; all other bits must be zero
+ * @param[in] sequence_number - Per-source sequence number, host byte order
+ * @param[in] source_data - Native bytes; may be NULL only when length is zero
+ * @param[in] source_data_len - Native length, at most 247 bytes
+ * @param[out] msg - Output message
+ * @param[in] msg_len - Capacity of output message, including NSM header
+ * @return NSM_SW_SUCCESS, or NSM_SW_ERROR_NULL/LENGTH/DATA
+ */
+int encode_nsm_event_logger_event(uint8_t instance_id, uint8_t flags,
+				  uint16_t sequence_number,
+				  const uint8_t *source_data,
+				  size_t source_data_len, struct nsm_msg *msg,
+				  size_t msg_len);
+
+/** @brief Validate and decode one GPU inline Event Logger notification.
+ *
+ * All output pointers are required. Outputs are written only on success.
+ * source_data borrows the input message storage: copy it before that buffer
+ * is released or reused. One notification may carry several complete native
+ * records. This API does not support deferred switch records.
+ *
+ * @param[in] msg - Received NSM message
+ * @param[in] msg_len - Exact received length including NSM header
+ * @param[out] flags - LOST bit
+ * @param[out] sequence_number - Sequence number in host byte order
+ * @param[out] record_count - Nonzero count of native records, host byte order
+ * @param[out] source_data - Borrowed view of opaque native bytes
+ * @param[out] source_data_len - Length of the native bytes
+ * @return NSM_SW_SUCCESS, or NSM_SW_ERROR_NULL/LENGTH/DATA
+ */
+int decode_nsm_event_logger_event(const struct nsm_msg *msg, size_t msg_len,
+				  uint8_t *flags, uint16_t *sequence_number,
+				  uint16_t *record_count,
+				  const uint8_t **source_data,
+				  size_t *source_data_len);
 
 /** @brief Fixed string buffer lengths for the Runtime IST Complete event */
 #define NSM_RIST_GPU_UUID_LEN 64

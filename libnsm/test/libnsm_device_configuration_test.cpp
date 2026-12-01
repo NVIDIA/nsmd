@@ -4094,6 +4094,189 @@ TEST(powerCappingModeV2, getDecodeRejectsTruncatedResponse)
 }
 
 // ---------------------------------------------------------------------------
+// Event Logger (NSM Type 5 Device Mode Index 33, enum8).
+// ---------------------------------------------------------------------------
+
+TEST(eventLoggerModeV2, enumValuesAndCommandReuse)
+{
+	EXPECT_EQ(DEVICE_MODE_EVENT_LOGGER, 33);
+	EXPECT_EQ(NSM_EVENT_LOGGER_MODE_DEFAULT, 0);
+	EXPECT_EQ(NSM_EVENT_LOGGER_MODE_ENABLED, 1);
+	EXPECT_EQ(NSM_EVENT_LOGGER_MODE_DISABLED, 2);
+	EXPECT_EQ(NSM_SET_DEVICE_MODE_SETTINGS_V2, 0x82);
+	EXPECT_EQ(NSM_GET_DEVICE_MODE_SETTINGS_V2, 0x83);
+}
+
+TEST(eventLoggerModeV2, setAllValidValuesUsesOneByteAndLittleEndianIndex)
+{
+	for (uint8_t mode = 0; mode <= 2; ++mode) {
+		std::vector<uint8_t> wire(
+		    sizeof(nsm_msg_hdr) +
+			sizeof(nsm_set_device_mode_settings_v2_req),
+		    0);
+		auto *msg = reinterpret_cast<nsm_msg *>(wire.data());
+		ASSERT_EQ(encode_set_device_mode_settings_v2_req(
+			      0, DEVICE_MODE_EVENT_LOGGER, &mode, 1, msg),
+			  NSM_SW_SUCCESS);
+		auto *req =
+		    reinterpret_cast<nsm_set_device_mode_settings_v2_req *>(
+			msg->payload);
+		EXPECT_EQ(req->hdr.command, 0x82);
+		EXPECT_EQ(req->hdr.data_size, 5);
+		const auto *index =
+		    reinterpret_cast<const uint8_t *>(&req->device_mode_index);
+		EXPECT_EQ(index[0], 0x21);
+		EXPECT_EQ(index[1], 0);
+		EXPECT_EQ(index[2], 0);
+		EXPECT_EQ(index[3], 0);
+		EXPECT_EQ(req->device_mode_data[0], mode);
+
+		uint32_t decodedIndex = 0;
+		uint8_t decodedMode = 0xff;
+		uint16_t length = 0;
+		ASSERT_EQ(
+		    decode_set_device_mode_settings_v2_req(
+			msg, wire.size(), &decodedIndex, &decodedMode, &length),
+		    NSM_SW_SUCCESS);
+		EXPECT_EQ(decodedIndex, 33u);
+		EXPECT_EQ(length, 1);
+		EXPECT_EQ(decodedMode, mode);
+	}
+}
+
+TEST(eventLoggerModeV2, setRejectsInvalidValues)
+{
+	for (uint8_t mode : {3, 0xff}) {
+		std::vector<uint8_t> wire(
+		    sizeof(nsm_msg_hdr) +
+			sizeof(nsm_set_device_mode_settings_v2_req),
+		    0xa5);
+		const auto original = wire;
+		EXPECT_EQ(encode_set_device_mode_settings_v2_req(
+			      0, DEVICE_MODE_EVENT_LOGGER, &mode, 1,
+			      reinterpret_cast<nsm_msg *>(wire.data())),
+			  NSM_SW_ERROR_DATA);
+		EXPECT_EQ(wire, original);
+	}
+}
+
+TEST(eventLoggerModeV2, setRejectsInvalidLengthsBeforeReadingData)
+{
+	const uint8_t mode = NSM_EVENT_LOGGER_MODE_ENABLED;
+	for (uint16_t length : {0, 2, 4, 0xffff}) {
+		SCOPED_TRACE(length);
+		std::vector<uint8_t> wire(
+		    sizeof(nsm_msg_hdr) +
+			sizeof(nsm_set_device_mode_settings_v2_req),
+		    0xa5);
+		const auto original = wire;
+		EXPECT_EQ(encode_set_device_mode_settings_v2_req(
+			      0, DEVICE_MODE_EVENT_LOGGER, &mode, length,
+			      reinterpret_cast<nsm_msg *>(wire.data())),
+			  NSM_SW_ERROR_LENGTH);
+		EXPECT_EQ(wire, original);
+	}
+}
+
+TEST(eventLoggerModeV2, setRejectsNullMode)
+{
+	std::vector<uint8_t> wire(sizeof(nsm_msg_hdr) +
+				  sizeof(nsm_set_device_mode_settings_v2_req));
+	EXPECT_EQ(encode_set_device_mode_settings_v2_req(
+		      0, DEVICE_MODE_EVENT_LOGGER, nullptr, 1,
+		      reinterpret_cast<nsm_msg *>(wire.data())),
+		  NSM_SW_ERROR_NULL);
+}
+
+TEST(eventLoggerModeV2, getRequestUsesExistingCommandAndIndex)
+{
+	std::vector<uint8_t> wire(sizeof(nsm_msg_hdr) +
+				  sizeof(nsm_get_device_mode_settings_v2_req));
+	auto *msg = reinterpret_cast<nsm_msg *>(wire.data());
+	ASSERT_EQ(encode_get_device_mode_settings_v2_req(
+		      0, DEVICE_MODE_EVENT_LOGGER, msg),
+		  NSM_SW_SUCCESS);
+	auto *req = reinterpret_cast<nsm_get_device_mode_settings_v2_req *>(
+	    msg->payload);
+	EXPECT_EQ(req->hdr.command, 0x83);
+	EXPECT_EQ(le32toh(req->device_mode_index), 33u);
+}
+
+TEST(eventLoggerModeV2, genericSetDecoderLeavesValueValidationToResponder)
+{
+	// Model a peer-supplied invalid enum. The generic decoder transports it
+	// to the responder so the responder can return Invalid Data.
+	uint8_t mode = 3;
+	std::vector<uint8_t> wire(sizeof(nsm_msg_hdr) +
+				  sizeof(nsm_set_device_mode_settings_v2_req));
+	auto *msg = reinterpret_cast<nsm_msg *>(wire.data());
+	ASSERT_EQ(
+	    encode_set_device_mode_settings_v2_req(0, 0x7777, &mode, 1, msg),
+	    NSM_SW_SUCCESS);
+	auto *req = reinterpret_cast<nsm_set_device_mode_settings_v2_req *>(
+	    msg->payload);
+	req->device_mode_index = htole32(DEVICE_MODE_EVENT_LOGGER);
+	uint32_t index = 0;
+	uint8_t decoded = 0;
+	uint16_t length = 0;
+	ASSERT_EQ(decode_set_device_mode_settings_v2_req(
+		      msg, wire.size(), &index, &decoded, &length),
+		  NSM_SW_SUCCESS);
+	EXPECT_EQ(index, 33u);
+	EXPECT_EQ(decoded, 3);
+	EXPECT_EQ(length, 1);
+}
+
+TEST(eventLoggerModeV2, genericOtherModesRetainVariableLengthValues)
+{
+	const std::vector<uint8_t> data = {3, 4, 5, 6};
+	std::vector<uint8_t> wire(sizeof(nsm_msg_hdr) +
+				  sizeof(nsm_set_device_mode_settings_v2_req) -
+				  1 + data.size());
+	auto *msg = reinterpret_cast<nsm_msg *>(wire.data());
+	ASSERT_EQ(encode_set_device_mode_settings_v2_req(0, 0x7777, data.data(),
+							 data.size(), msg),
+		  NSM_SW_SUCCESS);
+	uint32_t index = 0;
+	uint16_t length = 0;
+	std::vector<uint8_t> decoded(data.size());
+	ASSERT_EQ(decode_set_device_mode_settings_v2_req(
+		      msg, wire.size(), &index, decoded.data(), &length),
+		  NSM_SW_SUCCESS);
+	EXPECT_EQ(index, 0x7777u);
+	EXPECT_EQ(length, data.size());
+	EXPECT_EQ(decoded, data);
+}
+
+TEST(eventLoggerModeV2, getResponseSupportsLengthProbeBeforeCopy)
+{
+	const uint8_t mode = NSM_EVENT_LOGGER_MODE_ENABLED;
+	std::vector<uint8_t> wire(sizeof(nsm_msg_hdr) +
+				  sizeof(nsm_get_device_mode_settings_v2_resp));
+	auto *msg = reinterpret_cast<nsm_msg *>(wire.data());
+	ASSERT_EQ(encode_get_device_mode_settings_v2_resp(
+		      0, NSM_SUCCESS, ERR_NULL, &mode, 1, nullptr, 0, msg),
+		  NSM_SW_SUCCESS);
+	uint8_t cc = NSM_ERROR;
+	uint16_t reason = ERR_NULL;
+	uint16_t currentLength = 0;
+	uint16_t pendingLength = 42;
+	ASSERT_EQ(decode_get_device_mode_settings_v2_resp(
+		      msg, wire.size(), &cc, &reason, nullptr, &currentLength,
+		      nullptr, &pendingLength),
+		  NSM_SW_SUCCESS);
+	ASSERT_EQ(cc, NSM_SUCCESS);
+	EXPECT_EQ(currentLength, 1);
+	EXPECT_EQ(pendingLength, 0);
+	uint8_t decoded = 0xff;
+	ASSERT_EQ(decode_get_device_mode_settings_v2_resp(
+		      msg, wire.size(), &cc, &reason, &decoded, &currentLength,
+		      nullptr, &pendingLength),
+		  NSM_SW_SUCCESS);
+	EXPECT_EQ(decoded, mode);
+}
+
+// ---------------------------------------------------------------------------
 // TAV (Temperature Aware Voltage) Mode (NSM Type 5 Device Mode Index 20,
 // enum8). enum8 {0 Default, 1 Enabled, 2 Disabled}; 1-byte data via the
 // generic v2 codec.

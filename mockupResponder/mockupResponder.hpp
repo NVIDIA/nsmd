@@ -488,6 +488,9 @@ class MockupResponder
 
     // send rediscovery event
     void sendRediscoveryEvent(uint8_t eid, bool ackr);
+    void sendEventLoggerEvent(uint8_t dest, uint8_t flags,
+                              uint16_t sequenceNumber,
+                              const std::vector<uint8_t>& sourceData);
 
     // send event
     void sendNsmEvent(uint8_t dest, uint8_t nsmType, bool ackr, uint8_t ver,

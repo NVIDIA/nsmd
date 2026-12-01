@@ -235,6 +235,13 @@ MockupResponder::MockupResponder(bool verbose, sdeventplus::Event& event,
         sendRediscoveryEvent(eid, ackr);
     });
 
+    iface->register_method("genEventLoggerEvent",
+                           [&](uint8_t dest, uint8_t flags,
+                               uint16_t sequenceNumber,
+                               std::vector<uint8_t> sourceData) {
+        sendEventLoggerEvent(dest, flags, sequenceNumber, sourceData);
+    });
+
     iface->register_method("genRawEvent",
                            [&](uint8_t eid, uint8_t nsmType, bool ackr,
                                uint8_t ver, uint8_t eventId, uint8_t eventClass,
@@ -4416,6 +4423,44 @@ void MockupResponder::sendResetRequiredEvent(uint8_t dest, bool ackr)
     if (rc != NSM_SUCCESS)
     {
         lg2::error("mctpSockSend() failed, rc={RC}", "RC", rc);
+    }
+}
+
+void MockupResponder::sendEventLoggerEvent(
+    uint8_t dest, uint8_t flags, uint16_t sequenceNumber,
+    const std::vector<uint8_t>& sourceData)
+{
+    const auto mode = state.deviceModeSettingsV2.find(DEVICE_MODE_EVENT_LOGGER);
+    if (mode != state.deviceModeSettingsV2.end() &&
+        mode->second.first ==
+            std::vector<uint8_t>{NSM_EVENT_LOGGER_MODE_DISABLED})
+    {
+        lg2::info("Event Logger disabled: no new record admitted");
+        return;
+    }
+    // This explicit test injection does not advertise or enable a daemon
+    // subscription. Caller-supplied sequence/LOST values allow loss tests.
+    if (sourceData.size() > NSM_EVENT_LOGGER_SOURCE_DATA_MAX_LEN)
+    {
+        lg2::error("Event Logger source data exceeds inline limit");
+        return;
+    }
+    std::vector<uint8_t> eventMsg(sizeof(nsm_msg_hdr) + NSM_EVENT_MIN_LEN +
+                                  NSM_EVENT_LOGGER_ENVELOPE_SIZE +
+                                  sourceData.size());
+    auto msg = reinterpret_cast<nsm_msg*>(eventMsg.data());
+    auto rc = encode_nsm_event_logger_event(
+        mockInstanceId, flags, sequenceNumber, sourceData.data(),
+        sourceData.size(), msg, eventMsg.size());
+    if (rc != NSM_SW_SUCCESS)
+    {
+        lg2::error("Event Logger encoding failed, rc={RC}", "RC", rc);
+        return;
+    }
+    rc = mctpSockSend(dest, eventMsg);
+    if (rc != NSM_SUCCESS)
+    {
+        lg2::error("Event Logger send failed, rc={RC}", "RC", rc);
     }
 }
 
@@ -9101,6 +9146,11 @@ std::vector<uint8_t>
 
     switch (deviceModeIndex)
     {
+        case DEVICE_MODE_EVENT_LOGGER:
+        {
+            data = {NSM_EVENT_LOGGER_MODE_ENABLED};
+            break;
+        }
         case DEVICE_MODE_ONE_SHOT_GPU_BASE_POWER_LIMIT:
         {
             uint32_t powerLimit = htole32(550000);
@@ -9238,7 +9288,10 @@ std::optional<std::vector<uint8_t>>
     else
     {
         currentModeData = getDeviceModeSettingsV2Data(deviceModeIndex);
-        pendingModeData = getDeviceModeSettingsV2Data(deviceModeIndex);
+        if (deviceModeIndex != DEVICE_MODE_EVENT_LOGGER)
+        {
+            pendingModeData = getDeviceModeSettingsV2Data(deviceModeIndex);
+        }
     }
     uint16_t reason_code = ERR_NULL;
 
@@ -9312,6 +9365,7 @@ std::optional<std::vector<uint8_t>>
         case DEVICE_MODE_SOC_POWER_SMOOTHING_ENABLED:
         case DEVICE_MODE_SOC_POWER_BRAKE_ENABLED:
         case DEVICE_MODE_ADAPTIVE_TGPMODE:
+        case DEVICE_MODE_EVENT_LOGGER:
             expectedLen = sizeof(uint8_t);
             break;
         case DEVICE_MODE_SOC_POWER_SMOOTHING_PRESET_INDEX:
@@ -9337,17 +9391,39 @@ std::optional<std::vector<uint8_t>>
             deviceModeIndex);
         cc = NSM_ERR_INVALID_DATA_LENGTH;
     }
+    else if (deviceModeIndex == DEVICE_MODE_EVENT_LOGGER &&
+             deviceModeData[0] > NSM_EVENT_LOGGER_MODE_DISABLED)
+    {
+        cc = NSM_ERR_INVALID_DATA;
+    }
     else
     {
         deviceModeData.resize(deviceModeDataLength);
 
-        // Store as pending device mode (current remains unchanged until reset).
         auto& modeSettings = state.deviceModeSettingsV2[deviceModeIndex];
-        modeSettings.second = deviceModeData;
+        if (deviceModeIndex == DEVICE_MODE_EVENT_LOGGER)
+        {
+            // Apply admission control immediately. Default resolves to the
+            // effective enabled mode; Get never reports the Set-only value.
+            if (deviceModeData[0] == NSM_EVENT_LOGGER_MODE_DEFAULT)
+            {
+                deviceModeData[0] = NSM_EVENT_LOGGER_MODE_ENABLED;
+            }
+            modeSettings.first = deviceModeData;
+            modeSettings.second.clear();
+        }
+        else
+        {
+            // Preserve reset-only behavior for the other Core device modes.
+            modeSettings.second = deviceModeData;
+        }
     }
 
-    std::vector<uint8_t> response(sizeof(nsm_msg_hdr) + sizeof(nsm_common_resp),
-                                  0);
+    std::vector<uint8_t> response(
+        sizeof(nsm_msg_hdr) + (cc == NSM_SUCCESS
+                                   ? sizeof(nsm_common_resp)
+                                   : sizeof(nsm_common_non_success_resp)),
+        0);
     auto responseMsg = reinterpret_cast<nsm_msg*>(response.data());
 
     rc = encode_set_device_mode_settings_v2_resp(requestMsg->hdr.instance_id,

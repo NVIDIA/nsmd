@@ -613,6 +613,16 @@ enum device_mode_index {
 	DEVICE_MODE_POWER_CAPPING = 27,
 	DEVICE_MODE_UPHY = 28,
 	DEVICE_MODE_LTX = 29,
+	DEVICE_MODE_EVENT_LOGGER = 33,
+};
+
+/** @brief Persistent Event Logger control. Default is valid only for Set.
+ * Disable stops admission of new records; in-flight records may still arrive.
+ */
+enum nsm_event_logger_mode {
+	NSM_EVENT_LOGGER_MODE_DEFAULT = 0,
+	NSM_EVENT_LOGGER_MODE_ENABLED = 1,
+	NSM_EVENT_LOGGER_MODE_DISABLED = 2,
 };
 
 /** @brief Data size (in bytes) of the Protection Options Mode (index 26)

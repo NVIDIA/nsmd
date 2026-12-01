@@ -1499,7 +1499,8 @@ class GetDeviceModeSettingsV2 : public CommandInterface
             " 14 - Persistent CPU Power Limit GPU Copy\n"
             " 15 - One Shot GPU Copy Switch Power Limit\n"
             " 16 - Persistent GPU Copy Switch Power Limit\n"
-            " 21 - AdaptiveTGPMode / Dual Part Number (NvBool)");
+            " 21 - AdaptiveTGPMode / Dual Part Number (NvBool)\n"
+            " 33 - Event Logger (1 byte: 1=Enabled, 2=Disabled)");
         getDeviceModeSettingsV2Group->require_option(1);
     }
 
@@ -1518,14 +1519,14 @@ class GetDeviceModeSettingsV2 : public CommandInterface
     {
         uint8_t cc = NSM_ERROR;
         uint16_t reasonCode = ERR_NULL;
-        uint8_t currentModeData[256];
         uint16_t currentModeLength = 0;
-        uint8_t pendingModeData[256];
         uint16_t pendingModeLength = 0;
 
+        // Probe lengths before allocating: the generic decoder has no buffer
+        // capacity argument.
         auto rc = decode_get_device_mode_settings_v2_resp(
-            responsePtr, payloadLength, &cc, &reasonCode, currentModeData,
-            &currentModeLength, pendingModeData, &pendingModeLength);
+            responsePtr, payloadLength, &cc, &reasonCode, nullptr,
+            &currentModeLength, nullptr, &pendingModeLength);
 
         if (rc != NSM_SW_SUCCESS || cc != NSM_SUCCESS)
         {
@@ -1536,6 +1537,39 @@ class GetDeviceModeSettingsV2 : public CommandInterface
             return;
         }
 
+        if (deviceModeIndex == DEVICE_MODE_EVENT_LOGGER &&
+            (currentModeLength != 1 || pendingModeLength > 1))
+        {
+            std::cerr << "Invalid Event Logger response: expected one current "
+                         "byte and at most one pending byte\n";
+            return;
+        }
+        std::vector<uint8_t> currentModeData(currentModeLength);
+        std::vector<uint8_t> pendingModeData(pendingModeLength);
+        rc = decode_get_device_mode_settings_v2_resp(
+            responsePtr, payloadLength, &cc, &reasonCode,
+            currentModeData.data(), &currentModeLength, pendingModeData.data(),
+            &pendingModeLength);
+        if (rc != NSM_SW_SUCCESS || cc != NSM_SUCCESS)
+        {
+            std::cerr << "Failed to decode device mode response\n";
+            return;
+        }
+        if (deviceModeIndex == DEVICE_MODE_EVENT_LOGGER)
+        {
+            auto validMode = [](uint8_t mode) {
+                return mode == NSM_EVENT_LOGGER_MODE_ENABLED ||
+                       mode == NSM_EVENT_LOGGER_MODE_DISABLED;
+            };
+            if (!validMode(currentModeData[0]) ||
+                (pendingModeLength != 0 && !validMode(pendingModeData[0])))
+            {
+                std::cerr << "Invalid Event Logger mode: Get must return "
+                             "Enabled (1) or Disabled (2), not Default (0)\n";
+                return;
+            }
+        }
+
         ordered_json result;
         result["Completion Code"] = cc;
         result["Current Mode Length"] = currentModeLength;
@@ -1543,30 +1577,33 @@ class GetDeviceModeSettingsV2 : public CommandInterface
         if (currentModeLength == sizeof(uint32_t))
         {
             uint32_t currentValue;
-            memcpy(&currentValue, currentModeData, sizeof(uint32_t));
+            memcpy(&currentValue, currentModeData.data(), sizeof(uint32_t));
             currentValue = le32toh(currentValue);
             result["Current Mode Value"] = currentValue;
         }
         else if (currentModeLength > 0)
         {
-            std::vector<uint8_t> currentData(
-                currentModeData, currentModeData + currentModeLength);
-            result["Current Mode Data"] = currentData;
+            result["Current Mode Data"] = currentModeData;
         }
 
         result["Pending Mode Length"] = pendingModeLength;
         if (pendingModeLength == sizeof(uint32_t))
         {
             uint32_t pendingValue;
-            memcpy(&pendingValue, pendingModeData, sizeof(uint32_t));
+            memcpy(&pendingValue, pendingModeData.data(), sizeof(uint32_t));
             pendingValue = le32toh(pendingValue);
             result["Pending Mode Value"] = pendingValue;
         }
         else if (pendingModeLength > 0)
         {
-            std::vector<uint8_t> pendingData(
-                pendingModeData, pendingModeData + pendingModeLength);
-            result["Pending Mode Data"] = pendingData;
+            result["Pending Mode Data"] = pendingModeData;
+        }
+        if (deviceModeIndex == DEVICE_MODE_EVENT_LOGGER)
+        {
+            result["Event Logger"] = currentModeData[0] ==
+                                             NSM_EVENT_LOGGER_MODE_ENABLED
+                                         ? "Enabled"
+                                         : "Disabled";
         }
 
         nsmtool::helper::DisplayInJson(result);
@@ -1594,41 +1631,73 @@ class SetDeviceModeSettingsV2 : public CommandInterface
     {
         auto setDeviceModeSettingsV2Group =
             app->add_option_group("Required", "Set Device Mode Settings v2");
-        setDeviceModeSettingsV2Group->add_option(
-            "-i, --deviceModeIndex", deviceModeIndex,
-            "Device mode index (NvU32)\n"
-            "  3 - DPU Operation Mode (1 byte: 0=DPU, 1=NIC)\n"
-            "  4 - PCIe Device Mode (3 bytes: multi-socket, EW, bifurcation)\n"
-            "      value encodes sub-modes in LE byte order:\n"
-            "      byte[0]=multi-socket byte[1]=controlledEW byte[2]=bifurcation\n"
-            "  7 - Max AC Power Ramp Rate Config (NvU32, Watts/sec)\n"
-            "  8 - SoC Power Smoothing Enabled (NvBool)\n"
-            "  9 - SoC Power Smoothing Preset Index (NvU8)\n"
-            " 10 - SoC Power Brake Enabled (NvBool)\n"
-            " 11 - One Shot GPU Base Power Limit (NvU32)\n"
-            " 12 - Persistent GPU Base Power Limit (NvU32)\n"
-            " 13 - One Shot CPU Power Limit GPU Copy (NvU32)\n"
-            " 14 - Persistent CPU Power Limit GPU Copy (NvU32)\n"
-            " 21 - AdaptiveTGPMode / Dual Part Number (NvBool)");
-        setDeviceModeSettingsV2Group->add_option("-l, --value", deviceModeValue,
-                                                 "Device mode value (uint32)");
-        setDeviceModeSettingsV2Group->add_option(
+        deviceModeIndexOption =
+            setDeviceModeSettingsV2Group
+                ->add_option(
+                    "-i, --deviceModeIndex", deviceModeIndex,
+                    "Device mode index (NvU32)\n"
+                    "  3 - DPU Operation Mode (1 byte: 0=DPU, 1=NIC)\n"
+                    "  4 - PCIe Device Mode (3 bytes: multi-socket, EW, bifurcation)\n"
+                    "      value encodes sub-modes in LE byte order:\n"
+                    "      byte[0]=multi-socket byte[1]=controlledEW byte[2]=bifurcation\n"
+                    "  7 - Max AC Power Ramp Rate Config (NvU32, Watts/sec)\n"
+                    "  8 - SoC Power Smoothing Enabled (NvBool)\n"
+                    "  9 - SoC Power Smoothing Preset Index (NvU8)\n"
+                    " 10 - SoC Power Brake Enabled (NvBool)\n"
+                    " 11 - One Shot GPU Base Power Limit (NvU32)\n"
+                    " 12 - Persistent GPU Base Power Limit (NvU32)\n"
+                    " 13 - One Shot CPU Power Limit GPU Copy (NvU32)\n"
+                    " 14 - Persistent CPU Power Limit GPU Copy (NvU32)\n"
+                    " 21 - AdaptiveTGPMode / Dual Part Number (NvBool)\n"
+                    " 33 - Event Logger (1 byte: 0=Default, 1=Enabled, 2=Disabled)")
+                ->required();
+        deviceModeValueOption = setDeviceModeSettingsV2Group
+                                    ->add_option("-l, --value", deviceModeValue,
+                                                 "Device mode value (uint32)")
+                                    ->required();
+        deviceModeSizeOption = setDeviceModeSettingsV2Group->add_option(
             "-s, --size", deviceModeDataSize,
             "Number of bytes of mode data to send (default: 4).\n"
             "Must match the mode data length expected by the device\n"
             "for the given device mode index (see NSM spec).\n"
             "Only the first -s bytes of the LE value are sent.\n"
-            "Max: 4 bytes.");
-        setDeviceModeSettingsV2Group->require_option(2);
+            "Max: 4 bytes. Event Logger index 33 always uses one byte.");
+        setDeviceModeSettingsV2Group->require_option(2, 3);
     }
 
     std::pair<int, std::vector<uint8_t>> createRequestMsg() override
     {
+        if (deviceModeIndexOption->count() == 0 ||
+            deviceModeValueOption->count() == 0)
+        {
+            std::cerr << "Set Device Mode Settings v2 requires "
+                         "--deviceModeIndex and --value\n";
+            return {NSM_SW_ERROR_DATA, {}};
+        }
+
         uint8_t payload[sizeof(uint32_t)] = {0};
         uint16_t payloadLen = 0;
 
         switch (deviceModeIndex)
         {
+            case DEVICE_MODE_EVENT_LOGGER:
+            {
+                if (deviceModeSizeOption->count() != 0 &&
+                    deviceModeDataSize != sizeof(uint8_t))
+                {
+                    std::cerr << "Event Logger mode requires --size 1\n";
+                    return {NSM_SW_ERROR_LENGTH, {}};
+                }
+                if (deviceModeValue > NSM_EVENT_LOGGER_MODE_DISABLED)
+                {
+                    std::cerr << "Event Logger mode must be 0 (Default), "
+                                 "1 (Enabled) or 2 (Disabled)\n";
+                    return {NSM_SW_ERROR_DATA, {}};
+                }
+                payload[0] = static_cast<uint8_t>(deviceModeValue);
+                payloadLen = sizeof(uint8_t);
+                break;
+            }
             case DEVICE_MODE_SOC_POWER_SMOOTHING_ENABLED:
             case DEVICE_MODE_SOC_POWER_SMOOTHING_PRESET_INDEX:
             case DEVICE_MODE_SOC_POWER_BRAKE_ENABLED:
@@ -1641,9 +1710,7 @@ class SetDeviceModeSettingsV2 : public CommandInterface
             }
             default:
             {
-                uint16_t modeDataLen =
-                    static_cast<uint16_t>(deviceModeDataSize);
-                if (modeDataLen > sizeof(uint32_t))
+                if (deviceModeDataSize > sizeof(uint32_t))
                 {
                     std::cerr
                         << "Error: mode data size cannot exceed 4 bytes\n";
@@ -1652,7 +1719,7 @@ class SetDeviceModeSettingsV2 : public CommandInterface
                 uint32_t valueLE =
                     htole32(static_cast<uint32_t>(deviceModeValue));
                 memcpy(payload, &valueLE, sizeof(uint32_t));
-                payloadLen = modeDataLen;
+                payloadLen = static_cast<uint16_t>(deviceModeDataSize);
                 break;
             }
         }
@@ -1693,6 +1760,9 @@ class SetDeviceModeSettingsV2 : public CommandInterface
     uint32_t deviceModeIndex = 0;
     uint32_t deviceModeValue = 0;
     uint32_t deviceModeDataSize = sizeof(uint32_t);
+    CLI::Option* deviceModeIndexOption = nullptr;
+    CLI::Option* deviceModeValueOption = nullptr;
+    CLI::Option* deviceModeSizeOption = nullptr;
 };
 
 class SetDeviceConfig : public CommandInterface

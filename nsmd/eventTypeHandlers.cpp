@@ -57,6 +57,7 @@ EventType3Handler::EventType3Handler()
 
 EventType4Handler::EventType4Handler()
 {
+    enableDelegation(NSM_EVENT_LOGGER_EVENT);
     enableDelegation(NSM_RUNTIME_IST_COMPLETE_EVENT);
 }
 
