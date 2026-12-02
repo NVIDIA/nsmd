@@ -419,6 +419,21 @@ uint32_t tokenTypeToUint32(TokenTypeEnum tokenTypeEnum,
     return 0;
 }
 
+std::vector<TokenTypeEnum> supportedTokenTypes(std::string_view deviceType)
+{
+    const auto [mapping, size] =
+        DeviceTokenMappings::getTokenTypeMappingForDevice(deviceType);
+    std::vector<TokenTypeEnum> types;
+    for (size_t i = 0; i < size; ++i)
+    {
+        if (mapping[i].second != TokenTypeEnum::None)
+        {
+            types.push_back(mapping[i].second);
+        }
+    }
+    return types;
+}
+
 TokenTypeEnum tokenTypeToEnum(uint32_t tokenType, std::string_view deviceType)
 {
     const auto [mapping, size] =

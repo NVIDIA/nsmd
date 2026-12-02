@@ -19,6 +19,7 @@
 
 #include "debugTokenUtils.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <string>
@@ -1017,4 +1018,21 @@ TEST(IsMultiRecordContainerTest, TlvIdentifierMatchesSpec)
     EXPECT_EQ(debug_token::TLV_IDENTIFIER[1], 0x4C); // 'L'
     EXPECT_EQ(debug_token::TLV_IDENTIFIER[2], 0x56); // 'V'
     EXPECT_EQ(debug_token::TLV_IDENTIFIER[3], 0x31); // '1'
+}
+
+// ============================================================================
+// supportedTokenTypes Tests
+// ============================================================================
+
+TEST(DebugTokenUtilsTest, SupportedTokenTypesPerDevice)
+{
+    auto has = [](std::string_view deviceType, TokenTypeEnum type) {
+        auto types = supportedTokenTypes(deviceType);
+        return std::ranges::find(types, type) != types.end();
+    };
+    EXPECT_TRUE(has("CPU", TokenTypeEnum::Verbosity));
+    EXPECT_FALSE(has("GPU", TokenTypeEnum::Verbosity));
+    EXPECT_FALSE(has("CPU", TokenTypeEnum::None));
+    EXPECT_EQ(supportedTokenTypes("ERoT"),
+              std::vector{TokenTypeEnum::DebugFirmwareUnlock});
 }

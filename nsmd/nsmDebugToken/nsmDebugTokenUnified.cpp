@@ -59,6 +59,7 @@ NsmDebugTokenUnifiedObject::NsmDebugTokenUnifiedObject(
               debugTokenObjectBasePath / name);
 
     this->deviceTypeStr = debugTokenDeviceType;
+    supportedTokenTypes(token_utils::supportedTokenTypes(deviceTypeStr));
 }
 
 requester::Coroutine NsmDebugTokenUnifiedObject::eraseTokenAsyncHandler(

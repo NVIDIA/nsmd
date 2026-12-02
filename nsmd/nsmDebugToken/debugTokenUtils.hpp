@@ -78,6 +78,14 @@ uint32_t tokenTypeToUint32(TokenTypeEnum tokenTypeEnum,
                            std::string_view deviceType);
 
 /**
+ * @brief Lists the token types of a device type
+ *
+ * @param deviceType The type of device the debug token is installed on
+ * @return std::vector<TokenTypeEnum> The token types in the device's table
+ */
+std::vector<TokenTypeEnum> supportedTokenTypes(std::string_view deviceType);
+
+/**
  * @brief Converts a numeric token type to its enum representation
  *
  * @param tokenType The numeric token type value
