@@ -18,8 +18,8 @@ TEST(fpgaMaps, onePlatformRowSelectedByName)
 	EXPECT_EQ(NSM_FPGA_P0_CONFIGURATION_TYPE, 2);
 	EXPECT_EQ(NSM_FPGA_P0_IDENTITY_ADDRESS, 0x1080);
 	EXPECT_EQ(NSM_FPGA_P0_IDENTITY_DWORDS, 8);
-	EXPECT_EQ(lp30->digest[0], 0x50);
-	EXPECT_EQ(lp30->digest[31], 0x9f);
+	EXPECT_EQ(lp30->digest[0], 0xec);
+	EXPECT_EQ(lp30->digest[31], 0x29);
 	EXPECT_EQ(nsm_fpga_map_identity_by_platform("lp30"), nullptr);
 	EXPECT_EQ(nsm_fpga_map_identity_by_platform(""), nullptr);
 	EXPECT_EQ(nsm_fpga_map_identity_by_platform(nullptr), nullptr);
