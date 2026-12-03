@@ -24,6 +24,8 @@
 #undef private
 #undef protected
 
+#include "config.h"
+
 #include "common/event.hpp"
 #include "eventManager.hpp"
 #include "instance_id.hpp"
@@ -205,6 +207,13 @@ TEST_F(SocketHandlerTest, InKernelHandlerSocketCreationSuccess)
         return 0;
     });
 
+    // Receive buffer read back after the resize; 2x the request means it took.
+    EXPECT_CALL(*mockIo_, getsockopt(handlerFd, SOL_SOCKET, SO_RCVBUF, _, _))
+        .WillOnce([](int, int, int, void* optval, socklen_t*) {
+        *static_cast<int*>(optval) = 2 * MCTP_SOCKET_RECEIVE_BUFFER_SIZE;
+        return 0;
+    });
+
     EXPECT_CALL(*mockIo_, bind(handlerFd, _, sizeof(struct sockaddr_mctp)))
         .WillOnce([](int, const struct sockaddr* addr, socklen_t) {
         const auto* mctpAddr =
@@ -219,6 +228,31 @@ TEST_F(SocketHandlerTest, InKernelHandlerSocketCreationSuccess)
 
     int rc = inKernelHandler.registerMctpEndpoint(0x10, SOCK_DGRAM, 0, {});
     EXPECT_EQ(rc, NSM_SUCCESS);
+}
+
+// fd -1 fails both real setsockopt calls; a capped read-back is still returned.
+TEST_F(SocketHandlerTest, InKernelHandlerReceiveBufferSetFailsAndCapped)
+{
+    EXPECT_CALL(*mockIo_, getsockopt(-1, SOL_SOCKET, SO_RCVBUF, _, _))
+        .WillOnce([](int, int, int, void* optval, socklen_t*) {
+        *static_cast<int*>(optval) = MCTP_SOCKET_RECEIVE_BUFFER_SIZE;
+        return 0;
+    });
+
+    EXPECT_EQ(mctp_socket::InKernelHandler::configureReceiveBuffer(-1),
+              MCTP_SOCKET_RECEIVE_BUFFER_SIZE);
+}
+
+// A failed read-back returns -errno instead of reporting a 0-byte buffer.
+TEST_F(SocketHandlerTest, InKernelHandlerReceiveBufferReadBackFailure)
+{
+    EXPECT_CALL(*mockIo_, getsockopt(-1, SOL_SOCKET, SO_RCVBUF, _, _))
+        .WillOnce([](int, int, int, void*, socklen_t*) {
+        errno = EBADF;
+        return -1;
+    });
+
+    EXPECT_EQ(mctp_socket::InKernelHandler::configureReceiveBuffer(-1), -EBADF);
 }
 
 // ---------------------------------------------------------------------------
@@ -680,6 +714,13 @@ TEST_F(SocketHandlerTest, InKernelHandlerBindFailure)
     EXPECT_CALL(*mockIo_, getsockopt(handlerFd, SOL_SOCKET, SO_SNDBUF, _, _))
         .WillOnce([=](int, int, int, void* optval, socklen_t*) {
         *static_cast<int*>(optval) = sendBufferSize;
+        return 0;
+    });
+
+    // Receive buffer read back after the resize; 2x the request means it took.
+    EXPECT_CALL(*mockIo_, getsockopt(handlerFd, SOL_SOCKET, SO_RCVBUF, _, _))
+        .WillOnce([](int, int, int, void* optval, socklen_t*) {
+        *static_cast<int*>(optval) = 2 * MCTP_SOCKET_RECEIVE_BUFFER_SIZE;
         return 0;
     });
 

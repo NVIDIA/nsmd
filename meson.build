@@ -435,6 +435,10 @@ if nsm_port_all or nsm_port_include.contains('lldp')
 endif
 
 conf_data.set('MCTP_EID_TO_FILTER', get_option('mctp-eid-to-filter'))
+conf_data.set(
+    'MCTP_SOCKET_RECEIVE_BUFFER_SIZE',
+    get_option('mctp-socket-receive-buffer-size'),
+)
 
 configure_file(output: 'config.h', configuration: conf_data)
 

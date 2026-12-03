@@ -334,6 +334,41 @@ void DaemonHandler::handleReceivedMsg(IO& io, int fd, uint32_t revents)
     }
 }
 
+int InKernelHandler::configureReceiveBuffer(int fd)
+{
+    int recvBufferSize = MCTP_SOCKET_RECEIVE_BUFFER_SIZE;
+    if (setsockopt(fd, SOL_SOCKET, SO_RCVBUFFORCE, &recvBufferSize,
+                   sizeof(recvBufferSize)) == -1)
+    {
+        lg2::debug("SO_RCVBUFFORCE on MCTP socket failed, RC={RC}", "RC",
+                   strerror(errno));
+        if (setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &recvBufferSize,
+                       sizeof(recvBufferSize)) == -1)
+        {
+            lg2::warning("SO_RCVBUF on MCTP socket failed, RC={RC}", "RC",
+                         strerror(errno));
+        }
+    }
+    // The kernel reports twice the request; a capped fallback lands below it.
+    int effectiveSize = 0;
+    socklen_t optionLength = sizeof(effectiveSize);
+    if (getsockopt(fd, SOL_SOCKET, SO_RCVBUF, &effectiveSize, &optionLength) ==
+        -1)
+    {
+        int rc = -errno;
+        lg2::warning("Reading MCTP socket receive buffer failed, RC={RC}", "RC",
+                     strerror(-rc));
+        return rc;
+    }
+    if (effectiveSize / 2 < recvBufferSize)
+    {
+        lg2::warning("MCTP socket receive buffer is {SIZE} bytes, below "
+                     "twice the requested {REQUESTED}",
+                     "SIZE", effectiveSize, "REQUESTED", recvBufferSize);
+    }
+    return effectiveSize;
+}
+
 int InKernelHandler::registerMctpEndpoint(
     eid_t eid, [[maybe_unused]] int type, [[maybe_unused]] int protocol,
     [[maybe_unused]] const std::vector<uint8_t>& pathName)
@@ -381,6 +416,9 @@ int InKernelHandler::registerMctpEndpoint(
         close(fd);
         return rc;
     }
+
+    // One socket for all EIDs; 176 KiB default overflows on an event burst.
+    configureReceiveBuffer(fd);
 
     struct sockaddr_mctp addr;
     memset(&addr, 0, sizeof(addr));

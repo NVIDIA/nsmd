@@ -108,6 +108,14 @@ option(
     value: 0,
 )
 option(
+    'mctp-socket-receive-buffer-size',
+    type: 'integer',
+    min: 4096,
+    max: 16777216,
+    description: 'Receive buffer in bytes requested for the MCTP socket; the kernel doubles it. 512 KiB (1 MiB in effect) gives 2x headroom over the 487 KiB peak of four NVSwitch resets at once',
+    value: 524288,
+)
+option(
     'device-update-post-patch-sleep',
     type: 'integer',
     min: 0,
