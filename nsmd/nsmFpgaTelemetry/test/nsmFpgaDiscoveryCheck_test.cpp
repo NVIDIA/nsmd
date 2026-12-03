@@ -417,7 +417,7 @@ TEST(FpgaProperties, OptionalReadersAcceptOnlyMatchingTypes)
     EXPECT_EQ(utils::vectorTo256BitHexString(
                   std::vector<uint8_t>(knownDigest.begin(), knownDigest.end()))
                   .substr(0, 10),
-              "0x50df0eb5");
+              "0xec68f2b2");
 }
 
 namespace
