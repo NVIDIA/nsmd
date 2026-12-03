@@ -117,6 +117,9 @@ class InKernelHandler : public Handler
   private:
     void handleReceivedMsg(IO& io, int fd, uint32_t revents) override;
 
+    // Enlarges the receive buffer; returns its read-back size or -errno.
+    static int configureReceiveBuffer(int fd);
+
     std::unique_ptr<IO> io;
     int fd = -1;
     int sendBufferSize = 0;

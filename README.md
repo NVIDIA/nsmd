@@ -430,6 +430,31 @@ publish an explicit marker instead of a misleading `0`:
   publish the enum FQN string and map it in nv-shmem
   `metric_report_utils.hpp`.
 
+## MCTP Socket Receive Buffer
+
+With in-kernel MCTP, nsmd receives from every endpoint on one `AF_MCTP`
+socket. The kernel default receive buffer (`net.core.rmem_default`, 176 KiB
+on the HMC) overflows during event bursts: one NVSwitch reset makes the GPUs
+send 72 Xid events within about 150 ms, each charged 3 KiB of kernel memory,
+and the kernel drops what does not fit (RX `Queue full`). nsmd therefore
+requests a larger buffer when it creates the socket.
+
+- Meson option: `mctp-socket-receive-buffer-size`, in bytes (default
+  `524288`, range `4096` to `16777216`).
+- nsmd sets it with `SO_RCVBUFFORCE`, which ignores `rmem_max`. The kernel
+  doubles the value, so the default gives a 1 MiB buffer. If that is refused,
+  nsmd falls back to `SO_RCVBUF`, which `rmem_max` caps, logs each failure,
+  and warns when the size read back is below twice the request.
+- Sizing: one NVSwitch reset peaked at 164-169 KiB, and needs up to 255 KiB
+  when nsmd reads slowly. All four NVSwitches reset at once peaked at
+  487 KiB, so the 1 MiB default leaves about 2x headroom.
+- Memory cost: the size is a limit, not an allocation. Kernel memory is
+  charged only while messages wait to be read. A reset added at most 186 KiB
+  for under 0.5 s, and the extra over the default is bounded by 848 KiB.
+- To change it for a platform, set it in the nsmd bbappend once the nsmd
+  SRCREV includes this option, for example
+  `EXTRA_OEMESON:append = " -Dmctp-socket-receive-buffer-size=1048576"`.
+
 ## Progress Counters
 
 The NSM daemon tracks various sensor polling operations using progress counters. These counters are stored in a memory-mapped file descriptor (memfd) and can be accessed via D-Bus for duming, monitoring and debugging purposes.
