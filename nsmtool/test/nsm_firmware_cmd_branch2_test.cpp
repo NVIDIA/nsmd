@@ -2038,8 +2038,8 @@ TEST_F(FwBranch2Test, QueryIssuSubcomponentInfo_ParseInitialPagePrintsInventory)
     const auto [out, err] = parseIssuResponse(response);
     EXPECT_TRUE(err.empty()) << err;
     const auto result = nlohmann::json::parse(out);
-    EXPECT_EQ(result["Completion code"], NSM_SUCCESS);
-    EXPECT_EQ(result["Reason code"], ERR_NULL);
+    EXPECT_EQ(result["Completion Code"], NSM_SUCCESS);
+    EXPECT_EQ(result["Reason Code"], ERR_NULL);
     EXPECT_EQ(result["Subcomponent count"], 3);
     EXPECT_EQ(result["Sequence token"], "0x00000001");
     EXPECT_EQ(result["More pages"], true);

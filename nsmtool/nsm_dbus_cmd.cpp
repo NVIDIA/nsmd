@@ -99,7 +99,7 @@ class RawCommand
 
                 ordered_json result;
                 result["CommandCode"] = commandCode;
-                result["CompletionCode"] = cc;
+                result["Completion Code"] = cc;
 
                 std::vector<int> dataArray;
                 for (size_t i = 1; i < response.size(); ++i)

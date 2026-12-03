@@ -696,8 +696,8 @@ class GetDeviceCapabilitiesV2 : public CommandInterface
         }
 
         ordered_json result;
-        result["Completion code"] = cc;
-        result["Reason code"] = reasonCode;
+        result["Completion Code"] = cc;
+        result["Reason Code"] = reasonCode;
         result["Timestamp generation"] =
             timestampGenerationToString(timestampGeneration);
         result["Maximum input buffer size"] = maximumInputBufferSize;

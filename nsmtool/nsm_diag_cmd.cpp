@@ -169,8 +169,8 @@ class QueryTokenParameters : public CommandInterface
         }
 
         nlohmann::ordered_json result;
-        result["Completion code"] = cc;
-        result["Reason code"] = reason_code;
+        result["Completion Code"] = cc;
+        result["Reason Code"] = reason_code;
         result["Token request version"] =
             static_cast<uint32_t>(token_request.token_request_version);
         result["Token request size"] =
@@ -467,8 +467,8 @@ class ProvideToken : public CommandInterface
         }
 
         nlohmann::ordered_json result;
-        result["Completion code"] = cc;
-        result["Reason code"] = reason_code;
+        result["Completion Code"] = cc;
+        result["Reason Code"] = reason_code;
 
         DisplayInJson(result);
     }
@@ -519,8 +519,8 @@ class DisableTokens : public CommandInterface
         }
 
         nlohmann::ordered_json result;
-        result["Completion code"] = cc;
-        result["Reason code"] = reason_code;
+        result["Completion Code"] = cc;
+        result["Reason Code"] = reason_code;
 
         DisplayInJson(result);
     }
@@ -580,8 +580,8 @@ class QueryTokenStatus : public CommandInterface
         }
 
         nlohmann::ordered_json result;
-        result["Completion code"] = cc;
-        result["Reason code"] = reason_code;
+        result["Completion Code"] = cc;
+        result["Reason Code"] = reason_code;
         uint8_t statusRaw;
         std::memcpy(&statusRaw, &status, sizeof(statusRaw));
         switch (statusRaw)
@@ -725,8 +725,8 @@ class QueryDeviceIds : public CommandInterface
         }
 
         nlohmann::ordered_json result;
-        result["Completion code"] = cc;
-        result["Reason code"] = reason_code;
+        result["Completion Code"] = cc;
+        result["Reason Code"] = reason_code;
         result["Device ID"] = bytesToHexString(device_id.data(), device_id_len);
 
         DisplayInJson(result);
@@ -1059,7 +1059,7 @@ class GetNetworkDeviceDebugInfo : public CommandInterface
         }
 
         ordered_json result;
-        result["Completion code"] = cc;
+        result["Completion Code"] = cc;
         result["Segment Data Length"] = static_cast<uint16_t>(segDataSize);
         result["Next Record Handle"] = static_cast<uint32_t>(nextHandle);
         if (segDataSize != 0)
@@ -1113,7 +1113,7 @@ class EraseTrace : public CommandInterface
         }
 
         ordered_json result;
-        result["Completion code"] = cc;
+        result["Completion Code"] = cc;
         switch (resStatus)
         {
             case ERASE_TRACE_NO_DATA_ERASED:
@@ -1193,7 +1193,7 @@ class GetNetworkDeviceLogInfo : public CommandInterface
         }
 
         ordered_json result;
-        result["Completion code"] = cc;
+        result["Completion Code"] = cc;
         result["Next Record Handle"] = static_cast<uint32_t>(nextHandle);
         result["Lost Events"] = static_cast<uint16_t>(logInfo.lost_events);
         auto syncedTime = static_cast<uint8_t>(logInfo.synced_time);
@@ -1276,7 +1276,7 @@ class EraseDebugInfo : public CommandInterface
         }
 
         ordered_json result;
-        result["Completion code"] = cc;
+        result["Completion Code"] = cc;
         switch (resStatus)
         {
             case ERASE_TRACE_NO_DATA_ERASED:
@@ -1371,7 +1371,7 @@ class GetDeviceDebugParameters : public CommandInterface
         }
 
         ordered_json result;
-        result["Completion code"] = cc;
+        result["Completion Code"] = cc;
         result["Data size"] = static_cast<uint16_t>(dataSize);
         result["Debug Data"] = nsmtool::helper::bytesToHexString(data.data(),
                                                                  dataSize);
@@ -1459,7 +1459,7 @@ class SetDeviceDebugParameters : public CommandInterface
         }
 
         ordered_json result;
-        result["Completion code"] = cc;
+        result["Completion Code"] = cc;
 
         nsmtool::helper::DisplayInJson(result);
     }
@@ -1620,8 +1620,8 @@ class InstallToken : public CommandInterface
         }
 
         nlohmann::ordered_json result;
-        result["Completion code"] = cc;
-        result["Reason code"] = reasonCode;
+        result["Completion Code"] = cc;
+        result["Reason Code"] = reasonCode;
         result["Chunk size"] = sentChunkSize;
         result["Remaining"] = remaining;
 
@@ -1696,8 +1696,8 @@ class EraseToken : public CommandInterface
         }
 
         nlohmann::ordered_json result;
-        result["Completion code"] = cc;
-        result["Reason code"] = reasonCode;
+        result["Completion Code"] = cc;
+        result["Reason Code"] = reasonCode;
 
         nsmtool::helper::DisplayInJson(result);
     }
@@ -1764,8 +1764,8 @@ class QueryToken : public CommandInterface
         }
 
         ordered_json result;
-        result["Completion code"] = cc;
-        result["Reason code"] = reasonCode;
+        result["Completion Code"] = cc;
+        result["Reason Code"] = reasonCode;
         result["Data size"] = payloadSize;
         if (payloadSize == 0)
         {

@@ -180,8 +180,8 @@ class GetRotInformation : public CommandInterface
         }
 
         ordered_json result;
-        result["Completion code"] = cc;
-        result["Reason code"] = reason_code;
+        result["Completion Code"] = cc;
+        result["Reason Code"] = reason_code;
         result["Background copy policy persistent"] = mapEnumToString(
             static_cast<uint32_t>(erot_info.fq_resp_hdr.background_copy_policy),
             bgCopyPolicyMap);
@@ -379,8 +379,8 @@ class QueryCodeAuthKeyPerm : public CommandInterface
         }
 
         nlohmann::ordered_json result;
-        result["Completion code"] = cc;
-        result["Reason code"] = reasonCode;
+        result["Completion Code"] = cc;
+        result["Reason Code"] = reasonCode;
         result["Active component key index"] = activeComponentKeyIndex;
         result["Pending component key index"] = pendingComponentKeyIndex;
         result["Permission bitmap length"] = permissionBitmapLength;
@@ -529,8 +529,8 @@ class UpdateCodeAuthKeyPerm : public CommandInterface
         }
 
         nlohmann::ordered_json result;
-        result["Completion code"] = cc;
-        result["Reason code"] = reasonCode;
+        result["Completion Code"] = cc;
+        result["Reason Code"] = reasonCode;
 
         ordered_json updateMethods;
         bitfield32_t updateMethodBits = {updateMethod};
@@ -647,8 +647,8 @@ class QueryFirmwareSecurityVersion : public CommandInterface
         }
 
         ordered_json result;
-        result["Completion code"] = cc;
-        result["Reason code"] = reason_code;
+        result["Completion Code"] = cc;
+        result["Reason Code"] = reason_code;
         result["Security Version"] = static_cast<uint16_t>(
             htole16(sec_info.active_component_security_version));
         result["Pending Security Version"] = static_cast<uint16_t>(
@@ -738,8 +738,8 @@ class UpdateMinSecurityVersion : public CommandInterface
         }
 
         ordered_json result;
-        result["Completion code"] = cc;
-        result["Reason code"] = reason_code;
+        result["Completion Code"] = cc;
+        result["Reason Code"] = reason_code;
 
         ordered_json updateMethods;
         bitfield32_t updateMethodBits = {sec_info.update_methods};
@@ -859,8 +859,8 @@ class QueryIssuSubcomponentInfo : public CommandInterface
         }
 
         ordered_json result;
-        result["Completion code"] = cc;
-        result["Reason code"] = reason_code;
+        result["Completion Code"] = cc;
+        result["Reason Code"] = reason_code;
         if (page->has_count)
         {
             result["Subcomponent count"] =
@@ -1007,8 +1007,8 @@ class IrreversibleConfig : public CommandInterface
                 std::cerr << "Unknown request type " << requestType << "\n";
                 break;
         }
-        result["Completion code"] = cc;
-        result["Reason code"] = reason_code;
+        result["Completion Code"] = cc;
+        result["Reason Code"] = reason_code;
         DisplayInJson(result);
     }
 
@@ -1145,8 +1145,8 @@ class SetRoTProperty : public CommandInterface
         }
 
         ordered_json result;
-        result["Completion code"] = cc;
-        result["Reason code"] = reason_code;
+        result["Completion Code"] = cc;
+        result["Reason Code"] = reason_code;
         DisplayInJson(result);
     }
 
@@ -1420,7 +1420,7 @@ class DotCAKInstall : public CommandInterface
             << (int)resp->reserved;
 
         result["CommandCode"] = cmdCode.str();
-        result["CompletionCode"] = compCode.str();
+        result["Completion Code"] = compCode.str();
         result["Reserved"] = res.str();
 
         DisplayInJson(result);
@@ -1495,12 +1495,12 @@ class DotCAKBypass : public CommandInterface
             std::stringstream compCode;
             compCode << std::hex << std::setw(2) << std::setfill('0')
                      << (int)cc;
-            result["CompletionCode"] = compCode.str();
+            result["Completion Code"] = compCode.str();
 
             std::stringstream reasonCode;
             reasonCode << std::hex << std::setw(4) << std::setfill('0')
                        << (int)reason_code;
-            result["reasonCode"] = reasonCode.str();
+            result["Reason Code"] = reasonCode.str();
         }
         else
         {
@@ -1516,7 +1516,7 @@ class DotCAKBypass : public CommandInterface
                 << (int)le16toh(resp->reserved);
 
             result["CommandCode"] = cmdCode.str();
-            result["CompletionCode"] = compCode.str();
+            result["Completion Code"] = compCode.str();
             result["Reserved"] = res.str();
         }
 
@@ -1741,8 +1741,8 @@ class ImageCopyControl : public CommandInterface
                 break;
             }
         }
-        result["Completion code"] = cc;
-        result["Reason code"] = reason_code;
+        result["Completion Code"] = cc;
+        result["Reason Code"] = reason_code;
         DisplayInJson(result);
     }
 
@@ -2045,7 +2045,7 @@ class DotLock : public CommandInterface
         compCode << std::hex << std::setw(2) << std::setfill('0') << (int)cc;
 
         result["CommandCode"] = cmdCode.str();
-        result["CompletionCode"] = compCode.str();
+        result["Completion Code"] = compCode.str();
 
         if (cc != NSM_SUCCESS || rc != NSM_SW_SUCCESS)
         {
@@ -2053,7 +2053,7 @@ class DotLock : public CommandInterface
             reasonCodeHex << std::hex << std::setw(4) << std::setfill('0')
                           << (int)reason_code;
             result["Reserved"] = "0000";
-            result["reasonCode"] = reasonCodeHex.str();
+            result["Reason Code"] = reasonCodeHex.str();
 
             std::cerr << "Response message error: "
                       << "rc=" << rc << ", cc=" << (int)cc
@@ -2246,7 +2246,7 @@ class DotCAKRotate : public CommandInterface
         compCode << std::hex << std::setw(2) << std::setfill('0') << (int)cc;
 
         result["CommandCode"] = cmdCode.str();
-        result["CompletionCode"] = compCode.str();
+        result["Completion Code"] = compCode.str();
 
         if (rc != NSM_SW_SUCCESS)
         {
@@ -2290,7 +2290,7 @@ class DotCAKRotate : public CommandInterface
             std::stringstream reasonCodeHex;
             reasonCodeHex << std::hex << std::setw(4) << std::setfill('0')
                           << (int)reason_code;
-            result["reasonCode"] = reasonCodeHex.str();
+            result["Reason Code"] = reasonCodeHex.str();
         }
 
         std::cout << result.dump(4) << "\n";
@@ -2370,7 +2370,7 @@ class DotUnlockChallenge : public CommandInterface
         compCode << std::hex << std::setw(2) << std::setfill('0') << (int)cc;
 
         result["CommandCode"] = cmdCode.str();
-        result["CompletionCode"] = compCode.str();
+        result["Completion Code"] = compCode.str();
 
         if (cc != NSM_SUCCESS || rc != NSM_SW_SUCCESS)
         {
@@ -2379,7 +2379,7 @@ class DotUnlockChallenge : public CommandInterface
                           << (int)reason_code;
             result["Reserved"] = "0000";
             result["dataSize"] = "0000";
-            result["reasonCode"] = reasonCodeHex.str();
+            result["Reason Code"] = reasonCodeHex.str();
 
             std::cerr << "Response message error: "
                       << "rc=" << rc << ", cc=" << (int)cc
@@ -2480,7 +2480,7 @@ class DotUnlock : public CommandInterface
         compCode << std::hex << std::setw(2) << std::setfill('0') << (int)cc;
 
         result["CommandCode"] = cmdCode.str();
-        result["CompletionCode"] = compCode.str();
+        result["Completion Code"] = compCode.str();
         result["Reserved"] = "0000";
 
         if (cc != NSM_SUCCESS || rc != NSM_SW_SUCCESS)
@@ -2489,7 +2489,7 @@ class DotUnlock : public CommandInterface
             reasonCodeHex << std::hex << std::setw(4) << std::setfill('0')
                           << (int)reason_code;
             result["DataSize"] = "0000";
-            result["ReasonCode"] = reasonCodeHex.str();
+            result["Reason Code"] = reasonCodeHex.str();
 
             std::cerr << "Response message error: "
                       << "rc=" << rc << ", cc=" << (int)cc
@@ -2562,7 +2562,7 @@ class DotGetInfo : public CommandInterface
         compCode << std::hex << std::setw(2) << std::setfill('0') << (int)cc;
 
         result["CommandCode"] = cmdCode.str();
-        result["CompletionCode"] = compCode.str();
+        result["Completion Code"] = compCode.str();
 
         if (cc != NSM_SUCCESS || rc != NSM_SW_SUCCESS)
         {
@@ -2571,7 +2571,7 @@ class DotGetInfo : public CommandInterface
                           << (int)reason_code;
             result["Reserved"] = "0000";
             result["dataSize"] = "0000";
-            result["reasonCode"] = reasonCodeHex.str();
+            result["Reason Code"] = reasonCodeHex.str();
 
             std::cerr << "Response message error: "
                       << "rc=" << rc << ", cc=" << (int)cc
@@ -2672,7 +2672,7 @@ class DotGetStatus : public CommandInterface
         compCode << std::hex << std::setw(2) << std::setfill('0') << (int)cc;
 
         result["CommandCode"] = cmdCode.str();
-        result["CompletionCode"] = compCode.str();
+        result["Completion Code"] = compCode.str();
 
         if (cc != NSM_SUCCESS || rc != NSM_SW_SUCCESS)
         {
@@ -2681,7 +2681,7 @@ class DotGetStatus : public CommandInterface
                           << (int)reason_code;
             result["Reserved"] = "0000";
             result["dataSize"] = "0000";
-            result["reasonCode"] = reasonCodeHex.str();
+            result["Reason Code"] = reasonCodeHex.str();
             result["statusText"] = "Unknown";
 
             std::cerr << "Response message error: "
@@ -2903,7 +2903,7 @@ class DotDisable : public CommandInterface
         compCode << std::hex << std::setw(2) << std::setfill('0') << (int)cc;
 
         result["CommandCode"] = cmdCode.str();
-        result["CompletionCode"] = compCode.str();
+        result["Completion Code"] = compCode.str();
 
         if (cc != NSM_SUCCESS || rc != NSM_SW_SUCCESS)
         {
@@ -2911,7 +2911,7 @@ class DotDisable : public CommandInterface
             reasonCodeHex << std::hex << std::setw(4) << std::setfill('0')
                           << (int)reason_code;
             result["Reserved"] = "0000";
-            result["ReasonCode"] = reasonCodeHex.str();
+            result["Reason Code"] = reasonCodeHex.str();
 
             std::cerr << "Response message error: "
                       << "rc=" << rc << ", cc=" << (int)cc
@@ -3037,7 +3037,7 @@ class DotOverride : public CommandInterface
         compCode << std::hex << std::setw(2) << std::setfill('0') << (int)cc;
 
         result["CommandCode"] = cmdCode.str();
-        result["CompletionCode"] = compCode.str();
+        result["Completion Code"] = compCode.str();
         result["Reserved"] = "0000";
 
         if (cc != NSM_SUCCESS || rc != NSM_SW_SUCCESS)
@@ -3046,7 +3046,7 @@ class DotOverride : public CommandInterface
             reasonCodeHex << std::hex << std::setw(4) << std::setfill('0')
                           << (int)reason_code;
             result["DataSize"] = "0000";
-            result["ReasonCode"] = reasonCodeHex.str();
+            result["Reason Code"] = reasonCodeHex.str();
 
             std::cerr << "Response message error: "
                       << "rc=" << rc << ", cc=" << (int)cc
@@ -3130,7 +3130,7 @@ class DotRecovery : public CommandInterface
         compCode << std::hex << std::setw(2) << std::setfill('0') << (int)cc;
 
         result["CommandCode"] = cmdCode.str();
-        result["CompletionCode"] = compCode.str();
+        result["Completion Code"] = compCode.str();
         result["Reserved"] = "0000";
 
         if (cc != NSM_SUCCESS || rc != NSM_SW_SUCCESS)
@@ -3139,7 +3139,7 @@ class DotRecovery : public CommandInterface
             reasonCodeHex << std::hex << std::setw(4) << std::setfill('0')
                           << (int)reason_code;
             result["DataSize"] = "0000";
-            result["ReasonCode"] = reasonCodeHex.str();
+            result["Reason Code"] = reasonCodeHex.str();
 
             std::cerr << "Response message error: "
                       << "rc=" << rc << ", cc=" << (int)cc
