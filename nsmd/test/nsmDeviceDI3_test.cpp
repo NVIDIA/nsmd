@@ -347,7 +347,7 @@ TEST_F(NsmDeviceDI3Test, GetFRU_Switch_QueriesCorrectProps)
     EXPECT_TRUE(props.find(SERIAL_NUMBER) != props.end());
 }
 
-// getFRU — PCIE_BRIDGE (6 properties including PRODUCT_NAME and ASSET_TAG)
+// getFRU — PCIE_BRIDGE (5 properties including PRODUCT_NAME and ASSET_TAG)
 TEST_F(NsmDeviceDI3Test, GetFRU_PcieBridge_IncludesAssetTag)
 {
     const char* strValue = "bridge";
@@ -359,7 +359,6 @@ TEST_F(NsmDeviceDI3Test, GetFRU_PcieBridge_IncludesAssetTag)
 
     EXPECT_CALL(*mockMsgHandler, SendRecvNsmMsg(_, _, _, _))
         .WillOnce(mockSendRecv3(strResp))  // SERIAL_NUMBER
-        .WillOnce(mockSendRecv3(uuidResp)) // DEVICE_GUID
         .WillOnce(mockSendRecv3(strResp))  // MARKETING_NAME
         .WillOnce(mockSendRecv3(strResp))  // PRODUCT_NAME
         .WillOnce(mockSendRecv3(strResp))  // BUILD_DATE
@@ -396,6 +395,33 @@ TEST_F(NsmDeviceDI3Test, GetFRU_PcieBridge_SkipsBoardPartNumber)
     EXPECT_THAT(*requestedIds, Not(Contains(BOARD_PART_NUMBER)));
     EXPECT_THAT(*requestedIds, IsSupersetOf(stillRequested));
     EXPECT_TRUE(props.find(BOARD_PART_NUMBER) == props.end());
+    EXPECT_TRUE(props.find(SERIAL_NUMBER) != props.end());
+}
+
+// getFRU — PCIE_BRIDGE (device GUID is never requested, the other properties
+// still are)
+TEST_F(NsmDeviceDI3Test, GetFRU_PcieBridge_SkipsDeviceGuid)
+{
+    const char* strValue = "bridge";
+    auto strResp = makeInvInfoResp3(NSM_SUCCESS, strlen(strValue),
+                                    reinterpret_cast<const uint8_t*>(strValue));
+    std::vector<uint8_t> uuidData(UUID_INT_SIZE, 0xEF);
+    auto uuidResp = makeInvInfoResp3(NSM_SUCCESS, UUID_INT_SIZE,
+                                     uuidData.data());
+
+    auto requestedIds = std::make_shared<std::vector<uint8_t>>();
+    EXPECT_CALL(*mockMsgHandler, SendRecvNsmMsg(_, _, _, _))
+        .WillRepeatedly(
+            mockSendRecvRecordProperty3(requestedIds, strResp, uuidResp));
+
+    InventoryProperties props;
+    auto coro = device->getFRU(props, NSM_DEV_ID_PCIE_BRIDGE);
+
+    const std::vector<uint8_t> stillRequested{
+        SERIAL_NUMBER, MARKETING_NAME, PRODUCT_NAME, BUILD_DATE, ASSET_TAG};
+    EXPECT_THAT(*requestedIds, Not(Contains(DEVICE_GUID)));
+    EXPECT_THAT(*requestedIds, IsSupersetOf(stillRequested));
+    EXPECT_TRUE(props.find(DEVICE_GUID) == props.end());
     EXPECT_TRUE(props.find(SERIAL_NUMBER) != props.end());
 }
 
