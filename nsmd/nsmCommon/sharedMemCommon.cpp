@@ -55,8 +55,15 @@ void SharedMemoryManager::updateAggregateTelemetryOnTAL()
 
 void SharedMemoryManager::initTALNamespace()
 {
+    // nsmd registers NST telemetry and knobs itself only in a build with
+    // NST on; without it the process does not take the streaming module.
+#ifdef ENABLE_NST
+    const auto streaming = tal::Streaming::On;
+#else
+    const auto streaming = tal::Streaming::Off;
+#endif
     if (tal::TelemetryAggregator::namespaceInit(tal::ProcessType::Producer,
-                                                "nsmd"))
+                                                "nsmd", streaming))
     {
         lg2::info("Initialized tal from nsmd.");
     }
