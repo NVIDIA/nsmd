@@ -4,6 +4,7 @@ sources += [
     'nsmNumericSensor/nsmThresholdEvaluator.cpp',
     'nsmNumericSensor/nsmThresholdValue.cpp',
     'nsmNumericSensor/nsmPower.cpp',
+    'nsmNumericSensor/nsmRecommendedPower.cpp',
     'nsmNumericSensor/nsmPeakPower.cpp',
     'nsmNumericSensor/nsmEnergy.cpp',
     'nsmNumericSensor/nsmNumericSensorComposite.cpp',

@@ -54,6 +54,16 @@ TEST_F(NstDefinitionsTest, GpuRowsByTypeAndId)
     EXPECT_EQ(nst::definitionFor(sensor("GPU_0_DRAM_0", "NSM_Power", 1), gpu),
               &tal::nst::gpu::dram_power);
     EXPECT_EQ(
+        nst::definitionFor(
+            sensor("HGX_GPU_0/GPURecommendedPowerLimitWatts", "NSM_Power", 5),
+            gpu),
+        &tal::nst::gpu::recommended_power_limit);
+    EXPECT_EQ(
+        nst::definitionFor(
+            sensor("HGX_GPU_0/GPURecommendedBasePowerWatts", "NSM_Power", 6),
+            gpu),
+        &tal::nst::gpu::recommended_base_power);
+    EXPECT_EQ(
         nst::definitionFor(sensor("GPU_0_Energy_0", "NSM_Energy", 0), gpu),
         &tal::nst::gpu::energy);
 }

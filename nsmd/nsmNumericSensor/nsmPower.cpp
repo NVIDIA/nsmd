@@ -25,6 +25,7 @@
 #include "nsmNumericSensorFactory.hpp"
 #include "nsmObjectFactory.hpp"
 #include "nsmPowerAggregator.hpp"
+#include "nsmRecommendedPower.hpp"
 #include "sensorManager.hpp"
 #include "utils.hpp"
 
@@ -111,6 +112,11 @@ class PowerSensorFactory : public NumericSensorBuilder
                    sdbusplus::bus::bus& bus, const NumericSensorInfo& info,
                    const dbus::PropertyMap& properties) override
     {
+        if (auto sensor = makeRecommendedPowerSensor(bus, info))
+        {
+            return sensor;
+        }
+
         auto averagingInterval =
             std::get<uint64_t>(properties.at("AveragingInterval"));
 

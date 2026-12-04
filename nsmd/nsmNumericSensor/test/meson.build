@@ -12,6 +12,7 @@ tests = [
     'nsmThresholdAggregator_test',
     'nsmPeakPowerAggregator_test',
     'nsmPowerAggregator_test',
+    'nsmRecommendedPower_test',
     'nsmEnergyAggregator_test',
     'nsmVoltageAggregator_test',
     'nsmNumericSensorFactory_test',

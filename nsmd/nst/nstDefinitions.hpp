@@ -77,6 +77,14 @@ inline const tal::nst::Definition* definitionFor(const NumericSensorInfo& info,
         {
             return &tal::nst::gpu::dram_power;
         }
+        if (power && info.sensorId == 5)
+        {
+            return &tal::nst::gpu::recommended_power_limit;
+        }
+        if (power && info.sensorId == 6)
+        {
+            return &tal::nst::gpu::recommended_base_power;
+        }
         if (energy && info.sensorId == 0)
         {
             return &tal::nst::gpu::energy;
