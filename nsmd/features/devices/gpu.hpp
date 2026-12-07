@@ -602,7 +602,7 @@ inline FeatureList gpuFeatures()
         {.id = "IRoTSPDMResponder",
          .create = createIRoTSPDMResponderFeature,
          .params = {{"Name", "{platformPrefix}IRoT_{deviceBase}"s},
-                    {"MctpUuidEnabled", true}}});
+                    {"MctpUuidEnabled", false}}});
     features.push_back(
         {.id = "IRoTAssociations",
          .create = createIRoTAssociationsFeature,
