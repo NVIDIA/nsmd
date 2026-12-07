@@ -608,6 +608,7 @@ TEST_F(STELStoreTest, FailedAppendRepairRequiresReopeningTheStore)
     failingDataSyncs = 0;
     EXPECT_TRUE(store->requiresRecovery());
     EXPECT_THROW(store->append(wire, fields), std::runtime_error);
+    EXPECT_THROW(store->snapshot(1), std::runtime_error);
 
     store.reset();
     store = std::make_unique<Store>(config, "test-boot-id");
@@ -845,6 +846,95 @@ TEST_F(STELStoreTest, SnapshotIsCompleteAndDoesNotIncludeLaterRecords)
     store->finishSnapshot(snapshot);
     EXPECT_EQ(Store::readSegment(segments().back()).back().id, 51);
     EXPECT_EQ(store->archives().size(), 1);
+}
+
+TEST_F(STELStoreTest, ExternalEmptyHistoryExportsManifestAndIndexOnly)
+{
+    if (!test::hasZstd())
+    {
+        GTEST_SKIP() << "Standard zstd CLI is absent from the CI image";
+    }
+    store.reset();
+    config.externalExports = true;
+    config.exportBytes = 0;
+    store = std::make_unique<Store>(config, "test-boot-id");
+    for (const bool cleared : {false, true})
+    {
+        SCOPED_TRACE(cleared);
+        if (cleared)
+        {
+            ASSERT_EQ(store->append(wire, metadata(wire.size())), 1);
+            store->clearHistory();
+            store.reset();
+            store = std::make_unique<Store>(config, "second-boot-id");
+        }
+        auto snapshot = store->snapshot(cleared ? 2 : 1);
+        snapshot.archiveBytes = 64 * 1024; // The collector supplies this limit.
+        EXPECT_TRUE(snapshot.segments.empty());
+        EXPECT_THROW(store->snapshot(3), std::runtime_error);
+        EXPECT_THROW(store->clearHistory(), ArchiveBusy);
+        const auto output = root /
+                            (cleared ? "cleared.tar.zst" : "empty.tar.zst");
+        const test::OwnedFd fd(open(
+            output.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600));
+        ASSERT_GE(fd.get(), 0);
+        ASSERT_NO_THROW(Store::writeArchive(snapshot, fd.get()));
+        const auto members = readTar(output);
+        ASSERT_EQ(members.size(), 2);
+        EXPECT_EQ(members[0].name, "manifest.json");
+        const auto manifest = nlohmann::json::parse(members[0].bytes);
+        EXPECT_EQ(manifest.at("RecordCount"), 0);
+        EXPECT_EQ(manifest.at("CutoffStorageId"), 0);
+        EXPECT_EQ(manifest.at("HeaderBytes"), 0);
+        EXPECT_EQ(members[1].name, "index.csv");
+        EXPECT_EQ(
+            std::count(members[1].bytes.begin(), members[1].bytes.end(), '\n'),
+            1);
+        EXPECT_NO_THROW(Store::reconcileArchive(output));
+        for (const auto* field :
+             {"RecordCount", "CutoffStorageId", "HeaderBytes"})
+        {
+            auto invalid = members;
+            auto changed = manifest;
+            changed[field] = 1;
+            invalid[0].bytes = changed.dump(2) + '\n';
+            const auto path = root / "invalid-empty.tar.zst";
+            writeTar(path, invalid);
+            EXPECT_THROW(Store::reconcileArchive(path), std::exception);
+        }
+        store->finishSnapshot(snapshot);
+        EXPECT_TRUE(fs::is_empty(config.path / ".snapshots"));
+        EXPECT_TRUE(segments().empty());
+        EXPECT_EQ(fs::exists(config.path / ".sequence"), cleared);
+    }
+    EXPECT_EQ(readFile(config.path / ".sequence"), "1\n");
+    EXPECT_EQ(store->append(wire, metadata(wire.size())), 2);
+    EXPECT_EQ(Store::readSegment(segments().front()).front().wire, wire);
+}
+
+TEST_F(STELStoreTest, EmptySnapshotSyncFailureDoesNotBecomeSuccessfulExport)
+{
+    failingDirectorySyncs = 1;
+    EXPECT_THROW(store->snapshot(1), std::system_error);
+    EXPECT_EQ(failingDirectorySyncs, 0);
+    failingDirectorySyncs = 0;
+    EXPECT_TRUE(fs::is_empty(config.path / ".snapshots"));
+    EXPECT_TRUE(store->archives().empty());
+    const auto snapshot = store->snapshot(2);
+    EXPECT_EQ(nlohmann::json::parse(snapshot.manifest).at("RecordCount"), 0);
+    store->finishSnapshot(snapshot);
+}
+
+TEST_F(STELStoreTest, EmptySnapshotStillEnforcesFreeSpaceReserve)
+{
+    store.reset();
+    config.filesystemReserveBytes = fs::space(config.path).capacity +
+                                    config.historyBytes;
+    store = std::make_unique<Store>(config, "test-boot-id");
+    EXPECT_THROW(store->snapshot(1), QuotaError);
+    EXPECT_TRUE(fs::is_empty(config.path / ".snapshots"));
+    EXPECT_TRUE(store->archives().empty());
+    EXPECT_FALSE(fs::exists(config.path / ".sequence"));
 }
 
 TEST_F(STELStoreTest, ExternalArchiveLeavesExportFilesOwnedByTheCollector)

@@ -1371,9 +1371,13 @@ bool Store::requiresRecovery() const noexcept
 Snapshot Store::snapshot(uint32_t dumpId)
 {
     checkMount();
-    if (!healthy || activeSnapshot || segments.empty())
+    if (!healthy)
     {
-        throw std::runtime_error("STEL export is busy or history is empty");
+        throw std::runtime_error("STEL storage requires recovery");
+    }
+    if (activeSnapshot)
+    {
+        throw std::runtime_error("STEL export is busy");
     }
     const bool external = config.externalExports;
     Snapshot result;
@@ -1407,10 +1411,8 @@ Snapshot Store::snapshot(uint32_t dumpId)
         addSize(nativeBytes, size.nativeBytes);
         result.segments.push_back(result.directory / path.filename());
     }
-    if (recordCount == 0)
-    {
-        throw std::runtime_error("STEL history is empty");
-    }
+    // An empty healthy history uses the same manifest and index format, with
+    // no event members. Keep the normal storage admission and sync checks.
     // Snapshot admission is O(segments), never O(records).
     // Reserve a conservative tar upper bound for small snapshots, and the
     // entire export allowance for large snapshots. Compression is bounded by

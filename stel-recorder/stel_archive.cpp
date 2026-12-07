@@ -763,8 +763,7 @@ void Store::reconcileArchive(const fs::path& archive, uint64_t maxDecodedBytes)
         const auto& index = manifest.at("Index");
         const auto& events = manifest.at("Events");
         if (!codec || declared > maxDecodedBytes || declared < 2048 ||
-            count == 0 || count > declared / 1024 ||
-            maxHeaderBytes > maxWireBytes ||
+            count > declared / 1024 || maxHeaderBytes > maxWireBytes ||
             unsignedField(index, "Bytes") > declared ||
             unsignedField(events, "MetadataBytes") > declared ||
             unsignedField(events, "NativeBytes") > declared)
