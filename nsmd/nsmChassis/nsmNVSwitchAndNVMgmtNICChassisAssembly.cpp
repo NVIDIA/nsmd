@@ -294,4 +294,12 @@ requester::Coroutine createNVLinkMgmtNicChassisAssemblyFeature(
         dev, params, "NSM_NVLinkMgmtNic_ChassisAssembly");
 }
 
+requester::Coroutine createNVSwitchChassisAssemblyFeature(
+    [[maybe_unused]] SensorManager& manager, const DeviceContext& dev,
+    const dbus::PropertyMap& params)
+{
+    co_return createNVSwitchAndNicChassisAssembly(
+        dev, params, "NSM_NVSwitch_ChassisAssembly");
+}
+
 } // namespace nsm::features

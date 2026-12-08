@@ -18,6 +18,9 @@
 #pragma once
 
 #include "features/feature.hpp"
+#include "utils.hpp"
+
+#include <string>
 
 /** @file Feature creators defined in nsmDeviceInventory/ */
 
@@ -30,6 +33,20 @@ requester::Coroutine
                                 const DeviceContext& dev,
                                 const dbus::PropertyMap& params);
 
+// nsmSwitch.cpp
+requester::Coroutine createNVSwitchFeature(SensorManager& manager,
+                                           const DeviceContext& dev,
+                                           const dbus::PropertyMap& params);
+requester::Coroutine
+    createNVSwitchAssociationsFeature(SensorManager& manager,
+                                      const DeviceContext& dev,
+                                      const dbus::PropertyMap& params);
+requester::Coroutine
+    createNVSwitchAssetFeature(SensorManager& manager, const DeviceContext& dev,
+                               const dbus::PropertyMap& params);
+requester::Coroutine
+    createFabricManagerFeature(SensorManager& manager, const DeviceContext& dev,
+                               const dbus::PropertyMap& params);
 // nsmPCIeRetimerFabricsDI.cpp
 requester::Coroutine
     createPCIeRetimerFabricsFeature(SensorManager& manager,

@@ -21,6 +21,7 @@
 #include <xyz/openbmc_project/Inventory/Decorator/LocationContext/server.hpp>
 #include <xyz/openbmc_project/Inventory/Decorator/LocationReference/server.hpp>
 
+#include <algorithm>
 #include <cstring>
 #include <limits>
 #include <optional>
@@ -3000,6 +3001,20 @@ requester::Coroutine createNVLinkFeature(SensorManager& manager,
             "COUNT", count);
         portNameMap.clear();
     }
+    // NSM port numbers, element i for port i; default i + 1
+    auto logicalPortNumberMap = arrayParam<uint64_t>(params,
+                                                     "LogicalPortNumberMap");
+    if (!logicalPortNumberMap.empty() &&
+        (logicalPortNumberMap.size() != count ||
+         std::ranges::any_of(logicalPortNumberMap, [](uint64_t number) {
+        return number == 0 || number > std::numeric_limits<uint8_t>::max();
+    })))
+    {
+        lg2::warning(
+            "Ignoring LogicalPortNumberMap of {NAME}: size must match Count {COUNT} and numbers be 1-255",
+            "NAME", name, "COUNT", count);
+        logicalPortNumberMap.clear();
+    }
     auto portLocationCodeMap =
         param<std::vector<std::string>>(params, "PortLocationCodeMap")
             .value_or(std::vector<std::string>{});
@@ -3049,7 +3064,10 @@ requester::Coroutine createNVLinkFeature(SensorManager& manager,
     // create nvlink [as per count and also they are 1-based]
     for (uint64_t i = 0; i < count; i++)
     {
-        uint8_t logicalPortNum = i + 1;
+        uint8_t logicalPortNum =
+            logicalPortNumberMap.empty()
+                ? static_cast<uint8_t>(i + 1)
+                : static_cast<uint8_t>(logicalPortNumberMap[i]);
         std::string portName = portNameMap.empty()
                                    ? name + '_' + std::to_string(i)
                                    : portNameMap[i];

@@ -429,7 +429,7 @@ TEST_F(NsmThresholdEventFeatureTest, Factory_MissingName_SensorCreated)
     EXPECT_EQ(gpu->deviceEvents.size(), before + 1);
 }
 
-// OriginOfCondition is not a param any more: it is derived from the device
+// Without the OriginOfCondition param it is derived from the device
 TEST_F(NsmThresholdEventFeatureTest, Factory_OriginOfConditionFromDeviceName)
 {
     auto rc = create(baseParams());
@@ -439,6 +439,20 @@ TEST_F(NsmThresholdEventFeatureTest, Factory_OriginOfConditionFromDeviceName)
     ASSERT_NE(event, nullptr);
     EXPECT_EQ(event->info.originOfCondition, "/redfish/v1/Chassis/GPU_1");
     EXPECT_EQ(event->info.uuid, kThresholdUuid);
+}
+
+TEST_F(NsmThresholdEventFeatureTest, Factory_OriginOfConditionFromParam)
+{
+    auto params = baseParams();
+    params["OriginOfCondition"] = std::string(
+        "/redfish/v1/Fabrics/HGX_NVLinkFabric_0/Switches/NVSwitch_1");
+    auto rc = create(params);
+
+    EXPECT_EQ(rc.data(), NSM_SUCCESS);
+    auto event = lastEvent();
+    ASSERT_NE(event, nullptr);
+    EXPECT_EQ(event->info.originOfCondition,
+              "/redfish/v1/Fabrics/HGX_NVLinkFabric_0/Switches/NVSwitch_1");
 }
 
 // LoggingNamespace / Resolution absent → empty strings, event IS created

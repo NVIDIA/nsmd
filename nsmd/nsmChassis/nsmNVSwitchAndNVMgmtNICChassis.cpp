@@ -514,7 +514,10 @@ uint8_t createNVSwitchAndNicChassisAttributes(const DeviceContext& dev,
     {
         createPrettyName(device, name, baseType, allCurrentIfaceProperties);
     }
-    if (auto locationContext = param<std::string>(params, "LocationContext"))
+    // An empty LocationContext (EM publishes "" for an unset variable) gives
+    // no interface
+    if (auto locationContext = param<std::string>(params, "LocationContext");
+        locationContext && !locationContext->empty())
     {
         auto chassisLocationContext = std::make_shared<
             NsmNVSwitchAndNicChassis<ChassisLocationContextIntf>>(name,
@@ -523,7 +526,12 @@ uint8_t createNVSwitchAndNicChassisAttributes(const DeviceContext& dev,
                                        *locationContext);
         device->addStaticSensor(chassisLocationContext);
     }
-    if (auto fieldReplaceable = param<bool>(params, "FieldReplaceable"))
+    // FieldReplaceable is the property value (false still publishes
+    // Decorator.Replaceable); ReplaceableEnabled false leaves the interface
+    // (Replaceable and HotPluggable) out on platforms that do not expose it
+    auto fieldReplaceable = param<bool>(params, "FieldReplaceable");
+    if (fieldReplaceable &&
+        param<bool>(params, "ReplaceableEnabled").value_or(true))
     {
         auto chassisReplaceable =
             std::make_shared<NsmNVSwitchAndNicChassis<ChassisReplaceableIntf>>(
@@ -560,6 +568,22 @@ requester::Coroutine createNVLinkMgmtNicChassisAttributesFeature(
 {
     co_return createNVSwitchAndNicChassisAttributes(
         dev, params, "NSM_NVLinkMgmtNic_Chassis");
+}
+
+requester::Coroutine
+    createNVSwitchChassisFeature([[maybe_unused]] SensorManager& manager,
+                                 const DeviceContext& dev,
+                                 const dbus::PropertyMap& params)
+{
+    co_return createNVSwitchAndNicChassis(dev, params, "NSM_NVSwitch_Chassis");
+}
+
+requester::Coroutine createNVSwitchChassisAttributesFeature(
+    [[maybe_unused]] SensorManager& manager, const DeviceContext& dev,
+    const dbus::PropertyMap& params)
+{
+    co_return createNVSwitchAndNicChassisAttributes(dev, params,
+                                                    "NSM_NVSwitch_Chassis");
 }
 
 } // namespace nsm::features

@@ -36,6 +36,7 @@
 #include "devices/hmc_erot.hpp"
 #include "devices/hmc_hpm_sma.hpp"
 #include "devices/nvswitch.hpp"
+#include "devices/nvswitch_sma.hpp"
 #include "featureDriver.hpp"
 #include "overrides/overrideApply.hpp"
 #include "sensorManager.hpp"
@@ -92,6 +93,9 @@ const std::unordered_map<std::string_view, KindInfo> deviceKinds = {
     {"gpu_sma",
      {gpuSmaFeatures, NSM_DEV_ID_MCTP_BRIDGE,
       NSM_MCTP_BRIDGE_DEV_ROLE_SXM_SMA}},
+    {"nvswitch_sma",
+     {nvswitchSmaFeatures, NSM_DEV_ID_MCTP_BRIDGE,
+      NSM_MCTP_BRIDGE_DEV_ROLE_QM_SMA}},
     {"hmc_hpm_sma",
      {hmcHpmSmaFeatures, NSM_DEV_ID_MCTP_BRIDGE,
       NSM_MCTP_BRIDGE_DEV_ROLE_HPM_SMA}},

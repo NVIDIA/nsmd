@@ -31,12 +31,14 @@
 #include "features/devices/hmc_erot.hpp"
 #include "features/devices/hmc_hpm_sma.hpp"
 #include "features/devices/nvswitch.hpp"
+#include "features/devices/nvswitch_sma.hpp"
 #include "features/overrides/overrideApply.hpp"
 #include "features/paramTemplates.hpp"
 
 #include <algorithm>
 #include <set>
 #include <string>
+#include <variant>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -60,7 +62,7 @@ const std::vector<NamedList>& allLists()
     static const std::vector<NamedList> lists = {
         {"gpu", gpuFeatures, false},
         {"cpu", cpuFeatures, false},
-        {"nvswitch", nvswitchFeatures, true},
+        {"nvswitch", nvswitchFeatures, false},
         {"baseboard", baseboardFeatures, true},
         {"erot", erotFeatures, true},
         {"bmc_irot", irotFeatures, false},
@@ -72,6 +74,7 @@ const std::vector<NamedList>& allLists()
         {"cx_sma", cxSmaFeatures, false},
         {"gpu_sxm", gpuSxmFeatures, true},
         {"gpu_sma", gpuSmaFeatures, false},
+        {"nvswitch_sma", nvswitchSmaFeatures, false},
         {"hmc_hpm_sma", hmcHpmSmaFeatures, false},
         {"bmc_hpm_sma", bmcHpmSmaFeatures, false},
         {"hmc_erot", hmcErotFeatures, false},
@@ -324,4 +327,62 @@ TEST(DeviceListsTest, ErotLists_DoNotDeclareDuplicateParamsAcrossFeatures)
             }
         }
     }
+}
+
+// NVSwitch chassis ContainedBy comes from the EM ParentChassis, on by default
+TEST(DeviceListsTest, NVSwitch_ChassisAssociationsFromParentChassis)
+{
+    const auto features = nvswitchFeatures();
+    auto it = std::find_if(
+        features.begin(), features.end(),
+        [](const Feature& f) { return f.id == "ChassisAssociations"; });
+    ASSERT_TRUE(it != features.end());
+    EXPECT_TRUE(it->enabled);
+    EXPECT_EQ(std::get<std::string>(it->params.at("Name").value), "{device}");
+    EXPECT_EQ(std::get<std::vector<std::string>>(
+                  it->params.at("ParentChassisAssociationPaths").value),
+              std::vector<std::string>{"{parentChassis}"});
+}
+
+// NVSwitch threshold events point at the switch under its fabric, so without
+// a FabricName the feature is not created
+TEST(DeviceListsTest, NVSwitch_ThresholdEventRequiresFabricName)
+{
+    const auto features = nvswitchFeatures();
+    auto it =
+        std::find_if(features.begin(), features.end(),
+                     [](const Feature& f) { return f.id == "ThresholdEvent"; });
+    ASSERT_TRUE(it != features.end());
+
+    DeviceContext dev;
+    dev.name = "HGX_NVSwitch_0";
+    dev.platformPrefix = "HGX_";
+    std::string error;
+    std::vector<std::string> dropped;
+    EXPECT_FALSE(resolveParams(dev, it->params, error, dropped).has_value());
+    EXPECT_NE(error.find("{FabricName}"), std::string::npos) << error;
+
+    dev.variables["FabricName"] = "HGX_NVLinkFabric_0"s;
+    error.clear();
+    auto resolved = resolveParams(dev, it->params, error, dropped);
+    ASSERT_TRUE(resolved.has_value()) << error;
+    EXPECT_EQ(std::get<std::string>(resolved->at("OriginOfCondition"))
+                  .rfind("/redfish/v1/Fabrics/HGX_NVLinkFabric_0/Switches/", 0),
+              0u);
+}
+
+// NVSwitch SMA leak detection is off by default; a platform enables it
+TEST(DeviceListsTest, NVSwitchSma_LeakDetectionDisabledByDefault)
+{
+    const auto features = nvswitchSmaFeatures();
+    auto it =
+        std::find_if(features.begin(), features.end(),
+                     [](const Feature& f) { return f.id == "LeakDetection"; });
+    ASSERT_TRUE(it != features.end());
+    EXPECT_FALSE(it->enabled);
+    EXPECT_EQ(std::get<std::string>(it->params.at("ChassisName").value),
+              "Chassis_0");
+    EXPECT_EQ(
+        std::get<std::vector<uint64_t>>(it->params.at("SensorIdMap").value),
+        std::vector<uint64_t>{4});
 }

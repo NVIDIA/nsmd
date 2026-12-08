@@ -25,7 +25,10 @@
 #include "../../common/utils.hpp"
 #include "asyncOperationManager.hpp"
 #include "dBusAsyncUtils.hpp"
+#include "features/associations.hpp"
+#include "globals.hpp"
 #include "nsmAssetIntf.hpp"
+#include "nsmDeviceInventoryFeatures.hpp"
 #if defined(ENABLE_DEBUG_INFO)
 #include "nsmDebugInfo.hpp"
 #endif
@@ -2161,3 +2164,269 @@ std::vector<std::string> nvSwitchInterfaces{
 
 REGISTER_NSM_CREATION_FUNCTION(createNsmSwitchDI, nvSwitchInterfaces)
 } // namespace nsm
+
+namespace nsm::features
+{
+
+namespace
+{
+
+// Legacy InventoryObjPath, with the trailing '/' the switch name is joined on
+std::string switchesObjPath(const dbus::PropertyMap& params)
+{
+    const auto fabricName =
+        param<std::string>(params, "FabricName").value_or("");
+    return (fabricsInventoryBasePath / fabricName / fabricSwitchesSubPath)
+               .string() +
+           "/";
+}
+
+bool flagParam(const dbus::PropertyMap& params, const char* key)
+{
+    return param<bool>(params, key).value_or(false);
+}
+
+} // namespace
+
+requester::Coroutine
+    createNVSwitchFeature([[maybe_unused]] SensorManager& manager,
+                          const DeviceContext& dev,
+                          const dbus::PropertyMap& params)
+{
+    if (!dev.device)
+    {
+        lg2::error("NVSwitch feature of {NAME}: no NsmDevice", "NAME",
+                   dev.name);
+        co_return NSM_ERROR;
+    }
+    auto& bus = utils::DBusHandler::getBus();
+    const std::string type = "NSM_NVSwitch";
+    const auto name = param<std::string>(params, "Name").value_or("");
+    std::string inventoryObjPath = switchesObjPath(params);
+    uuid_t uuid = dev.staticUuid;
+    auto device = dev.device;
+
+    auto nvSwitchIntf =
+        std::make_shared<NsmSwitchDI<NvSwitchIntf>>(name, inventoryObjPath);
+    auto nvSwitchUuid =
+        std::make_shared<NsmSwitchDI<UuidIntf>>(name, inventoryObjPath);
+    nvSwitchUuid->invoke(pdiMethod(uuid), uuid);
+    device->addDeviceSensors(nvSwitchIntf);
+    device->addStaticSensor(nvSwitchUuid);
+
+    if (flagParam(params, "SupportL1PredictionMode"))
+    {
+        createNsmSwitchL1PredictionMode(device, bus, inventoryObjPath, type,
+                                        name);
+    }
+    if (flagParam(params, "SupportPowerCappingMode"))
+    {
+        createNsmSwitchPowerCappingMode(device, bus, inventoryObjPath, type,
+                                        name);
+    }
+    if (flagParam(params, "SupportPowerProfile"))
+    {
+        createNsmSwitchPowerProfile(device, bus, inventoryObjPath, name, type);
+    }
+    if (flagParam(params, "SupportTAVMode"))
+    {
+        createNsmSwitchTAVMode(device, bus, inventoryObjPath, type, name);
+    }
+    if (flagParam(params, "SupportLTXMode"))
+    {
+        createNsmSwitchLTXMode(device, bus, inventoryObjPath, type, name);
+    }
+    if (flagParam(params, "SupportUPhyMode"))
+    {
+        createNsmSwitchUPhyMode(device, bus, inventoryObjPath, type, name);
+    }
+
+#if defined(ENABLE_DEBUG_INFO)
+    auto nvSwitchDebugInfoObject = std::make_shared<NsmDebugInfoObject>(
+        bus, name, inventoryObjPath, type, uuid, DebugDumpType::Network);
+    device->addStaticSensor(nvSwitchDebugInfoObject);
+
+    auto nvSwitchEraseTraceObject = std::make_shared<NsmEraseTraceObject>(
+        bus, name, inventoryObjPath, type, uuid);
+    device->addStaticSensor(nvSwitchEraseTraceObject);
+#endif
+
+    auto nvSwitchResetSensor = std::make_shared<NsmSwitchDIReset>(
+        bus, name, type, inventoryObjPath, device);
+    device->addDeviceSensors(nvSwitchResetSensor);
+
+#if defined(ENABLE_ERROR_INJECTION)
+    createNsmErrorInjectionSensors(manager, device,
+                                   path(inventoryObjPath) / name);
+#endif
+
+    std::string dbusObjPath = inventoryObjPath + name;
+
+    addNvSwitchDeviceConfigurationSensorIfEnabled(
+        flagParam(params, "SupportNvSwitchDeviceConfiguration"), bus, name,
+        dbusObjPath, device);
+
+    auto isolationModeIntf =
+        std::make_shared<SwitchIsolationIntf>(bus, dbusObjPath.c_str());
+    auto isolationModeSensor =
+        std::make_shared<NsmSwitchIsolationMode>(name, type, isolationModeIntf);
+    device->addSensor(isolationModeSensor, false);
+
+    nsm::AsyncSetOperationHandler setIsolationModeHandler = std::bind(
+        &NsmSwitchIsolationMode::setSwitchIsolationMode, isolationModeSensor,
+        std::placeholders::_1, std::placeholders::_2, std::placeholders::_3);
+    AsyncOperationManager::getInstance()
+        ->getDispatcher(dbusObjPath)
+        ->addAsyncSetOperation("com.nvidia.SwitchIsolation", "IsolationMode",
+                               AsyncSetOperationInfo{setIsolationModeHandler,
+                                                     isolationModeSensor,
+                                                     device});
+
+#ifdef NVIDIA_HISTOGRAM
+    createNvSwitchHistogram(device, bus, dbusObjPath, "Power_0",
+                            "NvSwitch_Power_Histogram",
+                            NSM_COMPOSITE_HISTOGRAM_ID_POWER_CONSUMPTION);
+    if (flagParam(params, "SupportPowerCappingMode"))
+    {
+        createNvSwitchHistogram(device, bus, dbusObjPath, "LinkSpeedCapping_0",
+                                "NvSwitch_LinkSpeedCapping_Histogram",
+                                NSM_COMPOSITE_HISTOGRAM_ID_LINK_SPEED_CAPPING);
+    }
+#endif
+    co_return NSM_SUCCESS;
+}
+
+requester::Coroutine
+    createNVSwitchAssociationsFeature([[maybe_unused]] SensorManager& manager,
+                                      const DeviceContext& dev,
+                                      const dbus::PropertyMap& params)
+{
+    if (!dev.device)
+    {
+        lg2::error("NVSwitch associations of {NAME}: no NsmDevice", "NAME",
+                   dev.name);
+        co_return NSM_ERROR;
+    }
+    const auto name = param<std::string>(params, "Name").value_or("");
+    std::vector<utils::Association> associations;
+    addAssociations(associations, params, "ParentChassisAssociationPaths",
+                    "parent_chassis", "all_switches");
+    // The bridge chassis gets bridging_switch back to this switch
+    addAssociation(associations, params, "BridgingSwitchAssociationPath",
+                   "bridged_switch", "bridging_switch");
+    // The fabric gets all_switches back to this switch
+    addAssociations(associations, params, "FabricAssociationPaths", "fabrics",
+                    "all_switches");
+    if (associations.empty())
+    {
+        co_return NSM_SUCCESS;
+    }
+    auto associationsObject =
+        std::make_shared<NsmSwitchDI<AssociationDefinitionsInft>>(
+            name, switchesObjPath(params));
+    associationsObject->invoke(pdiMethod(associations),
+                               utils::getAssociations(associations));
+    dev.device->addStaticSensor(associationsObject);
+    co_return NSM_SUCCESS;
+}
+
+requester::Coroutine
+    createNVSwitchAssetFeature([[maybe_unused]] SensorManager& manager,
+                               const DeviceContext& dev,
+                               const dbus::PropertyMap& params)
+{
+    if (!dev.device)
+    {
+        lg2::error("NVSwitch asset of {NAME}: no NsmDevice", "NAME", dev.name);
+        co_return NSM_ERROR;
+    }
+    const auto name = param<std::string>(params, "Name").value_or("");
+    auto device = dev.device;
+
+    auto nvSwitchChassisAttributes =
+        std::make_shared<NsmSwitchDI<NsmAssetIntf>>(name,
+                                                    switchesObjPath(params));
+    std::string manufacturer = MANUFACTURER_NVIDIA;
+    nvSwitchChassisAttributes->invoke(pdiMethod(manufacturer), manufacturer);
+
+    markAssetPropertiesNotSupported(*nvSwitchChassisAttributes,
+                                    {FRU_PART_NUMBER, SERIAL_NUMBER});
+
+    const auto modelProperty = getModelInventoryProperty(
+        device->getDeviceType(), device->getDeviceRole());
+    device->addStaticSensor(
+        std::make_shared<NsmInventoryProperty<NsmAssetIntf>>(
+            *nvSwitchChassisAttributes, modelProperty));
+    co_return NSM_SUCCESS;
+}
+
+namespace
+{
+// Association objects of the shared fabric manager objects, by path; they
+// live as long as the aggregate fabric manager state singleton
+std::unordered_map<std::string, std::shared_ptr<AssociationDefinitionsInft>>
+    managerAssociations;
+} // namespace
+
+requester::Coroutine
+    createFabricManagerFeature([[maybe_unused]] SensorManager& manager,
+                               const DeviceContext& dev,
+                               const dbus::PropertyMap& params)
+{
+    if (!dev.device)
+    {
+        lg2::error("FabricManager feature of {NAME}: no NsmDevice", "NAME",
+                   dev.name);
+        co_return NSM_ERROR;
+    }
+    auto& bus = utils::DBusHandler::getBus();
+    const std::string type = "NSM_FabricManager";
+    const auto switchName =
+        param<std::string>(params, "SwitchName").value_or("");
+    std::string inventoryObjPath = switchesObjPath(params);
+    std::string inventoryObjPathFM =
+        (inventorySystemBasePath / "managers" /
+         param<std::string>(params, "Name").value_or(""))
+            .string();
+    std::string description =
+        param<std::string>(params, "Description").value_or("");
+
+    auto fabricMgrState = std::make_shared<NsmFabricManagerState>(
+        switchName, type, inventoryObjPath, inventoryObjPathFM, bus,
+        description);
+    dev.device->addSensor(fabricMgrState, false, false);
+
+    auto event = std::make_shared<NsmFabricManagerStateEvent>(
+        switchName, type, fabricMgrState->getFabricManagerIntf(),
+        fabricMgrState->getOperaStatusIntf(),
+        fabricMgrState->getAggregateFabricManagerState());
+    dev.device->addDeviceEvent(event, NSM_TYPE_NETWORK_PORT,
+                               NSM_FABRIC_MANAGER_STATE_EVENT);
+
+    // The manager object is shared by every NVSwitch, like the aggregate
+    // state above, so its associations are published once per path
+    std::vector<utils::Association> associations;
+    addAssociations(associations, params, "FabricAssociationPaths", "fabric",
+                    "fabric_manager");
+    auto published = managerAssociations.find(inventoryObjPathFM);
+    if (published != managerAssociations.end())
+    {
+        if (published->second->associations() !=
+            utils::getAssociations(associations))
+        {
+            lg2::warning(
+                "FabricManager {PATH} of {SWITCH}: associations already published by another switch, ignoring these",
+                "PATH", inventoryObjPathFM, "SWITCH", switchName);
+        }
+    }
+    else if (!associations.empty())
+    {
+        auto associationsIntf = std::make_shared<AssociationDefinitionsInft>(
+            bus, inventoryObjPathFM.c_str());
+        associationsIntf->associations(utils::getAssociations(associations));
+        managerAssociations.emplace(inventoryObjPathFM, associationsIntf);
+    }
+    co_return NSM_SUCCESS;
+}
+
+} // namespace nsm::features

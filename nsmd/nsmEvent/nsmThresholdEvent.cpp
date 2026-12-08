@@ -167,7 +167,9 @@ requester::Coroutine
         param<std::string>(params, "Name").value_or(""));
     const std::string type = "NSM_Event_Threshold";
 
-    info.originOfCondition = (redfishChassisBasePath / dev.name).string();
+    info.originOfCondition =
+        param<std::string>(params, "OriginOfCondition")
+            .value_or((redfishChassisBasePath / dev.name).string());
     info.messageId = param<std::string>(params, "MessageId").value_or("");
     info.loggingNamespace = utils::makeDBusNameValid(
         param<std::string>(params, "LoggingNamespace").value_or(""));

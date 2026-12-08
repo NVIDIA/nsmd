@@ -145,6 +145,86 @@ TEST_F(NsmNVSwitchChassisFactoryTest,
     EXPECT_EQ(cx8Dev->staticSensors.size(), before + 11);
 }
 
+TEST_F(NsmNVSwitchChassisFactoryTest, EmptyLocationContextLeftOut)
+{
+    // EM publishes "" for a LocationContext the topology does not set: only
+    // the 7 base objects, no LocationContext interface
+    const size_t before = cx8Dev->staticSensors.size();
+    auto rc = createAttributes({{"LocationContext", std::string("")}});
+    EXPECT_EQ(rc.data(), NSM_SW_SUCCESS);
+    EXPECT_EQ(cx8Dev->staticSensors.size(), before + 7);
+}
+
+TEST_F(NsmNVSwitchChassisFactoryTest, LocationContextKept)
+{
+    const size_t before = cx8Dev->staticSensors.size();
+    auto rc =
+        createAttributes({{"LocationContext", std::string("Chassis_0/Bay")}});
+    EXPECT_EQ(rc.data(), NSM_SW_SUCCESS);
+    EXPECT_EQ(cx8Dev->staticSensors.size(), before + 8);
+}
+
+TEST_F(NsmNVSwitchChassisFactoryTest, ReplaceableDisabledLeftOut)
+{
+    // ReplaceableEnabled false: no Decorator.Replaceable
+    const size_t before = cx8Dev->staticSensors.size();
+    auto rc = createAttributes(
+        {{"FieldReplaceable", false}, {"ReplaceableEnabled", false}});
+    EXPECT_EQ(rc.data(), NSM_SW_SUCCESS);
+    EXPECT_EQ(cx8Dev->staticSensors.size(), before + 7);
+}
+
+TEST_F(NsmNVSwitchChassisFactoryTest, ReplaceableEnabledKept)
+{
+    const size_t before = cx8Dev->staticSensors.size();
+    auto rc = createAttributes(
+        {{"FieldReplaceable", false}, {"ReplaceableEnabled", true}});
+    EXPECT_EQ(rc.data(), NSM_SW_SUCCESS);
+    EXPECT_EQ(cx8Dev->staticSensors.size(), before + 8);
+}
+
+// The NVSwitch entry points share the code above and differ only in the base
+// type they give every object they create
+TEST_F(NsmNVSwitchChassisFactoryTest, NVSwitchWrappers_UseNVSwitchBaseTypes)
+{
+    nsm::features::DeviceContext dev;
+    dev.name = "HGX_NVSwitch_WrapperTest";
+    dev.kind = "nvswitch";
+    dev.staticUuid = cx8Uuid;
+    dev.platformPrefix = "HGX_";
+    dev.device = cx8Dev;
+
+    auto expectNewTypes = [&](auto create, dbus::PropertyMap params,
+                              const std::string& type) {
+        SCOPED_TRACE(type);
+        const size_t before = cx8Dev->deviceSensors.size();
+        auto rc = create(mockManager, dev, params);
+        EXPECT_EQ(rc.data(), NSM_SW_SUCCESS);
+        ASSERT_GT(cx8Dev->deviceSensors.size(), before);
+        for (size_t i = before; i < cx8Dev->deviceSensors.size(); ++i)
+        {
+            EXPECT_EQ(cx8Dev->deviceSensors[i]->getType(), type);
+        }
+    };
+
+    expectNewTypes(nsm::features::createNVSwitchChassisFeature,
+                   {{"Name", dev.name}}, "NSM_NVSwitch_Chassis");
+    expectNewTypes(nsm::features::createNVSwitchChassisAttributesFeature,
+                   {{"Name", dev.name}}, "NSM_NVSwitch_Chassis");
+    expectNewTypes(nsm::features::createNVSwitchChassisAssemblyFeature,
+                   {{"Name", std::string("NVSwitch Board Assembly")}},
+                   "NSM_NVSwitch_ChassisAssembly");
+}
+
+TEST_F(NsmNVSwitchChassisFactoryTest, ReplaceableEnabledByDefault)
+{
+    // No ReplaceableEnabled: Decorator.Replaceable is kept, as before
+    const size_t before = cx8Dev->staticSensors.size();
+    auto rc = createAttributes({{"FieldReplaceable", false}});
+    EXPECT_EQ(rc.data(), NSM_SW_SUCCESS);
+    EXPECT_EQ(cx8Dev->staticSensors.size(), before + 8);
+}
+
 // Test AssetTagIntf template instantiation directly
 TEST_F(NsmNVSwitchChassisFactoryTest,
        AssetTagIntf_Construction_CreatesValidObject)

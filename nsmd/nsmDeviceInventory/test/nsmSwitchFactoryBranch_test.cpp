@@ -38,6 +38,8 @@ using namespace ::testing;
 #include "device-configuration.h"
 #include "network-ports.h"
 
+#include "features/devices/nvswitch.hpp"
+#include "nsmDeviceInventory/nsmDeviceInventoryFeatures.hpp"
 #include "nsmDeviceInventory/nsmSwitch.hpp"
 
 #undef private
@@ -1628,4 +1630,148 @@ TEST_F(NsmSwitchFactoryBranchTest, TAVMode_HandleResponse_BadLength)
 
     rc = sensor.handleResponseMsg(response, responseMsg.size());
     EXPECT_EQ(rc, NSM_SW_ERROR_LENGTH);
+}
+
+// ============================================================================
+// NVSwitchAssociations feature: the switch gets fabrics/all_switches to the
+// fabric it is on, next to parent_chassis and bridged_switch
+// ============================================================================
+
+namespace
+{
+features::DeviceContext makeSwitchDev(std::shared_ptr<NsmDevice> device)
+{
+    features::DeviceContext dev;
+    dev.name = "HGX_NVSwitch_0";
+    dev.kind = "nvswitch";
+    dev.platformPrefix = "HGX_";
+    dev.device = std::move(device);
+    return dev;
+}
+
+dbus::PropertyMap switchAssociationParams()
+{
+    return {{"Name", std::string("NVSwitch_0")},
+            {"FabricName", std::string("HGX_NVLinkFabric_0")},
+            {"ParentChassisAssociationPaths",
+             std::vector<std::string>{"chassis/HGX_NVSwitch_0"}},
+            {"BridgingSwitchAssociationPath",
+             std::string("chassis/HGX_NVSwitch_SMA_0")}};
+}
+
+std::vector<utils::Association>
+    switchAssociations(const std::shared_ptr<MockNsmDevice>& device)
+{
+    for (const auto& sensor : device->staticSensors)
+    {
+        auto object = std::dynamic_pointer_cast<
+            NsmInterfaceProvider<AssociationDefinitionsInft>>(sensor);
+        if (object)
+        {
+            std::vector<utils::Association> out;
+            for (const auto& [forward, backward, target] :
+                 object->invoke(pdiMethod(associations)))
+            {
+                out.push_back({forward, backward, target});
+            }
+            return out;
+        }
+    }
+    return {};
+}
+} // namespace
+
+TEST_F(NsmSwitchFactoryBranchTest, NVSwitchAssociations_FabricLinked)
+{
+    auto params = switchAssociationParams();
+    params["FabricAssociationPaths"] =
+        std::vector<std::string>{"fabrics/HGX_NVLinkFabric_0"};
+
+    auto rc = features::createNVSwitchAssociationsFeature(
+        mockManager, makeSwitchDev(nvswitch), params);
+    EXPECT_EQ(rc.data(), NSM_SUCCESS);
+
+    auto associations = switchAssociations(nvswitch);
+    ASSERT_EQ(associations.size(), 3u);
+    EXPECT_EQ(associations[2].forward, "fabrics");
+    EXPECT_EQ(associations[2].backward, "all_switches");
+    EXPECT_EQ(associations[2].absolutePath,
+              "/xyz/openbmc_project/inventory/system/fabrics/"
+              "HGX_NVLinkFabric_0");
+}
+
+TEST_F(NsmSwitchFactoryBranchTest, NVSwitchAssociations_EmptyFabricLeftOut)
+{
+    auto params = switchAssociationParams();
+    params["FabricAssociationPaths"] = std::vector<std::string>{""};
+
+    auto rc = features::createNVSwitchAssociationsFeature(
+        mockManager, makeSwitchDev(nvswitch), params);
+    EXPECT_EQ(rc.data(), NSM_SUCCESS);
+
+    auto associations = switchAssociations(nvswitch);
+    ASSERT_EQ(associations.size(), 2u);
+    for (const auto& association : associations)
+    {
+        EXPECT_NE(association.forward, "fabrics");
+    }
+}
+
+// The device list derives the fabric target from the FabricName variable
+TEST(NVSwitchFeatureList, AssociationsLinkFabricFromFabricName)
+{
+    auto features = features::nvswitchFeatures();
+    auto it = std::ranges::find_if(features, [](const auto& feature) {
+        return feature.id == "NVSwitchAssociations";
+    });
+    ASSERT_NE(it, features.end());
+    auto param = it->params.find("FabricAssociationPaths");
+    ASSERT_NE(param, it->params.end());
+    EXPECT_TRUE(param->second.var.empty());
+    EXPECT_EQ(std::get<std::vector<std::string>>(param->second.value),
+              std::vector<std::string>{"fabrics/{FabricName}"});
+}
+
+// The fabric manager links to the fabric it manages from FabricName
+TEST(NVSwitchFeatureList, FabricManagerLinksFabricFromFabricName)
+{
+    auto features = features::nvswitchFeatures();
+    auto it = std::ranges::find_if(features, [](const auto& feature) {
+        return feature.id == "FabricManager";
+    });
+    ASSERT_NE(it, features.end());
+    auto param = it->params.find("FabricAssociationPaths");
+    ASSERT_NE(param, it->params.end());
+    EXPECT_EQ(std::get<std::vector<std::string>>(param->second.value),
+              std::vector<std::string>{"fabrics/{FabricName}"});
+}
+
+// Every NVSwitch runs the feature on the same manager object; the first one
+// publishes manager/fabric, later ones (same or different fabric) must not
+// register a second association interface on that object
+TEST_F(NsmSwitchFactoryBranchTest, FabricManager_TwoSwitchesShareManager)
+{
+    dbus::PropertyMap params{
+        {"Name", std::string("HGX_FabricManager_AssocTest")},
+        {"SwitchName", std::string("NVSwitch_0")},
+        {"FabricName", std::string("HGX_NVLinkFabric_0")},
+        {"FabricAssociationPaths",
+         std::vector<std::string>{"fabrics/HGX_NVLinkFabric_0"}},
+        {"Description", std::string("FM")}};
+
+    auto rc = features::createFabricManagerFeature(
+        mockManager, makeSwitchDev(nvswitch), params);
+    EXPECT_EQ(rc.data(), NSM_SUCCESS);
+
+    params["SwitchName"] = std::string("NVSwitch_1");
+    EXPECT_NO_THROW(rc = features::createFabricManagerFeature(
+                        mockManager, makeSwitchDev(nvswitch), params));
+    EXPECT_EQ(rc.data(), NSM_SUCCESS);
+
+    params["SwitchName"] = std::string("NVSwitch_2");
+    params["FabricAssociationPaths"] =
+        std::vector<std::string>{"fabrics/Other_Fabric"};
+    EXPECT_NO_THROW(rc = features::createFabricManagerFeature(
+                        mockManager, makeSwitchDev(nvswitch), params));
+    EXPECT_EQ(rc.data(), NSM_SUCCESS);
 }

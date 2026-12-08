@@ -45,12 +45,24 @@ requester::Coroutine
 requester::Coroutine createNVLinkMgmtNicChassisAttributesFeature(
     SensorManager& manager, const DeviceContext& dev,
     const dbus::PropertyMap& params);
+requester::Coroutine
+    createNVSwitchChassisFeature(SensorManager& manager,
+                                 const DeviceContext& dev,
+                                 const dbus::PropertyMap& params);
+requester::Coroutine
+    createNVSwitchChassisAttributesFeature(SensorManager& manager,
+                                           const DeviceContext& dev,
+                                           const dbus::PropertyMap& params);
 
 // nsmNVSwitchAndNVMgmtNICChassisAssembly.cpp
 requester::Coroutine
     createNVLinkMgmtNicChassisAssemblyFeature(SensorManager& manager,
                                               const DeviceContext& dev,
                                               const dbus::PropertyMap& params);
+requester::Coroutine
+    createNVSwitchChassisAssemblyFeature(SensorManager& manager,
+                                         const DeviceContext& dev,
+                                         const dbus::PropertyMap& params);
 
 // nsmChassisAssembly.cpp
 requester::Coroutine

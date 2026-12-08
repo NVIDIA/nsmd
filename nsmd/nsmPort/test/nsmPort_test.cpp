@@ -3303,6 +3303,62 @@ TEST_F(NsmPortSensorCreateTestFixture, createPortSensor_UnknownDeviceType)
     EXPECT_FALSE(result.exception());
 }
 
+// LogicalPortNumberMap sets the NSM port number of each port
+TEST_F(NsmPortSensorCreateTestFixture, createPortSensor_LogicalPortNumberMap)
+{
+    using namespace nsm;
+
+    dbus::PropertyMap properties = {
+        {"Name", std::string("InterswitchPortMap")},
+        {"Count", uint64_t(2)},
+        {"ParentObjPath",
+         std::string("/xyz/openbmc_project/inventory/system/switch_map")},
+        {"Priority", false},
+        {"LogicalPortNumberMap", std::vector<uint64_t>{73, 74}},
+    };
+
+    auto result = createNVLink(gpuUuid, NSM_DEV_ID_SWITCH, properties);
+    runUntilDone(result);
+
+    auto& portMap = mockManager.deviceToPortMap[gpu];
+    EXPECT_EQ(portMap[73], "InterswitchPortMap_0");
+    EXPECT_EQ(portMap[74], "InterswitchPortMap_1");
+}
+
+// A LogicalPortNumberMap of the wrong size, or with 0 or a number above 255,
+// is ignored: numbers fall back to i + 1. Each case uses its own port paths,
+// since the ports of the earlier cases stay on the bus
+TEST_F(NsmPortSensorCreateTestFixture,
+       createPortSensor_LogicalPortNumberMapInvalid)
+{
+    using namespace nsm;
+
+    const std::vector<std::vector<uint64_t>> invalidMaps = {
+        {73}, {0, 74}, {73, 300}};
+    for (size_t n = 0; n < invalidMaps.size(); ++n)
+    {
+        mockManager.deviceToPortMap.clear();
+        const auto name = "InterswitchPortBad" + std::to_string(n);
+        dbus::PropertyMap properties = {
+            {"Name", name},
+            {"Count", uint64_t(2)},
+            {"ParentObjPath",
+             "/xyz/openbmc_project/inventory/system/switch_bad" +
+                 std::to_string(n)},
+            {"Priority", false},
+            {"LogicalPortNumberMap", invalidMaps[n]},
+        };
+
+        auto result = createNVLink(gpuUuid, NSM_DEV_ID_SWITCH, properties);
+        runUntilDone(result);
+        EXPECT_FALSE(result.exception());
+
+        auto& portMap = mockManager.deviceToPortMap[gpu];
+        EXPECT_EQ(portMap[1], name + "_0");
+        EXPECT_EQ(portMap[2], name + "_1");
+    }
+}
+
 // coGetTopologyData body (lines 61-112) covered by populating serviceMap with
 // a NVLinkTopology interface entry; also covers deviceTopologies match path
 // (lines 1779-1782 in factory).
