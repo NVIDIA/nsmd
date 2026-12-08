@@ -35,6 +35,11 @@ const path boardInventoryBasePath =
     "/xyz/openbmc_project/inventory/system/board";
 const path totalGpuPowerSensorPath =
     "/xyz/openbmc_project/sensors/power/HGX_Chassis_0_TotalGPU_Power_0";
+const path sensorsBasePath = "/xyz/openbmc_project/sensors";
+const path powerSuppliesInventoryBasePath =
+    "/xyz/openbmc_project/inventory/system/PowerSubsystem/PowerSupplies";
+const path controlBasePath = "/xyz/openbmc_project/control";
+const path totalGpuPowerControlPath = controlBasePath / "TotalGPU_Power_0";
 const path fabricsInventoryBasePath =
     "/xyz/openbmc_project/inventory/system/fabrics";
 const path networkAdaptersSubPath = "NetworkAdapters";

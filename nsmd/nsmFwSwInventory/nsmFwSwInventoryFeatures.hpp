@@ -30,4 +30,10 @@ requester::Coroutine
                                 const DeviceContext& dev,
                                 const dbus::PropertyMap& params);
 
+// NVLinkManagementNICSWInventory.cpp
+requester::Coroutine
+    createNVLinkManagementSWInventoryFeature(SensorManager& manager,
+                                             const DeviceContext& dev,
+                                             const dbus::PropertyMap& params);
+
 } // namespace nsm::features

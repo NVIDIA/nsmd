@@ -569,6 +569,40 @@ TEST_F(NsmChassisTest, goodTestCreateFieldReplaceableFalse)
     EXPECT_FALSE(replaceable[0]->invoke(pdiMethod(fieldReplaceable)));
 }
 
+TEST_F(NsmChassisTest, goodTestReplaceableDisabledLeftOut)
+{
+    // ReplaceableEnabled false: no Decorator.Replaceable, so neither
+    // Replaceable nor HotPluggable
+    auto rc = createAttributes(
+        gpu, {{"FieldReplaceable", false}, {"ReplaceableEnabled", false}});
+    EXPECT_EQ(rc.data(), NSM_SUCCESS);
+
+    EXPECT_TRUE(find<NsmInterfaceProvider<ReplaceableIntf>>(gpu->staticSensors)
+                    .empty());
+}
+
+TEST_F(NsmChassisTest, goodTestReplaceableEnabledKept)
+{
+    auto rc = createAttributes(
+        gpu, {{"FieldReplaceable", false}, {"ReplaceableEnabled", true}});
+    EXPECT_EQ(rc.data(), NSM_SUCCESS);
+
+    EXPECT_EQ(
+        1,
+        find<NsmInterfaceProvider<ReplaceableIntf>>(gpu->staticSensors).size());
+}
+
+TEST_F(NsmChassisTest, goodTestEmptyLocationContextLeftOut)
+{
+    // EM publishes "" for a LocationContext the topology does not set
+    auto rc = createAttributes(gpu, {{"LocationContext", ""s}});
+    EXPECT_EQ(rc.data(), NSM_SUCCESS);
+
+    EXPECT_TRUE(
+        find<NsmInterfaceProvider<LocationContextIntf>>(gpu->staticSensors)
+            .empty());
+}
+
 TEST_F(NsmChassisTest, goodTestEmptyLocationCodeLeftOut)
 {
     // EM publishes "" for a LocationCode variable the topology does not set

@@ -21,6 +21,7 @@
 
 #include "common/globals.hpp"
 #include "devices/baseboard.hpp"
+#include "devices/baseboard_sma.hpp"
 #include "devices/bluefield.hpp"
 #include "devices/bluefield_sma.hpp"
 #include "devices/bmc_erot.hpp"
@@ -35,8 +36,11 @@
 #include "devices/gpu_sxm.hpp"
 #include "devices/hmc_erot.hpp"
 #include "devices/hmc_hpm_sma.hpp"
+#include "devices/nvlink_mgmt_nic.hpp"
 #include "devices/nvswitch.hpp"
 #include "devices/nvswitch_sma.hpp"
+#include "devices/storage_backplane_sma.hpp"
+#include "devices/sxm_sma.hpp"
 #include "featureDriver.hpp"
 #include "overrides/overrideApply.hpp"
 #include "sensorManager.hpp"
@@ -82,16 +86,20 @@ const std::unordered_map<std::string_view, KindInfo> deviceKinds = {
      {cxNicFeatures, NSM_DEV_ID_PCIE_BRIDGE, NSM_PCIE_BRIDGE_DEV_ROLE_CX_NIC}},
     {"cx9_io",
      {cxIoFeatures, NSM_DEV_ID_PCIE_BRIDGE, NSM_PCIE_BRIDGE_DEV_ROLE_CX9_IO}},
+    {"nvlink_mgmt_nic",
+     {nvlinkMgmtNicFeatures, NSM_DEV_ID_PCIE_BRIDGE,
+      NSM_PCIE_BRIDGE_DEV_ROLE_CX9}},
     {"bluefield_sma",
      {bluefieldSmaFeatures, NSM_DEV_ID_MCTP_BRIDGE,
       NSM_MCTP_BRIDGE_DEV_ROLE_BAY_C_SMA}},
     {"cx_sma",
      {cxSmaFeatures, NSM_DEV_ID_MCTP_BRIDGE, NSM_MCTP_BRIDGE_DEV_ROLE_CX_SMA}},
-    {"gpu_sxm",
-     {gpuSxmFeatures, NSM_DEV_ID_MCTP_BRIDGE,
-      NSM_MCTP_BRIDGE_DEV_ROLE_SXM_SMA}},
+    {"gpu_sxm", {gpuSxmFeatures, NSM_DEV_ID_GPU, NSM_DEV_ROLE_RESERVED}},
     {"gpu_sma",
      {gpuSmaFeatures, NSM_DEV_ID_MCTP_BRIDGE,
+      NSM_MCTP_BRIDGE_DEV_ROLE_SXM_SMA}},
+    {"sxm_sma",
+     {sxmSmaFeatures, NSM_DEV_ID_MCTP_BRIDGE,
       NSM_MCTP_BRIDGE_DEV_ROLE_SXM_SMA}},
     {"nvswitch_sma",
      {nvswitchSmaFeatures, NSM_DEV_ID_MCTP_BRIDGE,
@@ -102,6 +110,12 @@ const std::unordered_map<std::string_view, KindInfo> deviceKinds = {
     {"bmc_hpm_sma",
      {bmcHpmSmaFeatures, NSM_DEV_ID_MCTP_BRIDGE,
       NSM_MCTP_BRIDGE_DEV_ROLE_HPM_SMA}},
+    {"baseboard_sma",
+     {baseboardSmaFeatures, NSM_DEV_ID_MCTP_BRIDGE,
+      NSM_MCTP_BRIDGE_DEV_ROLE_HPM_SMA}},
+    {"storage_backplane_sma",
+     {storageBackplaneSmaFeatures, NSM_DEV_ID_MCTP_BRIDGE,
+      NSM_DEV_ROLE_RESERVED}},
     {"hmc_erot", {hmcErotFeatures, NSM_DEV_ID_EROT, NSM_DEV_ROLE_RESERVED}},
     {"bmc_erot", {bmcErotFeatures, NSM_DEV_ID_EROT, NSM_DEV_ROLE_RESERVED}},
 };

@@ -17,6 +17,8 @@
 
 #include "nsmPowerSubSystem.hpp"
 
+#include "features/associations.hpp"
+#include "nsmChassisFeatures.hpp"
 #include "sensorManager.hpp"
 
 #include <phosphor-logging/lg2.hpp>
@@ -113,3 +115,42 @@ requester::Coroutine createPowerSubSystem(SensorManager& manager,
 REGISTER_NSM_CREATION_FUNCTION(
     createPowerSubSystem, "xyz.openbmc_project.Configuration.NSM_PowerSupply")
 } // namespace nsm
+
+namespace nsm::features
+{
+
+requester::Coroutine
+    createPowerSupplyFeature([[maybe_unused]] SensorManager& manager,
+                             const DeviceContext& dev,
+                             const dbus::PropertyMap& params)
+{
+    if (!dev.device)
+    {
+        lg2::error("Power supply of {NAME}: no NsmDevice", "NAME", dev.name);
+        co_return NSM_ERROR;
+    }
+
+    auto name = std::get<std::string>(params.at("Name"));
+    auto powerSupplyType =
+        param<std::string>(params, "PowerSupplyType").value_or("");
+
+    std::vector<utils::Association> associations;
+    // The powered chassis gets powered_by back to this power supply
+    addAssociations(associations, params, "PoweredChassisAssociationPaths",
+                    "powering", "powered_by");
+
+    // Sensors of this power supply, relative to sensorsBasePath
+    addAssociations(associations, params, "SensorAssociationPaths",
+                    "all_sensors", "power_supply", sensorsBasePath);
+
+    std::string type = "NSM_PowerSupply";
+    auto path = (powerSuppliesInventoryBasePath / name).string();
+
+    dev.device->addDeviceSensors(std::make_shared<NsmPowerPowerSupply>(
+        utils::DBusHandler::getBus(), name, associations, type, path,
+        powerSupplyType));
+
+    co_return NSM_SUCCESS;
+}
+
+} // namespace nsm::features

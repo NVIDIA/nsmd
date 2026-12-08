@@ -18,7 +18,9 @@
 #include "NVLinkManagementNICSWInventory.hpp"
 
 #include "dBusAsyncUtils.hpp"
+#include "features/associations.hpp"
 #include "nsmAssetIntf.hpp"
+#include "nsmFwSwInventoryFeatures.hpp"
 
 #include <phosphor-logging/lg2.hpp>
 
@@ -177,5 +179,45 @@ requester::Coroutine
 REGISTER_NSM_CREATION_FUNCTION(
     createNsmNVLinkManagerDriverSensor,
     "xyz.openbmc_project.Configuration.NSM_NVLinkManagementSWInventory")
+
+namespace features
+{
+
+requester::Coroutine createNVLinkManagementSWInventoryFeature(
+    [[maybe_unused]] SensorManager& manager, const DeviceContext& dev,
+    const dbus::PropertyMap& params)
+{
+    if (!dev.device)
+    {
+        lg2::error(
+            "NVLinkManagementSWInventory feature of {NAME}: no NsmDevice",
+            "NAME", dev.name);
+        co_return NSM_ERROR;
+    }
+
+    auto name = param<std::string>(params, "Name").value_or("");
+
+    std::vector<utils::Association> associations{};
+    addAssociations(associations, params, "InventoryAssociationPaths",
+                    "inventory", "software");
+
+    if (param<bool>(params, "SoftwareVersionAssociationsEnabled")
+            .value_or(false))
+    {
+        associations.push_back({"software_version", "updateable",
+                                firmwareInventoryBasePath.string()});
+    }
+
+    auto sensor = std::make_shared<NsmSWInventoryDriverVersionAndStatus>(
+        utils::DBusHandler::getBus(), name, associations,
+        "NSM_NVLinkManagementSWInventory",
+        param<std::string>(params, "Manufacturer").value_or(""));
+    dev.device->addSensor(sensor,
+                          param<bool>(params, "Priority").value_or(false));
+
+    co_return NSM_SUCCESS;
+}
+
+} // namespace features
 
 } // namespace nsm

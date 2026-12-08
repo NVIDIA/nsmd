@@ -37,6 +37,7 @@ tests = [
     'nsmRetimerPortBranch4_test',
     'nsmPortBranch7_test',
     'nsmGpuPciePortFeature_test',
+    'nsmPCIePortFeature_test',
 ]
 
 foreach t : tests

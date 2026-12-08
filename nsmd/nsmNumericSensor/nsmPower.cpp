@@ -21,6 +21,7 @@
 
 #include "platform-environmental.h"
 
+#include "features/associations.hpp"
 #include "globals.hpp"
 #include "nsmDevice.hpp"
 #include "nsmNumericSensorFactory.hpp"
@@ -177,6 +178,19 @@ requester::Coroutine createPowerFeature([[maybe_unused]] SensorManager& manager,
     auto& info = *featureInfo;
     auto& bus = utils::DBusHandler::getBus();
 
+    // Composite sensors this reading adds to, relative to sensorsBasePath
+    std::vector<std::string> compositeSensors;
+    for (const auto& relative :
+         arrayParam<std::string>(params, "CompositeSensorPaths"))
+    {
+        if (auto target = associationTarget(relative, sensorsBasePath))
+        {
+            compositeSensors.push_back(*target);
+            info.associations.push_back(
+                {"total_power", "all_sensors", *target});
+        }
+    }
+
     auto sensor = std::make_shared<NsmPower>(
         bus, info.name, info.type, info.sensorId,
         param<uint64_t>(params, "AveragingInterval").value_or(0),
@@ -191,6 +205,14 @@ requester::Coroutine createPowerFeature([[maybe_unused]] SensorManager& manager,
                 info.name, info.type,
                 std::vector<std::string>{totalGpuPowerSensorPath.string()}));
     }
+
+    if (!compositeSensors.empty())
+    {
+        sensor->getSensorValueObject()->append(
+            std::make_unique<NsmNumericSensorCompositeChildValue>(
+                info.name, info.type, compositeSensors));
+    }
+
     lg2::info("Created NSM Sensor : UUID={UUID}, Name={NAME}, Type={TYPE}",
               "UUID", dev.staticUuid, "NAME", info.name, "TYPE", info.type);
 

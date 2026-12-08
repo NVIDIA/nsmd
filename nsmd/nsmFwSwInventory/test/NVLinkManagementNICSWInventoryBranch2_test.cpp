@@ -44,6 +44,8 @@ using namespace ::testing;
 #undef private
 #undef protected
 
+#include "nsmFwSwInventoryFeatures.hpp"
+
 namespace nsm
 {
 requester::Coroutine
@@ -346,4 +348,90 @@ TEST_F(NVLinkMgmtNICSWBranch2Test, HandleResp_DecodeFail)
 
     auto cc = sensor.handleResponseMsg(msg, buf.size());
     EXPECT_NE(cc, NSM_SUCCESS);
+}
+
+// ============================================================================
+// createNVLinkManagementSWInventoryFeature
+// ============================================================================
+
+TEST_F(NVLinkMgmtNICSWBranch2Test, Feature_AllParams_SensorCreated)
+{
+    features::DeviceContext dev;
+    dev.name = "NVLinkMgmtNIC_0";
+    dev.kind = "nvlink_mgmt_nic";
+    dev.staticUuid = gpuUuid;
+    dev.device = gpu;
+    dbus::PropertyMap params{
+        {"Name", std::string("NVLink_Br2_Feature_All")},
+        {"Manufacturer", std::string("NVIDIA")},
+        {"InventoryAssociationPaths",
+         std::vector<std::string>{
+             "chassis/HGX_NVLinkMgmtNIC_0/NetworkAdapters/NIC_0", ""}},
+        {"SoftwareVersionAssociationsEnabled", true},
+        {"Priority", true}};
+
+    const size_t before = gpu->deviceSensors.size();
+    auto rc = features::createNVLinkManagementSWInventoryFeature(mockManager,
+                                                                 dev, params);
+    EXPECT_FALSE(rc.exception());
+    EXPECT_EQ(rc.data(), NSM_SUCCESS);
+    ASSERT_EQ(gpu->deviceSensors.size(), before + 1);
+
+    auto sensor =
+        std::dynamic_pointer_cast<NsmSWInventoryDriverVersionAndStatus>(
+            gpu->deviceSensors.back());
+    ASSERT_NE(sensor, nullptr);
+    EXPECT_EQ(sensor->getName(), "NVLink_Br2_Feature_All");
+    EXPECT_EQ(sensor->getType(), "NSM_NVLinkManagementSWInventory");
+    EXPECT_EQ(sensor->asset_->manufacturer(), "NVIDIA");
+
+    auto assocs = sensor->associationDef_->associations();
+    ASSERT_EQ(assocs.size(), 2u);
+    EXPECT_EQ(std::get<0>(assocs[0]), "inventory");
+    EXPECT_EQ(std::get<1>(assocs[0]), "software");
+    EXPECT_EQ(std::get<2>(assocs[0]),
+              "/xyz/openbmc_project/inventory/system/chassis/"
+              "HGX_NVLinkMgmtNIC_0/NetworkAdapters/NIC_0");
+    EXPECT_EQ(std::get<0>(assocs[1]), "software_version");
+    EXPECT_EQ(std::get<1>(assocs[1]), "updateable");
+    EXPECT_EQ(std::get<2>(assocs[1]), "/xyz/openbmc_project/software");
+}
+
+TEST_F(NVLinkMgmtNICSWBranch2Test, Feature_MinimalParams_NoAssociations)
+{
+    features::DeviceContext dev;
+    dev.name = "NVLinkMgmtNIC_0";
+    dev.kind = "nvlink_mgmt_nic";
+    dev.staticUuid = gpuUuid;
+    dev.device = gpu;
+    dbus::PropertyMap params{{"Name", std::string("NVLink_Br2_Feature_Min")}};
+
+    const size_t before = gpu->deviceSensors.size();
+    auto rc = features::createNVLinkManagementSWInventoryFeature(mockManager,
+                                                                 dev, params);
+    EXPECT_FALSE(rc.exception());
+    EXPECT_EQ(rc.data(), NSM_SUCCESS);
+    ASSERT_EQ(gpu->deviceSensors.size(), before + 1);
+
+    auto sensor =
+        std::dynamic_pointer_cast<NsmSWInventoryDriverVersionAndStatus>(
+            gpu->deviceSensors.back());
+    ASSERT_NE(sensor, nullptr);
+    EXPECT_EQ(sensor->asset_->manufacturer(), "");
+    EXPECT_TRUE(sensor->associationDef_->associations().empty());
+}
+
+TEST_F(NVLinkMgmtNICSWBranch2Test, Feature_NoDevice_ReturnsError)
+{
+    features::DeviceContext dev;
+    dev.name = "NVLinkMgmtNIC_0";
+    dev.staticUuid = gpuUuid;
+    dbus::PropertyMap params{{"Name", std::string("NVLink_Br2_Feature_NoDev")}};
+
+    const size_t before = gpu->deviceSensors.size();
+    auto rc = features::createNVLinkManagementSWInventoryFeature(mockManager,
+                                                                 dev, params);
+    EXPECT_FALSE(rc.exception());
+    EXPECT_EQ(rc.data(), NSM_ERROR);
+    EXPECT_EQ(gpu->deviceSensors.size(), before);
 }

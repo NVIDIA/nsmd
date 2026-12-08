@@ -612,6 +612,22 @@ requester::Coroutine
     {
         attributes.erase("LocationCode");
     }
+
+    // Same for LocationContext: no empty LocationContext interface
+    if (auto context = param<std::string>(attributes, "LocationContext");
+        context && context->empty())
+    {
+        attributes.erase("LocationContext");
+    }
+
+    // ReplaceableEnabled false: no Decorator.Replaceable (Replaceable and
+    // HotPluggable) on platforms that do not expose them
+    if (!param<bool>(attributes, "ReplaceableEnabled").value_or(true))
+    {
+        attributes.erase("FieldReplaceable");
+    }
+    attributes.erase("ReplaceableEnabled");
+
     const dbus::PropertyMap base{
         {"DeviceType", static_cast<uint64_t>(dev.deviceType)}};
     createChassisAttributes(dev.device, manager, utils::DBusHandler::getBus(),
@@ -668,6 +684,9 @@ requester::Coroutine
     // HGXR)
     addAssociations(associations, params, "ParentChassisAssociationPaths",
                     "parent_chassis", "all_chassis");
+    // Contained chassis that do not declare this chassis as their parent
+    addAssociations(associations, params, "AllChassisAssociationPaths",
+                    "all_chassis", "chassis");
     // The bridge chassis gets bridging_chassis back to this chassis
     addAssociation(associations, params, "BridgingChassisAssociationPath",
                    "bridged_chassis", "bridging_chassis");

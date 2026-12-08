@@ -7,6 +7,8 @@ tests = [
     'featureDriver_test',
     'deviceLists_test',
     'associations_test',
+    'deviceCoordinator_test',
+    'telemetryDiscovery_test',
 ]
 
 foreach t : tests

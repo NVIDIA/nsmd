@@ -596,6 +596,38 @@ TEST_F(NsmChassisBranchTest, ChassisAssociations_ParentAndBridging)
 }
 
 // ============================================================================
+// createChassisAssociationsFeature: contained chassis
+// ============================================================================
+
+TEST_F(NsmChassisBranchTest, ChassisAssociations_Children)
+{
+    const size_t before = gpu->deviceSensors.size();
+    auto rc = runFeature(nsm::features::createChassisAssociationsFeature,
+                         "HGX_GPU_SXM_1", gpuUuid, NSM_DEV_ID_GPU,
+                         {{"AllChassisAssociationPaths",
+                           std::vector<std::string>{"chassis/HGX_GPU_0", "",
+                                                    "chassis/HGX_SXM_SMA_0"}}});
+    EXPECT_FALSE(rc.exception());
+    EXPECT_EQ(rc.data(), NSM_SUCCESS);
+    ASSERT_EQ(gpu->deviceSensors.size(), before + 1);
+
+    auto assoc = std::dynamic_pointer_cast<
+        NsmInterfaceProvider<AssociationDefinitionsInft>>(
+        gpu->deviceSensors.back());
+    ASSERT_NE(assoc, nullptr);
+    const auto links = assoc->invoke(pdiMethod(associations));
+    ASSERT_EQ(links.size(), 2u);
+    EXPECT_EQ(std::get<0>(links[0]), "all_chassis");
+    EXPECT_EQ(std::get<1>(links[0]), "chassis");
+    EXPECT_EQ(std::get<2>(links[0]),
+              std::string(inventorySystemBasePath) + "/chassis/HGX_GPU_0");
+    EXPECT_EQ(std::get<0>(links[1]), "all_chassis");
+    EXPECT_EQ(std::get<1>(links[1]), "chassis");
+    EXPECT_EQ(std::get<2>(links[1]),
+              std::string(inventorySystemBasePath) + "/chassis/HGX_SXM_SMA_0");
+}
+
+// ============================================================================
 // createChassisAssociationsFeature: no targets → no object
 // ============================================================================
 

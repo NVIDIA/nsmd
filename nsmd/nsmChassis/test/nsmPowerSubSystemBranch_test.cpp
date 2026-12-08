@@ -39,6 +39,8 @@ using namespace ::testing;
 
 #include "base.h"
 
+#include "features/creators.hpp"
+#include "features/feature.hpp"
 #include "nsmPowerSubSystem.hpp"
 
 namespace nsm
@@ -275,4 +277,68 @@ TEST_F(NsmPowerSubSystemBranchTest, Factory_InvalidUUIDFormat_Throws)
     EXPECT_THROW_COROUTINE(
         createPowerSubSystem(mockManager, interfaceName, objPath),
         std::runtime_error);
+}
+
+// ============================================================================
+// createPowerSupplyFeature: powered chassis and sensor associations
+// ============================================================================
+
+TEST_F(NsmPowerSubSystemBranchTest, Feature_PoweredChassisAndSensors)
+{
+    nsm::features::DeviceContext dev;
+    dev.name = "HGX_Baseboard_SMA_0";
+    dev.staticUuid = fpgaUuid;
+    dev.device = fpga;
+    dbus::PropertyMap params{
+        {"Name", std::string("HSC_0")},
+        {"PowerSupplyType",
+         std::string(
+             "com.nvidia.PowerSupply.PowerSupplyInfo.PowerSupplyTypes.DCRegulator")},
+        {"PoweredChassisAssociationPaths",
+         std::vector<std::string>{"chassis/HGX_Chassis_0"}},
+        {"SensorAssociationPaths",
+         std::vector<std::string>{"temperature/HGX_Chassis_0_HSC_0_Temp_0", "",
+                                  "power/HGX_Chassis_0_HSC_0_Power_0"}}};
+
+    const size_t before = fpga->deviceSensors.size();
+    auto rc = nsm::features::createPowerSupplyFeature(mockManager, dev, params);
+    EXPECT_FALSE(rc.exception());
+    EXPECT_EQ(rc.data(), NSM_SUCCESS);
+    ASSERT_EQ(fpga->deviceSensors.size(), before + 1);
+
+    auto psu = std::dynamic_pointer_cast<NsmPowerPowerSupply>(
+        fpga->deviceSensors.back());
+    ASSERT_NE(psu, nullptr);
+    EXPECT_EQ(psu->powerSupplyInfoIntf->powerSupplyType(),
+              PowerSupplyInfoIntf::PowerSupplyTypes::DCRegulator);
+    auto list = psu->associationDefinitionsInft->associations();
+    ASSERT_EQ(list.size(), 3u);
+    EXPECT_EQ(std::get<0>(list[0]), "powering");
+    EXPECT_EQ(std::get<1>(list[0]), "powered_by");
+    EXPECT_EQ(std::get<2>(list[0]),
+              "/xyz/openbmc_project/inventory/system/chassis/HGX_Chassis_0");
+    EXPECT_EQ(std::get<0>(list[1]), "all_sensors");
+    EXPECT_EQ(std::get<1>(list[1]), "power_supply");
+    EXPECT_EQ(std::get<2>(list[1]), "/xyz/openbmc_project/sensors/temperature/"
+                                    "HGX_Chassis_0_HSC_0_Temp_0");
+    EXPECT_EQ(std::get<0>(list[2]), "all_sensors");
+    EXPECT_EQ(std::get<1>(list[2]), "power_supply");
+    EXPECT_EQ(std::get<2>(list[2]),
+              "/xyz/openbmc_project/sensors/power/HGX_Chassis_0_HSC_0_Power_0");
+}
+
+// ============================================================================
+// createPowerSupplyFeature: no NsmDevice → NSM_ERROR
+// ============================================================================
+
+TEST_F(NsmPowerSubSystemBranchTest, Feature_NoDevice_ReturnsError)
+{
+    nsm::features::DeviceContext dev;
+    dev.name = "HGX_Baseboard_SMA_0";
+    dev.staticUuid = fpgaUuid;
+    dbus::PropertyMap params{{"Name", std::string("HSC_0")}};
+
+    auto rc = nsm::features::createPowerSupplyFeature(mockManager, dev, params);
+    EXPECT_FALSE(rc.exception());
+    EXPECT_EQ(rc.data(), NSM_ERROR);
 }

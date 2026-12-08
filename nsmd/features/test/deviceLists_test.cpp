@@ -16,6 +16,7 @@
  */
 
 #include "features/devices/baseboard.hpp"
+#include "features/devices/baseboard_sma.hpp"
 #include "features/devices/bluefield.hpp"
 #include "features/devices/bluefield_sma.hpp"
 #include "features/devices/bmc_erot.hpp"
@@ -30,8 +31,11 @@
 #include "features/devices/gpu_sxm.hpp"
 #include "features/devices/hmc_erot.hpp"
 #include "features/devices/hmc_hpm_sma.hpp"
+#include "features/devices/nvlink_mgmt_nic.hpp"
 #include "features/devices/nvswitch.hpp"
 #include "features/devices/nvswitch_sma.hpp"
+#include "features/devices/storage_backplane_sma.hpp"
+#include "features/devices/sxm_sma.hpp"
 #include "features/overrides/overrideApply.hpp"
 #include "features/paramTemplates.hpp"
 
@@ -69,14 +73,18 @@ const std::vector<NamedList>& allLists()
         {"cx", cxFeatures, true},
         {"bluefield_nic", bluefieldFeatures, false},
         {"cx9_nic", cxNicFeatures, false},
+        {"nvlink_mgmt_nic", nvlinkMgmtNicFeatures, false},
         {"cx9_io", cxIoFeatures, false},
         {"bluefield_sma", bluefieldSmaFeatures, false},
         {"cx_sma", cxSmaFeatures, false},
-        {"gpu_sxm", gpuSxmFeatures, true},
+        {"gpu_sxm", gpuSxmFeatures, false},
         {"gpu_sma", gpuSmaFeatures, false},
+        {"sxm_sma", sxmSmaFeatures, false},
         {"nvswitch_sma", nvswitchSmaFeatures, false},
         {"hmc_hpm_sma", hmcHpmSmaFeatures, false},
         {"bmc_hpm_sma", bmcHpmSmaFeatures, false},
+        {"baseboard_sma", baseboardSmaFeatures, false},
+        {"storage_backplane_sma", storageBackplaneSmaFeatures, false},
         {"hmc_erot", hmcErotFeatures, false},
         {"bmc_erot", bmcErotFeatures, false},
     };

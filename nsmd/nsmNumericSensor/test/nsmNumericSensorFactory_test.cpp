@@ -741,6 +741,17 @@ TEST_F(NumericSensorFeatureTest, Power_CompositeEnabled_SensorAdded)
     EXPECT_EQ(nsmDev->roundRobinSensors.size(), before + 1);
 }
 
+TEST_F(NumericSensorFeatureTest, Power_CompositeSensorPaths_SensorAdded)
+{
+    auto p = params("PowerSensor_CompositePaths", 6);
+    p["CompositeSensorPaths"] =
+        std::vector<std::string>{"power/HGX_Chassis_0_TotalHSC_Power_0", ""};
+    const size_t before = nsmDev->roundRobinSensors.size();
+    auto rc = features::createPowerFeature(mockManager, makeDev(), p);
+    EXPECT_EQ(rc.data(), NSM_SUCCESS);
+    EXPECT_EQ(nsmDev->roundRobinSensors.size(), before + 1);
+}
+
 TEST_F(NumericSensorFeatureTest, Power_Aggregated_AggregatorCreated)
 {
     const size_t before = nsmDev->sensorAggregators.size();

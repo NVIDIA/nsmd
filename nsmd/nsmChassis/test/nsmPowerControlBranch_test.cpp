@@ -34,6 +34,8 @@ using namespace ::testing;
 #include "pci-links.h"
 #include "platform-environmental.h"
 
+#include "features/creators.hpp"
+#include "features/feature.hpp"
 #include "nsmChassis/nsmPowerControl.hpp"
 #include "nsmChassis/nsmProcessorModulePowerControl.hpp"
 #include "nsmDbusIfaceOverride/nsmPowerCapIface.hpp"
@@ -195,6 +197,75 @@ TEST_F(NsmPowerControlExtTest, SetPowerCap_ValidValue_EmptyPowerCapList_Success)
     auto coroutine = powerControl->setPowerCap(value, &status, gpu);
 
     EXPECT_EQ(status, AsyncOperationStatusType::Success);
+}
+
+// =============================================================================
+// createPowerControlFeature: sensor and chassis associations, registration
+// =============================================================================
+
+TEST_F(NsmPowerControlExtTest, Feature_SensorAndChassis_Registered)
+{
+    nsm::features::DeviceContext dev;
+    dev.name = "HGX_Baseboard_SMA_0";
+    dev.staticUuid = gpuUuid;
+    dev.device = gpu;
+    dbus::PropertyMap params{
+        {"Name", std::string("TotalGPU_Power_Feature")},
+        {"PhysicalContext", std::string("GPU")},
+        {"SensorAssociationPaths",
+         std::vector<std::string>{"power/HGX_Chassis_0_TotalGPU_Power_0"}},
+        {"ChassisAssociationPaths",
+         std::vector<std::string>{"chassis/HGX_Chassis_0", ""}},
+        {"PrimaryChassisAssociationPaths",
+         std::vector<std::string>{"chassis/HGX_Chassis_0"}}};
+
+    const size_t before = gpu->deviceSensors.size();
+    auto rc = nsm::features::createPowerControlFeature(mockManager, dev,
+                                                       params);
+    EXPECT_FALSE(rc.exception());
+    EXPECT_EQ(rc.data(), NSM_SUCCESS);
+    ASSERT_EQ(gpu->deviceSensors.size(), before + 1);
+
+    const std::string path =
+        "/xyz/openbmc_project/control/TotalGPU_Power_Feature";
+    ASSERT_TRUE(mockManager.objectPathToSensorMap.contains(path));
+    auto control = std::dynamic_pointer_cast<NsmPowerControl>(
+        mockManager.objectPathToSensorMap.at(path));
+    ASSERT_NE(control, nullptr);
+    EXPECT_EQ(control, gpu->deviceSensors.back());
+
+    auto list = control->associationDefinitionsInft->associations();
+    ASSERT_EQ(list.size(), 3u);
+    EXPECT_EQ(std::get<0>(list[0]), "sensor");
+    EXPECT_EQ(std::get<1>(list[0]), "control");
+    EXPECT_EQ(std::get<2>(list[0]), "/xyz/openbmc_project/sensors/power/"
+                                    "HGX_Chassis_0_TotalGPU_Power_0");
+    EXPECT_EQ(std::get<0>(list[1]), "chassis");
+    EXPECT_EQ(std::get<1>(list[1]), "power_controls");
+    EXPECT_EQ(std::get<2>(list[1]),
+              "/xyz/openbmc_project/inventory/system/chassis/HGX_Chassis_0");
+    EXPECT_EQ(std::get<0>(list[2]), "chassis");
+    EXPECT_EQ(std::get<1>(list[2]), "primary_power_control");
+    EXPECT_EQ(std::get<2>(list[2]),
+              "/xyz/openbmc_project/inventory/system/chassis/HGX_Chassis_0");
+    mockManager.objectPathToSensorMap.erase(path);
+}
+
+// =============================================================================
+// createPowerControlFeature: no NsmDevice → NSM_ERROR
+// =============================================================================
+
+TEST_F(NsmPowerControlExtTest, Feature_NoDevice_ReturnsError)
+{
+    nsm::features::DeviceContext dev;
+    dev.name = "HGX_Baseboard_SMA_0";
+    dev.staticUuid = gpuUuid;
+    dbus::PropertyMap params{{"Name", std::string("TotalGPU_Power_NoDev")}};
+
+    auto rc = nsm::features::createPowerControlFeature(mockManager, dev,
+                                                       params);
+    EXPECT_FALSE(rc.exception());
+    EXPECT_EQ(rc.data(), NSM_ERROR);
 }
 
 // =============================================================================

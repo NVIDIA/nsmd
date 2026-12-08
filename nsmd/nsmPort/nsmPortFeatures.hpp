@@ -43,6 +43,19 @@ requester::Coroutine
                                  const DeviceContext& dev,
                                  const dbus::PropertyMap& params);
 
+// nsmPCIePort.cpp
+/** @brief PCIe port on <ParentObjPath>/Ports/<Name>: Item.Port, Health,
+ *  PortState, PortInfo/PortWidth (link speed and width polled), PCIeECC
+ *  (error counters polled) and the ParentDeviceAssociationPaths links. An
+ *  empty or missing value leaves out only what it feeds: Health -> the
+ *  Health interface; LinkState / LinkStatus -> that PortState property (no
+ *  PortState when both are empty); PortType / PortProtocol -> that PortInfo
+ *  property. An invalid value fails the feature with nothing created
+ */
+requester::Coroutine createPCIePortFeature(SensorManager& manager,
+                                           const DeviceContext& dev,
+                                           const dbus::PropertyMap& params);
+
 // nsmPort.cpp
 requester::Coroutine createNVLinkFeature(SensorManager& manager,
                                          const DeviceContext& dev,

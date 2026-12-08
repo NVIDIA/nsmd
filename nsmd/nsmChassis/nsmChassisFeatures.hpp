@@ -162,6 +162,16 @@ requester::Coroutine
     createLeakDetectionFeature(SensorManager& manager, const DeviceContext& dev,
                                const dbus::PropertyMap& params);
 
+// nsmPowerControl.cpp
+requester::Coroutine createPowerControlFeature(SensorManager& manager,
+                                               const DeviceContext& dev,
+                                               const dbus::PropertyMap& params);
+
+// nsmPowerSubSystem.cpp
+requester::Coroutine createPowerSupplyFeature(SensorManager& manager,
+                                              const DeviceContext& dev,
+                                              const dbus::PropertyMap& params);
+
 // nsmGpuClockControl.cpp
 requester::Coroutine createClockLimitFeature(SensorManager& manager,
                                              const DeviceContext& dev,

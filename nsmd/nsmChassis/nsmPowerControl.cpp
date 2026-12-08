@@ -18,6 +18,8 @@
 #include "nsmPowerControl.hpp"
 
 #include "dBusAsyncUtils.hpp"
+#include "features/associations.hpp"
+#include "nsmChassisFeatures.hpp"
 #include "nsmd/nsmProcessor/nsmProcessor.hpp"
 #include "sensorManager.hpp"
 
@@ -274,3 +276,54 @@ REGISTER_NSM_CREATION_FUNCTION(
     createControlGpuPower,
     "xyz.openbmc_project.Configuration.NSM_ControlTotalGPUPower")
 } // namespace nsm
+
+namespace nsm::features
+{
+
+requester::Coroutine createPowerControlFeature(SensorManager& manager,
+                                               const DeviceContext& dev,
+                                               const dbus::PropertyMap& params)
+{
+    if (!dev.device)
+    {
+        lg2::error("Power control of {NAME}: no NsmDevice", "NAME", dev.name);
+        co_return NSM_ERROR;
+    }
+
+    auto name = std::get<std::string>(params.at("Name"));
+    auto physicalContext =
+        param<std::string>(params, "PhysicalContext").value_or("");
+
+    std::vector<utils::Association> associations;
+    // The controlled sensor, relative to sensorsBasePath
+    addAssociations(associations, params, "SensorAssociationPaths", "sensor",
+                    "control", sensorsBasePath);
+
+    addAssociations(associations, params, "ChassisAssociationPaths", "chassis",
+                    "power_controls");
+
+    addAssociations(associations, params, "PrimaryChassisAssociationPaths",
+                    "chassis", "primary_power_control");
+
+    std::string type = "NSM_ControlTotalGPUPower";
+    auto path = (controlBasePath / name).string();
+
+    auto control = std::make_shared<NsmPowerControl>(
+        utils::DBusHandler::getBus(), name, associations, type, path,
+        physicalContext);
+    dev.device->addDeviceSensors(control);
+    manager.objectPathToSensorMap[path] = control;
+
+    AsyncOperationManager::getInstance()
+        ->getDispatcher(path)
+        ->addAsyncSetOperation(
+            control->PowerCapIntf::interface, "PowerCap",
+            AsyncSetOperationInfo{
+                std::bind_front(&NsmPowerControl::setPowerCap, control),
+                {},
+                dev.device});
+
+    co_return NSM_SUCCESS;
+}
+
+} // namespace nsm::features
