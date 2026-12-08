@@ -34,6 +34,28 @@ requester::Coroutine createFabricsZoneFeature(SensorManager& manager,
                                               const DeviceContext& dev,
                                               const dbus::PropertyMap& params);
 
+// nsmFabric.cpp
+/** @brief The fabric fabrics/<FabricName> of type FabricType with its zones
+ *  and endpoints, from the EM topology record of the same name (NsmFabric);
+ *  adds parent_chassis to each ParentChassisAssociationPaths entry
+ */
+requester::Coroutine createFabricsFeature(SensorManager& manager,
+                                          const DeviceContext& dev,
+                                          const dbus::PropertyMap& params);
+
+// nsmEndpoint.cpp
+/** @brief One endpoint on fabrics/<FabricName>/Endpoints/<name> per entity,
+ *  named after the entity's last component, with entity_link to the entity,
+ *  switch to fabrics/<FabricName>/Switches/<SwitchName> and zone to
+ *  fabrics/<FabricName>/zones/0. The entities:
+ *  accelerator/<ConnectedGpu> when given, then each non-empty
+ *  entry of EntityLinkAssociationPaths
+ */
+requester::Coroutine
+    createFabricsEndpointFeature(SensorManager& manager,
+                                 const DeviceContext& dev,
+                                 const dbus::PropertyMap& params);
+
 // nsmGpuPciePort.cpp
 requester::Coroutine createGpuPCIeFeature(SensorManager& manager,
                                           const DeviceContext& dev,

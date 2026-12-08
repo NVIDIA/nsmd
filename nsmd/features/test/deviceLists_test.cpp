@@ -42,6 +42,7 @@
 #include <algorithm>
 #include <set>
 #include <string>
+#include <string_view>
 #include <variant>
 #include <vector>
 
@@ -337,6 +338,222 @@ TEST(DeviceListsTest, ErotLists_DoNotDeclareDuplicateParamsAcrossFeatures)
     }
 }
 
+// HMC ERoT RoT declares ImageCopyStateEnabled, off by default, so a platform
+// policy can turn the background copy status on
+TEST(DeviceListsTest, HmcErot_RoTImageCopyStateEnabledDefaultsOff)
+{
+    const auto features = hmcErotFeatures();
+    auto it = std::find_if(features.begin(), features.end(),
+                           [](const Feature& f) { return f.id == "RoT"; });
+    ASSERT_TRUE(it != features.end());
+    auto param = it->params.find("ImageCopyStateEnabled");
+    ASSERT_TRUE(param != it->params.end());
+    const bool* value = std::get_if<bool>(&param->second.value);
+    ASSERT_NE(value, nullptr);
+    EXPECT_FALSE(*value);
+}
+
+namespace
+{
+
+const Feature& gpuFeature(const FeatureList& list, std::string_view id)
+{
+    auto it = std::find_if(list.begin(), list.end(),
+                           [&](const Feature& f) { return f.id == id; });
+    EXPECT_TRUE(it != list.end()) << id;
+    return *it;
+}
+
+const char* const lowerTiers[] = {"LowerFatal", "LowerCritical",
+                                  "LowerCaution"};
+
+} // namespace
+
+// Platforms that do not set <Tier>ParameterId keep the static thresholds
+TEST(DeviceListsTest, GpuTemp1_DefaultsAreStatic_NoParameterIdInParams)
+{
+    const auto list = gpuFeatures();
+    const auto& f = gpuFeature(list, "Temp_1");
+
+    EXPECT_EQ(std::get<double>(f.params.at("LowerFatal").value), -5.0);
+    EXPECT_EQ(std::get<double>(f.params.at("LowerCritical").value), -4.0);
+    EXPECT_EQ(std::get<double>(f.params.at("LowerCaution").value), -2.0);
+    EXPECT_TRUE(std::get<bool>(f.params.at("ThresholdsEnabled").value));
+    for (const auto* tier : lowerTiers)
+    {
+        EXPECT_FALSE(f.params.contains(std::string(tier) + "ParameterId"))
+            << tier;
+    }
+}
+
+TEST(DeviceListsTest, GpuTemp1_ParameterIdsDeclaredOptional)
+{
+    const auto list = gpuFeatures();
+    const auto& f = gpuFeature(list, "Temp_1");
+
+    for (const auto* tier : lowerTiers)
+    {
+        const auto key = std::string(tier) + "ParameterId";
+        ASSERT_TRUE(f.optional.contains(key)) << key;
+        EXPECT_TRUE(std::holds_alternative<uint64_t>(f.optional.at(key)))
+            << key;
+    }
+}
+
+TEST(DeviceListsTest, GpuAttributes_ReplaceableEnabledDeclaredOptional)
+{
+    const auto list = gpuFeatures();
+    for (const auto* id : {"ChassisAttributes", "ProcessorAttributes"})
+    {
+        const auto& f = gpuFeature(list, id);
+        EXPECT_FALSE(f.params.contains("ReplaceableEnabled")) << id;
+        ASSERT_TRUE(f.optional.contains("ReplaceableEnabled")) << id;
+        EXPECT_TRUE(
+            std::holds_alternative<bool>(f.optional.at("ReplaceableEnabled")))
+            << id;
+    }
+}
+
+TEST(DeviceListsTest, GpuProcessor_NoSwitchOrEndpointAssociation)
+{
+    const auto list = gpuFeatures();
+    const auto& f = gpuFeature(list, "Processor");
+
+    EXPECT_FALSE(f.params.contains("SwitchAssociationPaths"));
+    EXPECT_FALSE(f.optional.contains("SwitchAssociationPaths"));
+    EXPECT_FALSE(f.params.contains("EndpointAssociationPath"));
+}
+
+// NVLink ports read the device's NVLinkLinks topology entry
+TEST(DeviceListsTest, NVLinkPorts_TopologyLinkInterface)
+{
+    struct Case
+    {
+        FeatureList list;
+        std::string_view id;
+        std::string peerPortBackward;
+    };
+    const std::vector<Case> cases{
+        {gpuFeatures(), "NVLink", "processor_port"},
+        {nvswitchFeatures(), "InterswitchPort", "switch_port"},
+        {nvlinkMgmtNicFeatures(), "NVLinkManagementPort", "pcie_bridge_port"}};
+    for (const auto& c : cases)
+    {
+        auto it = std::find_if(c.list.begin(), c.list.end(),
+                               [&](const Feature& f) { return f.id == c.id; });
+        ASSERT_TRUE(it != c.list.end()) << c.id;
+        EXPECT_FALSE(it->params.contains("TopologyPath")) << c.id;
+        EXPECT_EQ(
+            std::get<std::string>(it->params.at("TopologyLinkInterface").value),
+            "NVLinkLinks")
+            << c.id;
+        EXPECT_EQ(
+            std::get<std::vector<std::string>>(
+                it->params.at("PeerDeviceAssociation").value),
+            (std::vector<std::string>{"associated_switch", "connected_port"}))
+            << c.id;
+        EXPECT_EQ(std::get<std::vector<std::string>>(
+                      it->params.at("PeerPortAssociation").value),
+                  (std::vector<std::string>{"switch_port", c.peerPortBackward}))
+            << c.id;
+    }
+}
+
+// The NIC network adapter reads the NIC's NVLinkLinks entry
+TEST(DeviceListsTest, NVLinkMgmtNicNetworkAdapter_TopologyLinkInterface)
+{
+    const auto features = nvlinkMgmtNicFeatures();
+    auto it =
+        std::find_if(features.begin(), features.end(),
+                     [](const Feature& f) { return f.id == "NetworkAdapter"; });
+    ASSERT_TRUE(it != features.end());
+    EXPECT_EQ(
+        std::get<std::string>(it->params.at("TopologyLinkInterface").value),
+        "NVLinkLinks");
+}
+
+// The NVSwitch hosts the NVLink fabric named FabricName
+TEST(DeviceListsTest, NVSwitch_FabricsFeature)
+{
+    const auto features = nvswitchFeatures();
+    auto it = std::find_if(features.begin(), features.end(),
+                           [](const Feature& f) { return f.id == "Fabrics"; });
+    ASSERT_TRUE(it != features.end());
+    EXPECT_TRUE(it->enabled);
+    EXPECT_EQ(it->create, createFabricsFeature);
+    EXPECT_EQ(it->params.at("FabricName").var, "{FabricName}");
+    EXPECT_EQ(std::get<std::string>(it->params.at("FabricType").value),
+              "xyz.openbmc_project.Inventory.Item.Fabric.FabricType.NVLink");
+    EXPECT_EQ(std::get<std::vector<std::string>>(
+                  it->params.at("ParentChassisAssociationPaths").value),
+              std::vector<std::string>{"chassis/{device}"});
+}
+
+TEST(DeviceListsTest, GpuTemp1_ParameterIdOverride_AcceptedAndKeepsStatic)
+{
+    auto list = gpuFeatures();
+    auto it = std::find_if(list.begin(), list.end(),
+                           [](const Feature& f) { return f.id == "Temp_1"; });
+    ASSERT_TRUE(it != list.end());
+
+    std::string error;
+    EXPECT_TRUE(applyOverride(*it, "LowerFatalParameterId",
+                              dbus::Value{uint64_t{2}}, error));
+    EXPECT_TRUE(applyOverride(*it, "LowerCriticalParameterId",
+                              dbus::Value{uint64_t{1}}, error));
+    EXPECT_TRUE(applyOverride(*it, "LowerCautionParameterId",
+                              dbus::Value{uint64_t{4}}, error));
+
+    EXPECT_EQ(std::get<uint64_t>(it->params.at("LowerFatalParameterId").value),
+              2u);
+    EXPECT_EQ(
+        std::get<uint64_t>(it->params.at("LowerCriticalParameterId").value),
+        1u);
+    EXPECT_EQ(
+        std::get<uint64_t>(it->params.at("LowerCautionParameterId").value), 4u);
+    // The static values stay as defaults; the creator prefers the ParameterId
+    EXPECT_EQ(std::get<double>(it->params.at("LowerFatal").value), -5.0);
+
+    // A fresh list is unaffected
+    const auto fresh = gpuFeatures();
+    EXPECT_FALSE(
+        gpuFeature(fresh, "Temp_1").params.contains("LowerFatalParameterId"));
+}
+
+// cx9_io Port location is on by default (VR BMC); HGX-R turns it off by policy
+TEST(DeviceListsTest, CxIoPort_PortLocationEnabledDefaultsOn)
+{
+    const auto features = cxIoFeatures();
+    auto it = std::find_if(features.begin(), features.end(),
+                           [](const Feature& f) { return f.id == "Port"; });
+    ASSERT_TRUE(it != features.end());
+    auto param = it->params.find("PortLocationEnabled");
+    ASSERT_TRUE(param != it->params.end());
+    const bool* value = std::get_if<bool>(&param->second.value);
+    ASSERT_NE(value, nullptr);
+    EXPECT_TRUE(*value);
+}
+
+// cx9_io external PCIe fabrics are on by default (the EM FabricHost picks the
+// device); the per-fabric External* features are gone
+TEST(DeviceListsTest, CxIo_EWTrafficFabricOnByDefault)
+{
+    const auto features = cxIoFeatures();
+    auto it = std::find_if(features.begin(), features.end(), [](const auto& f) {
+        return f.id == "EWTrafficFabric";
+    });
+    ASSERT_TRUE(it != features.end());
+    EXPECT_TRUE(it->enabled);
+    EXPECT_EQ(std::get<uint64_t>(it->params.at("UpstreamPortIndex").value), 1u);
+    EXPECT_TRUE(
+        std::none_of(features.begin(), features.end(), [](const auto& f) {
+        return f.id.starts_with("ExternalFabrics") ||
+               f.id.starts_with("ExternalMulti") ||
+               f.id == "ExternalPCIeRetimerFabrics" || f.id == "FabricsZone" ||
+               f.id == "FabricsEndpoint";
+    }));
+}
+
 // NVSwitch chassis ContainedBy comes from the EM ParentChassis, on by default
 TEST(DeviceListsTest, NVSwitch_ChassisAssociationsFromParentChassis)
 {
@@ -409,4 +626,22 @@ TEST(DeviceListsTest, IssuIsDeclaredAndOffByDefaultForCpuAndGpu)
         ASSERT_TRUE(rot->params.contains("ISSUEnabled"));
         EXPECT_FALSE(std::get<bool>(rot->params.at("ISSUEnabled").value));
     }
+}
+
+TEST(DeviceListsTest, GpuTemp0_DefaultsStatic_ThresholdsCanBeDisabled)
+{
+    auto list = gpuFeatures();
+    auto it = std::find_if(list.begin(), list.end(),
+                           [](const Feature& f) { return f.id == "Temp_0"; });
+    ASSERT_TRUE(it != list.end());
+
+    EXPECT_EQ(std::get<double>(it->params.at("UpperFatal").value), 95.0);
+    EXPECT_EQ(std::get<double>(it->params.at("UpperCritical").value), 92.0);
+    EXPECT_EQ(std::get<double>(it->params.at("UpperCaution").value), 90.0);
+    EXPECT_TRUE(std::get<bool>(it->params.at("ThresholdsEnabled").value));
+
+    std::string error;
+    EXPECT_TRUE(
+        applyOverride(*it, "ThresholdsEnabled", dbus::Value{false}, error));
+    EXPECT_FALSE(std::get<bool>(it->params.at("ThresholdsEnabled").value));
 }

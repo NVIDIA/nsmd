@@ -315,6 +315,10 @@ requester::Coroutine createChassisPCIeDeviceAssociationsFeature(
     std::vector<utils::Association> associations;
     addAssociations(associations, params, "ChassisAssociationPaths", "chassis",
                     "pciedevice");
+    // The switch port the device is connected to, from an optVar(); unset or
+    // empty gives no link
+    addAssociation(associations, params, "ConnectedPortAssociationPath",
+                   "connected_port", "connected_pciedevice");
     if (associations.empty())
     {
         co_return NSM_SUCCESS;

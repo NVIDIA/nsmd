@@ -24,6 +24,7 @@
 #include "../../common/utils.hpp"
 #include "asyncOperationManager.hpp"
 #include "dBusAsyncUtils.hpp"
+#include "features/associations.hpp"
 #include "globals.hpp"
 #include "nsmAsioInterface/nsmAsioPortInfoInterface.hpp"
 #include "nsmCommon/nsmPcieGroup.hpp"
@@ -676,6 +677,12 @@ requester::Coroutine
         associations.push_back({"parent_device", "all_states",
                                 utils::makeDBusNameValid(processorPath)});
     }
+    // The switch and its port this GPU is connected to; values come from an
+    // optVar(), unset or empty gives no link
+    addAssociation(associations, params, "ConnectedSwitchAssociationPath",
+                   "associated_switch", "connected_port");
+    addAssociation(associations, params, "ConnectedSwitchPortAssociationPath",
+                   "switch_port", "processor_port");
     auto health = param<std::string>(params, "Health").value_or("");
     auto chasisState =
         param<std::string>(params, "ChasisPowerState").value_or("");

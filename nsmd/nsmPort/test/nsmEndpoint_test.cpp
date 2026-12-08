@@ -19,7 +19,9 @@
 #include "test/mockSensorManager.hpp"
 using namespace ::testing;
 
+#include "features/feature.hpp"
 #include "nsmEndpoint.hpp"
+#include "nsmPortFeatures.hpp"
 
 #include <sdbusplus/bus.hpp>
 
@@ -307,4 +309,119 @@ TEST_F(NsmEndpointFactoryTest, CreateEndpoints_MissingUUID_Throws)
 
     EXPECT_THROW_COROUTINE(createNsmEndpoints(mockManager, interface, objPath),
                            std::runtime_error);
+}
+
+struct NsmFabricsEndpointFeatureTest : public NsmEndpointFactoryTest
+{
+    requester::Coroutine create(const dbus::PropertyMap& params,
+                                bool withDevice = true)
+    {
+        nsm::features::DeviceContext dev;
+        dev.name = "HGX_ConnectX_1";
+        dev.kind = "cx9_io";
+        dev.staticUuid = gpuUuid;
+        dev.platformPrefix = "HGX_";
+        if (withDevice)
+        {
+            dev.device = gpu;
+        }
+        return nsm::features::createFabricsEndpointFeature(mockManager, dev,
+                                                           params);
+    }
+};
+
+// One endpoint per entry, named after the entry's last component
+TEST_F(NsmFabricsEndpointFeatureTest, OneEndpointPerEntity)
+{
+    const size_t before = gpu->deviceSensors.size();
+    auto rc = create(
+        {{"FabricName", std::string("HGX_PCIeTopology_8")},
+         {"SwitchName", std::string("ConnectX_Switch_1")},
+         {"EntityLinkAssociationPaths",
+          std::vector<std::string>{
+              "fabrics/HGX_PCIeTopology_0/Switches/ConnectX_Switch_0",
+              "fabrics/HGX_PCIeTopology_2/Switches/ConnectX_Switch_2"}}});
+
+    EXPECT_EQ(rc.data(), NSM_SUCCESS);
+    ASSERT_EQ(gpu->deviceSensors.size(), before + 2);
+    auto first =
+        std::dynamic_pointer_cast<NsmEndpoint>(gpu->deviceSensors[before]);
+    auto second =
+        std::dynamic_pointer_cast<NsmEndpoint>(gpu->deviceSensors[before + 1]);
+    ASSERT_NE(first, nullptr);
+    ASSERT_NE(second, nullptr);
+    EXPECT_EQ(first->getName(), "ConnectX_Switch_0");
+    EXPECT_EQ(second->getName(), "ConnectX_Switch_2");
+    EXPECT_EQ(first->getType(), "NSM_FabricsEndpoint");
+}
+
+TEST_F(NsmFabricsEndpointFeatureTest, ProcessorEntity)
+{
+    const size_t before = gpu->deviceSensors.size();
+    auto rc = create({{"FabricName", std::string("HGX_PCIeTopology_1")},
+                      {"SwitchName", std::string("ConnectX_Switch_1")},
+                      {"EntityLinkAssociationPaths",
+                       std::vector<std::string>{"accelerator/GPU_3"}}});
+
+    EXPECT_EQ(rc.data(), NSM_SUCCESS);
+    ASSERT_EQ(gpu->deviceSensors.size(), before + 1);
+    auto endpoint =
+        std::dynamic_pointer_cast<NsmEndpoint>(gpu->deviceSensors[before]);
+    ASSERT_NE(endpoint, nullptr);
+    EXPECT_EQ(endpoint->getName(), "GPU_3");
+}
+
+// The connected GPU's endpoint links accelerator/<ConnectedGpu>
+TEST_F(NsmFabricsEndpointFeatureTest, ConnectedGpu)
+{
+    const size_t before = gpu->deviceSensors.size();
+    auto rc = create({{"FabricName", std::string("HGX_PCIeTopology_1")},
+                      {"SwitchName", std::string("ConnectX_Switch_1")},
+                      {"ConnectedGpu", std::string("GPU_2")}});
+
+    EXPECT_EQ(rc.data(), NSM_SUCCESS);
+    ASSERT_EQ(gpu->deviceSensors.size(), before + 1);
+    auto endpoint =
+        std::dynamic_pointer_cast<NsmEndpoint>(gpu->deviceSensors[before]);
+    ASSERT_NE(endpoint, nullptr);
+    EXPECT_EQ(endpoint->getName(), "GPU_2");
+}
+
+TEST_F(NsmFabricsEndpointFeatureTest, EmptyEntrySkipped)
+{
+    const size_t before = gpu->deviceSensors.size();
+    auto rc = create({{"FabricName", std::string("HGX_PCIeTopology_9")},
+                      {"SwitchName", std::string("ConnectX_Switch_7")},
+                      {"EntityLinkAssociationPaths",
+                       std::vector<std::string>{"", "accelerator/GPU_5"}}});
+
+    EXPECT_EQ(rc.data(), NSM_SUCCESS);
+    ASSERT_EQ(gpu->deviceSensors.size(), before + 1);
+    auto endpoint =
+        std::dynamic_pointer_cast<NsmEndpoint>(gpu->deviceSensors[before]);
+    ASSERT_NE(endpoint, nullptr);
+    EXPECT_EQ(endpoint->getName(), "GPU_5");
+}
+
+TEST_F(NsmFabricsEndpointFeatureTest, NoEntitiesNoEndpoint)
+{
+    const size_t before = gpu->deviceSensors.size();
+    auto rc = create({{"FabricName", std::string("HGX_PCIeTopology_9")},
+                      {"SwitchName", std::string("ConnectX_Switch_7")}});
+
+    EXPECT_EQ(rc.data(), NSM_SUCCESS);
+    EXPECT_EQ(gpu->deviceSensors.size(), before);
+}
+
+TEST_F(NsmFabricsEndpointFeatureTest, NoNsmDevice)
+{
+    const size_t before = gpu->deviceSensors.size();
+    auto rc = create({{"FabricName", std::string("HGX_PCIeTopology_8")},
+                      {"SwitchName", std::string("ConnectX_Switch_1")},
+                      {"EntityLinkAssociationPaths",
+                       std::vector<std::string>{"accelerator/GPU_0"}}},
+                     false);
+
+    EXPECT_EQ(rc.data(), NSM_ERROR);
+    EXPECT_EQ(gpu->deviceSensors.size(), before);
 }

@@ -50,21 +50,23 @@ inline FeatureList gpuFeatures()
     features.push_back(
         {.id = "ChassisAttributes",
          .create = createChassisAttributesFeature,
-         .params = {
-             {"Name", "{device}"s},
-             {"AssetInformationAvailable", true},
-             {"Manufacturer", "NVIDIA"s},
-             {"LocationType",
-              "xyz.openbmc_project.Inventory.Decorator.Location.LocationTypes.Embedded"s},
-             {"LocationCode", optVar<std::string>("{LocationCode}")},
-             {"LocationContext", optVar<std::string>("{LocationContext}")},
-             {"FieldReplaceable", false},
-             {"ChassisType",
-              "xyz.openbmc_project.Inventory.Item.Chassis.ChassisType.Component"s},
-             {"PrettyNameForChassis", "GPU_{instance}"s},
-             {"DimensionSupported", true},
-             {"PowerLimitSupported", true},
-             {"Priority", false}}});
+         .params =
+             {{"Name", "{device}"s},
+              {"AssetInformationAvailable", true},
+              {"Manufacturer", "NVIDIA"s},
+              {"LocationType",
+               "xyz.openbmc_project.Inventory.Decorator.Location.LocationTypes.Embedded"s},
+              {"LocationCode", optVar<std::string>("{LocationCode}")},
+              {"LocationContext", optVar<std::string>("{LocationContext}")},
+              {"FieldReplaceable", false},
+              {"ChassisType",
+               "xyz.openbmc_project.Inventory.Item.Chassis.ChassisType.Component"s},
+              {"PrettyNameForChassis", "GPU_{instance}"s},
+              {"DimensionSupported", true},
+              {"PowerLimitSupported", true},
+              {"Priority", false}},
+         // false: no Decorator.Replaceable (Replaceable, HotPluggable)
+         .optional = {{"ReplaceableEnabled", true}}});
 
     // Assemblies, numbered Assembly0, Assembly1, ... over the
     // enabled ones in this order
@@ -98,7 +100,10 @@ inline FeatureList gpuFeatures()
          .create = createChassisPCIeDeviceAssociationsFeature,
          .params = {{"Name", "GPU_{instance}"s},
                     {"ChassisAssociationPaths",
-                     std::vector<std::string>{"chassis/{device}"}}}});
+                     std::vector<std::string>{"chassis/{device}"}},
+                    // Switch port the GPU is connected to
+                    {"ConnectedPortAssociationPath",
+                     optVar<std::string>("{ConnectedSwitchPort}")}}});
     features.push_back({.id = "ChassisPCIeDeviceAsset",
                         .create = createChassisPCIeDeviceAssetFeature,
                         .params = {{"Name", "GPU_{instance}"s}}});
@@ -134,24 +139,30 @@ inline FeatureList gpuFeatures()
     features.push_back(
         {.id = "Temp_1",
          .create = createTempFeature,
-         .params = {
-             {"Name", "{device}_TEMP_1"s},
-             {"SensorId", u64(2)},
-             {"PhysicalContext", "GPU"s},
-             {"Implementation", "Synthesized"s},
-             {"ReadingBasis", "Headroom"s},
-             {"Description",
-              "Thermal Limit(TLIMIT) Temperature is the distance in deg C from the GPU temperature to the first throttle limit."s},
-             {"Aggregated", true},
-             {"Priority", true},
-             {"ChassisAssociationPaths",
-              std::vector<std::string>{"chassis/{device}"}},
-             {"ProcessorAssociationPaths",
-              std::vector<std::string>{"accelerator/{deviceBase}"}},
-             {"ThresholdsEnabled", true},
-             {"LowerFatal", -5.0},
-             {"LowerCritical", -4.0},
-             {"LowerCaution", -2.0}}});
+         .params =
+             {{"Name", "{device}_TEMP_1"s},
+              {"SensorId", u64(2)},
+              {"PhysicalContext", "GPU"s},
+              {"Implementation", "Synthesized"s},
+              {"ReadingBasis", "Headroom"s},
+              {"Description",
+               "Thermal Limit(TLIMIT) Temperature is the distance in deg C from the GPU temperature to the first throttle limit."s},
+              {"Aggregated", true},
+              {"Priority", true},
+              {"ChassisAssociationPaths",
+               std::vector<std::string>{"chassis/{device}"}},
+              {"ProcessorAssociationPaths",
+               std::vector<std::string>{"accelerator/{deviceBase}"}},
+              {"ThresholdsEnabled", true},
+              {"LowerFatal", -5.0},
+              {"LowerCritical", -4.0},
+              {"LowerCaution", -2.0}},
+         // Unset by default, so the static values above apply. A platform
+         // policy that sets <Tier>ParameterId reads that tier from the
+         // device instead; the ParameterId takes precedence over the value.
+         .optional = {{"LowerFatalParameterId", u64(0)},
+                      {"LowerCriticalParameterId", u64(0)},
+                      {"LowerCautionParameterId", u64(0)}}});
 
     features.push_back(
         {.id = "DRAM_0_Power_0",
@@ -342,7 +353,13 @@ inline FeatureList gpuFeatures()
              {"ParentObjPath",
               "/xyz/openbmc_project/inventory/system/accelerator/{deviceBase}"s},
              {"Priority", false},
-             {"Count", var<uint64_t>("{NvLinkCount}")}}});
+             {"Count", var<uint64_t>("{NvLinkCount}")},
+             // GPU-to-switch links, from the GPU's NVLink topology entry
+             {"TopologyLinkInterface", "NVLinkLinks"s},
+             {"PeerDeviceAssociation",
+              std::vector<std::string>{"associated_switch", "connected_port"}},
+             {"PeerPortAssociation",
+              std::vector<std::string>{"switch_port", "processor_port"}}}});
 
     features.push_back(
         {.id = "ClockLimit_0",
@@ -369,34 +386,37 @@ inline FeatureList gpuFeatures()
     features.push_back(
         {.id = "ProcessorAttributes",
          .create = createProcessorAttributesFeature,
-         .params = {
-             {"Name", "GPU_{instance} Processor"s},
-             {"LocationType", "xyz.openbmc_project.Inventory.Decorator."
-                              "Location.LocationTypes.Embedded"s},
-             {"LocationCode", optVar<std::string>("{LocationCode}")},
-             {"LocationContext", optVar<std::string>("{LocationContext}")},
-             {"FieldReplaceable", false},
-             {"MIGModeSupported", true},
-             {"PortDisableFutureSupported", true},
-             {"ECCModeSupported", true},
-             {"EDPpScalingFactorSupported", true},
-             {"PowerSmoothingSupported", true},
-             {"CpuOperatingConfigSupported", true},
-             {"MemCapacityUtilSupported", true},
-             {"TotalNvLinksCountSupported", true},
-             {"EGMModeSupported", true},
-             {"MNNVLTopologySupported", true},
-             {"MctpNsmOperationalStatusSupported", true},
-             {"GPUBasePowerLimitSupported", true},
-             {"GPUCopyCPUPowerLimitSupported", true},
-             {"GPUCopySwitchPowerLimitSupported", true},
-             {"SoCPowerSmoothingSupported", true},
-             {"CPEREventSupported", true},
-             {"EnforcedPowerLimitEventSupported", true}}});
+         .params = {{"Name", "GPU_{instance} Processor"s},
+                    {"LocationType", "xyz.openbmc_project.Inventory.Decorator."
+                                     "Location.LocationTypes.Embedded"s},
+                    {"LocationCode", optVar<std::string>("{LocationCode}")},
+                    {"LocationContext",
+                     optVar<std::string>("{LocationContext}")},
+                    {"FieldReplaceable", false},
+                    {"MIGModeSupported", true},
+                    {"PortDisableFutureSupported", true},
+                    {"ECCModeSupported", true},
+                    {"EDPpScalingFactorSupported", true},
+                    {"PowerSmoothingSupported", true},
+                    {"CpuOperatingConfigSupported", true},
+                    {"MemCapacityUtilSupported", true},
+                    {"TotalNvLinksCountSupported", true},
+                    {"EGMModeSupported", true},
+                    {"MNNVLTopologySupported", true},
+                    {"MctpNsmOperationalStatusSupported", true},
+                    {"GPUBasePowerLimitSupported", true},
+                    {"GPUCopyCPUPowerLimitSupported", true},
+                    {"GPUCopySwitchPowerLimitSupported", true},
+                    {"SoCPowerSmoothingSupported", true},
+                    {"CPEREventSupported", true},
+                    {"EnforcedPowerLimitEventSupported", true}},
+         // false: no Decorator.Replaceable (Replaceable, HotPluggable)
+         .optional = {{"ReplaceableEnabled", true}}});
 
     features.push_back({.id = "PowerCap",
                         .create = createPowerCapFeature,
-                        .params = {{"Name", "GPU_{instance} Power Cap"s}}});
+                        .params = {{"Name", "GPU_{instance} Power Cap"s},
+                                   {"CompositeNumericSensorsEnabled", true}}});
 
     features.push_back({.id = "WorkloadPowerProfile",
                         .create = createWorkloadPowerProfileFeature,
@@ -478,7 +498,12 @@ inline FeatureList gpuFeatures()
               "xyz.openbmc_project.State.Chassis.PowerState.On"s},
              {"DeviceIndex", u64(0)},
              {"ClearableScalarGroup", std::vector<uint64_t>{2, 3, 4}},
-             {"AllStatesAssociationsEnabled", true}}});
+             {"AllStatesAssociationsEnabled", true},
+             // Switch and switch port the GPU is connected to
+             {"ConnectedSwitchAssociationPath",
+              optVar<std::string>("{ConnectedSwitch}")},
+             {"ConnectedSwitchPortAssociationPath",
+              optVar<std::string>("{ConnectedSwitchPort}")}}});
 
     features.push_back(
         {.id = "PCIe_0_PortInfo",

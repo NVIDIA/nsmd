@@ -15,15 +15,16 @@ namespace nsm
 
 NsmZone::NsmZone(sdbusplus::bus_t& bus, const std::string& name,
                  const std::string& type, const std::string& fabricObjPath,
-                 const std::string& zoneType) : NsmObject(name, type)
+                 const std::string& zoneType, const std::string& zoneName,
+                 bool routingEnabled) : NsmObject(name, type)
 {
     lg2::info("NsmFabricZone: create sensor:{NAME}", "NAME", name.c_str());
-    auto inventoryObjPath = fabricObjPath + "/zones/0";
+    auto inventoryObjPath = fabricObjPath + "/zones/" + zoneName;
 
     zoneIntf = std::make_unique<ZoneIntf>(bus, inventoryObjPath.c_str());
 
     zoneIntf->type(ZoneIntf::convertZoneTypeFromString(zoneType));
-    zoneIntf->routingEnabled(bool(true));
+    zoneIntf->routingEnabled(routingEnabled);
 }
 
 } // namespace nsm

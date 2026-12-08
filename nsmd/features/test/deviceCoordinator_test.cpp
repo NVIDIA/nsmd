@@ -71,10 +71,14 @@ class DeviceCoordinatorTest :
     NsmDeviceTable devices;
     common::Event event;
 
-    DeviceCoordinatorTest() : SensorManagerTest(devices) {}
+    DeviceCoordinatorTest() : SensorManagerTest(devices)
+    {
+        EmWatcher::instance().isFilled = true;
+    }
 
     ~DeviceCoordinatorTest()
     {
+        EmWatcher::instance().reset();
         cleanupDeviceSensors(devices);
     }
 

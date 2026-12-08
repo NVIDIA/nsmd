@@ -41,15 +41,17 @@ inline FeatureList cxIoFeatures()
     features.push_back(
         {.id = "NVLinkMgmtNicChassisAttributes",
          .create = createNVLinkMgmtNicChassisAttributesFeature,
-         .params = {
-             {"Name", "{device}"s},
-             {"ChassisType",
-              "xyz.openbmc_project.Inventory.Item.Chassis.ChassisType.Component"s},
-             {"LocationType",
-              "xyz.openbmc_project.Inventory.Decorator.Location.LocationTypes.Embedded"s},
-             {"LocationCode", optVar<std::string>("{LocationCode}")},
-             {"LocationContext", optVar<std::string>("{LocationContext}")},
-             {"FieldReplaceable", false}}});
+         .params =
+             {{"Name", "{device}"s},
+              {"ChassisType",
+               "xyz.openbmc_project.Inventory.Item.Chassis.ChassisType.Component"s},
+              {"LocationType",
+               "xyz.openbmc_project.Inventory.Decorator.Location.LocationTypes.Embedded"s},
+              {"LocationCode", optVar<std::string>("{LocationCode}")},
+              {"LocationContext", optVar<std::string>("{LocationContext}")},
+              {"FieldReplaceable", false}},
+         // false: no Decorator.Replaceable (HotPluggable, Replaceable)
+         .optional = {{"ReplaceableEnabled", true}}});
     // bridged_chassis / bridging_chassis to the SMA bridging this device
     features.push_back({.id = "ChassisAssociations",
                         .create = createChassisAssociationsFeature,
@@ -95,43 +97,49 @@ inline FeatureList cxIoFeatures()
              {"Priority", false},
              {"Count", var<uint64_t>("{PortCount}")},
              {"PortNameMap", optVar<std::vector<std::string>>("{PortNameMap}")},
+             // Port location from the three values below; a platform turns
+             // it off through NSM_Policy
+             {"PortLocationEnabled", true},
              {"PortLocationCodeMap",
               optVar<std::vector<std::string>>("{PortLocationCodeMap}")},
              {"PortLocationContext",
               optVar<std::string>("{PortLocationContext}")},
              {"PortLocationReference",
               optVar<std::string>("{PortLocationReference}")}}});
-    // PCIe device objects, all on chassis/<device>/PCIeDevices/<device>
+    // PCIe device objects, all on chassis/<device>/PCIeDevices/<deviceBase>
+    // (base name, as in the mockup, legacy HGX-R and nvlink_mgmt_nic)
     features.push_back({.id = "ChassisPCIeDeviceUUID",
                         .create = createChassisPCIeDeviceUUIDFeature,
-                        .params = {{"Name", "{device}"s}}});
+                        .params = {{"Name", "{deviceBase}"s}}});
     features.push_back(
         {.id = "ChassisPCIeDeviceAssociations",
          .create = createChassisPCIeDeviceAssociationsFeature,
-         .params = {{"Name", "{device}"s},
+         .params = {{"Name", "{deviceBase}"s},
                     {"ChassisAssociationPaths",
                      std::vector<std::string>{"chassis/{device}"}}}});
     features.push_back({.id = "ChassisPCIeDeviceAsset",
                         .create = createChassisPCIeDeviceAssetFeature,
-                        .params = {{"Name", "{device}"s}}});
+                        .params = {{"Name", "{deviceBase}"s}}});
     features.push_back({.id = "ChassisPCIeDeviceHealth",
                         .create = createChassisPCIeDeviceHealthFeature,
-                        .params = {{"Name", "{device}"s}}});
+                        .params = {{"Name", "{deviceBase}"s}}});
     // PCIe device; the AER error status is created with it
     features.push_back(
         {.id = "ChassisPCIeDeviceMultiPortPCIeDevice",
          .create = createChassisPCIeDeviceMultiPortPCIeDeviceFeature,
-         .params = {{"Name", "{device}"s}}});
+         .params = {{"Name", "{deviceBase}"s}}});
     features.push_back(
         {.id = "ChassisPCIeDeviceAERErrorStatus",
          .create = createChassisPCIeDeviceRetimerAERErrorStatusFeature,
-         .params = {{"Name", "{device}"s}}});
-    // PCIe fabric, on fabrics/<Name>
+         .params = {{"Name", "{deviceBase}"s}}});
+    // PCIe fabric, on fabrics/<Name>; name from the EM FabricName variable
+    // (HGX-R HGX_PCIeTopology_<n>, VR PCIeTopology_CX_<n>); its zones and
+    // endpoints from the EM topology record of the same name, if any
     features.push_back(
         {.id = "PCIeRetimerFabrics",
          .create = createPCIeRetimerFabricsFeature,
          .params = {
-             {"Name", "{platformPrefix}PCIeTopology_{deviceBase}"s},
+             {"Name", var<std::string>("{FabricName}")},
              {"FabricType",
               "xyz.openbmc_project.Inventory.Item.Fabric.FabricType.PCIe"s},
              {"ChassisAssociationPaths",
@@ -140,37 +148,38 @@ inline FeatureList cxIoFeatures()
     features.push_back(
         {.id = "MultiPortPCIeSwitchDevice",
          .create = createMultiPortPCIeSwitchDeviceFeature,
-         .params = {
-             {"Name", var<std::string>("{SwitchName}")},
-             {"FabricName", "{platformPrefix}PCIeTopology_{deviceBase}"s},
-             {"DeviceInstance", var<uint64_t>("{instance}")},
-             {"ParentChassisAssociationPaths",
-              std::vector<std::string>{"chassis/{device}"}},
-             {"FabricAssociationPaths",
-              std::vector<std::string>{
-                  "fabrics/{platformPrefix}PCIeTopology_{deviceBase}"}}}});
+         .params = {{"Name", var<std::string>("{SwitchName}")},
+                    {"FabricName", var<std::string>("{FabricName}")},
+                    {"DeviceInstance", var<uint64_t>("{instance}")},
+                    {"ParentChassisAssociationPaths",
+                     std::vector<std::string>{"chassis/{device}"}},
+                    {"FabricAssociationPaths",
+                     std::vector<std::string>{"fabrics/{FabricName}"}}}});
     // PCIe links, ports discovered under <switch>/Ports/
     features.push_back(
         {.id = "MultiPCIeLink",
          .create = createMultiPCIeLinkFeature,
-         .params = {
-             {"Name", "PCIePorts"s},
-             {"FabricName", "{platformPrefix}PCIeTopology_{deviceBase}"s},
-             {"SwitchName", var<std::string>("{SwitchName}")},
-             {"UpstreamPortName", "UP"s},
-             {"DownstreamPortName", "DOWN"s},
-             {"ParentDeviceAssociationsEnabled", true}}});
-    // Fabric zone, on fabrics/<FabricName>/zones/0; off by default,
-    // enabled per platform through FeatureOverrides
+         .params = {{"Name", "PCIePorts"s},
+                    {"FabricName", var<std::string>("{FabricName}")},
+                    {"SwitchName", var<std::string>("{SwitchName}")},
+                    {"UpstreamPortName", "UP"s},
+                    {"DownstreamPortName", "DOWN"s},
+                    {"ParentDeviceAssociationsEnabled", true}}});
+    // External PCIe fabrics: each EM topology record whose FabricHost Device
+    // is this device (HGX-R ConnectX_1, ConnectX_7), on fabrics/<record>,
+    // with its zones and endpoints, this device's switch and its ports of
+    // upstream port 1; nothing on other devices
     features.push_back(
-        {.id = "FabricsZone",
-         .enabled = false,
-         .create = createFabricsZoneFeature,
+        {.id = "EWTrafficFabric",
+         .create = createEWTrafficFabricFeature,
          .params = {
-             {"Name", "Zone0"s},
-             {"ZoneType",
-              "xyz.openbmc_project.Inventory.Item.Zone.ZoneType.Default"s},
-             {"FabricName", "{platformPrefix}PCIeTopology_{deviceBase}"s}}});
+             {"SwitchName", var<std::string>("{SwitchName}")},
+             {"FabricType",
+              "xyz.openbmc_project.Inventory.Item.Fabric.FabricType.PCIe"s},
+             {"DeviceInstance", var<uint64_t>("{instance}")},
+             {"ChassisAssociationPaths",
+              std::vector<std::string>{"chassis/{device}"}},
+             {"UpstreamPortIndex", uint64_t{1}}}});
 
     // IRoT chassis with its slots; one array per slot field, element i is
     // slot i + 1
@@ -251,6 +260,15 @@ inline FeatureList cxIoFeatures()
                     {"FieldReplaceable", false}}});
 
 #ifdef ENABLE_DEBUG_TOKEN
+    // NIC debug token on the device chassis (debug_token/<device>); off by
+    // default (VR has none), enabled per platform policy (HGX-R)
+    features.push_back(
+        {.id = "ChassisDebugToken",
+         .enabled = false,
+         .create = createDebugTokenFeature,
+         .params = {{"ChassisName", "{device}"s},
+                    {"DebugTokenType", std::vector<std::string>{"NIC"}}}});
+    // Unified debug token on the IRoT
     features.push_back(
         {.id = "DebugToken",
          .create = createDebugTokenFeature,

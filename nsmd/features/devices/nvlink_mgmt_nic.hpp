@@ -75,14 +75,18 @@ inline FeatureList nvlinkMgmtNicFeatures()
              {"LocationType",
               "xyz.openbmc_project.Inventory.Decorator.Location.LocationTypes.Embedded"s}}});
     // Network adapter, on chassis/<device>/NetworkAdapters/<Name>; no mode
-    // objects, the device has no device modes
+    // objects, the device has no device modes. The NVSwitch management ports
+    // in the NIC's NVLink topology entry get associated_pcie_bridge back to it
     features.push_back(
         {.id = "NetworkAdapter",
          .create = createNetworkAdapterFeature,
          .params = {{"Name", var<std::string>("{NetworkAdapterName}")},
                     {"ParentChassisAssociationPaths",
-                     std::vector<std::string>{"chassis/{device}"}}}});
-    // NVLink management ports, on <adapter>/Ports/NVLinkManagement_<i>
+                     std::vector<std::string>{"chassis/{device}"}},
+                    {"TopologyLinkInterface", "NVLinkLinks"s}}});
+    // NVLink management ports, on <adapter>/Ports/NVLinkManagement_<i>; links
+    // to the NVSwitch management ports come from the NIC's NVLink topology
+    // entry
     features.push_back(
         {.id = "NVLinkManagementPort",
          .create = createNVLinkFeature,
@@ -91,7 +95,12 @@ inline FeatureList nvlinkMgmtNicFeatures()
              {"ParentObjPath",
               "/xyz/openbmc_project/inventory/system/chassis/{device}/NetworkAdapters/{NetworkAdapterName}"s},
              {"Priority", false},
-             {"Count", u64(2)}}});
+             {"Count", u64(2)},
+             {"TopologyLinkInterface", "NVLinkLinks"s},
+             {"PeerDeviceAssociation",
+              std::vector<std::string>{"associated_switch", "connected_port"}},
+             {"PeerPortAssociation",
+              std::vector<std::string>{"switch_port", "pcie_bridge_port"}}}});
     // PCIe upstream port, on <adapter>/Ports/PCIe_0: Item.Port, Health,
     // PortState (static), PortInfo/PortWidth (link speed and width polled),
     // PCIeECC (error counters polled); parent_device to the adapter. An empty

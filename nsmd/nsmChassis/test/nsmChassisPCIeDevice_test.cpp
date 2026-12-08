@@ -206,6 +206,45 @@ TEST_F(NsmChassisPCIeDeviceTest, goodTestCreateDeviceSensors)
               std::get<2>(links[1]));
 }
 
+TEST_F(NsmChassisPCIeDeviceTest, goodTestAssociationsFeatureConnectedPort)
+{
+    auto rc = runPCIeDeviceFeature(
+        mockManager, nsm::features::createChassisPCIeDeviceAssociationsFeature,
+        gpu, chassisName, name,
+        {{"ChassisAssociationPaths",
+          std::vector<std::string>{"chassis/" + chassisName}},
+         {"ConnectedPortAssociationPath",
+          std::string("fabrics/HGX_PCIeTopology_0/Switches/"
+                      "ConnectX_Switch_0/Ports/DOWN_0")}});
+
+    EXPECT_EQ(rc.data(), NSM_SUCCESS);
+    auto associationsObject =
+        dynamic_pointer_cast<NsmInterfaceProvider<AssociationDefinitionsIntf>>(
+            gpu->deviceSensors.back());
+    ASSERT_NE(nullptr, associationsObject);
+    auto links = associationsObject->invoke(pdiMethod(associations));
+    ASSERT_EQ(2, links.size());
+    EXPECT_EQ("connected_port", std::get<0>(links[1]));
+    EXPECT_EQ("connected_pciedevice", std::get<1>(links[1]));
+    EXPECT_EQ("/xyz/openbmc_project/inventory/system/fabrics/"
+              "HGX_PCIeTopology_0/Switches/ConnectX_Switch_0/Ports/"
+              "DOWN_0",
+              std::get<2>(links[1]));
+}
+
+TEST_F(NsmChassisPCIeDeviceTest, goodTestAssociationsFeatureEmptyConnectedPort)
+{
+    const size_t before = gpu->deviceSensors.size();
+    auto rc = runPCIeDeviceFeature(
+        mockManager, nsm::features::createChassisPCIeDeviceAssociationsFeature,
+        gpu, chassisName, name,
+        {{"ChassisAssociationPaths", std::vector<std::string>{""}},
+         {"ConnectedPortAssociationPath", std::string("")}});
+
+    EXPECT_EQ(rc.data(), NSM_SUCCESS);
+    EXPECT_EQ(before, gpu->deviceSensors.size());
+}
+
 TEST_F(NsmChassisPCIeDeviceTest, goodTestAssociationsFeatureNoPaths)
 {
     const size_t before = gpu->deviceSensors.size();

@@ -42,6 +42,9 @@ inline FeatureList hmcErotFeatures()
              {"Name", "{device}"s},
              {"ImageCopyEnabled", true},
              {"ImageCopyPolicyEnabled", true},
+             // Background copy status (ImageCopyState); off by default,
+             // enabled per platform through NSM_Policy
+             {"ImageCopyStateEnabled", false},
              {"SlotChassisName",
               std::vector<std::string>{"{device}", "{device}",
                                        "{parentChassisName}",

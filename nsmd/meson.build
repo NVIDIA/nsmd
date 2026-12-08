@@ -152,6 +152,13 @@ if not nsmd_subdirs_all and get_option('enable-selective-wipe').enabled() and no
     endforeach
 endif
 
+# nsmDeviceInventory uses the topology reader, zones and endpoints from nsmPort.
+if not nsmd_subdirs_all and nsmd_subdirs_include.contains('nsmDeviceInventory') and not nsmd_subdirs_include.contains(
+    'nsmPort',
+)
+    nsmd_subdirs_include += ['nsmPort']
+endif
+
 # Process subdirs: included if nsmd-subdirs-all=true OR in nsmd-subdirs-include
 foreach d : valid_nsmd_subdirs
     if subdir_should_skip.get(d, false)
@@ -190,6 +197,7 @@ if not get_option('b_coverage')
         'nsmd.cpp',
         'socketIo.cpp',
         '../common/dBusHandler.cpp',
+        'features/discovery/emWatcherDbus.cpp',
         implicit_include_directories: false,
         include_directories: include_directories(nsmd_headers),
         dependencies: deps,
@@ -237,6 +245,7 @@ if get_option('tests').enabled()
         'nsmd_test',
         '../common/test/mockDBusHandler.cpp',
         '../common/test/mockSocketIo.cpp',
+        'features/test/mockEmWatcherDbus.cpp',
         implicit_include_directories: false,
         include_directories: include_directories(tests_include_dirs),
         dependencies: [deps, gmock],

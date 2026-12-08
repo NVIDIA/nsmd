@@ -78,6 +78,17 @@ PolicyStore::PolicyStore(sdbusplus::bus_t& bus, std::function<void()> onReady) :
         sdbusplus::bus::match::rules::interfacesAdded(
             "/xyz/openbmc_project/inventory"),
         [this](sdbusplus::message::message& msg) { interfacesAdded(msg); });
+    filledSubscription = EmWatcher::instance().onFilled([this]() {
+        if (isReady && this->onReady)
+        {
+            this->onReady();
+        }
+    });
+}
+
+bool PolicyStore::ready() const
+{
+    return isReady && EmWatcher::instance().filled();
 }
 
 void PolicyStore::arm()
@@ -173,7 +184,11 @@ requester::Coroutine PolicyStore::run()
 
     isReady = true;
     lg2::info("Feature policy ready: {KINDS} kinds", "KINDS", byKind.size());
-    if (onReady)
+    if (!EmWatcher::instance().filled())
+    {
+        lg2::info("Feature policy: waiting for the EM cache");
+    }
+    else if (onReady)
     {
         onReady();
     }

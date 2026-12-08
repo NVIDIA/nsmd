@@ -177,7 +177,7 @@ DeviceCoordinator::DeviceCoordinator(SensorManager& manager,
                    "COUNT", pending.size());
                start();
            }),
-    discovery(bus, event,
+    discovery(event,
               [this](DiscoveredDevice device) { onDevice(std::move(device)); })
 {}
 
@@ -213,11 +213,11 @@ requester::Coroutine DeviceCoordinator::processQueue()
         uint8_t rc = co_await resolveAndCreate(std::move(device), budget);
         if (rc != NSM_SW_SUCCESS)
         {
-            // Failed before any feature was created; a later
-            // InterfacesAdded for the record may retry it.
-            lg2::info("NSM_Telemetry {PATH}: device not created, retried on "
-                      "the next InterfacesAdded",
-                      "PATH", telemetryPath);
+            // The cache ignores a republished record: no retry until nsmd
+            // restarts.
+            lg2::error(
+                "NSM_Telemetry {PATH}: device not created, skipped until nsmd restarts",
+                "PATH", telemetryPath);
             discovery.forget(telemetryPath);
             continue;
         }

@@ -34,7 +34,7 @@ namespace nsm::features
 constexpr auto telemetryInterface =
     "xyz.openbmc_project.Configuration.NSM_Telemetry";
 constexpr auto telemetryOverridesInterface =
-    "xyz.openbmc_project.Configuration.NSM_Telemetry.FeatureOverrides";
+    "xyz.openbmc_project.Configuration.NSM_Telemetry.ParameterOverrides";
 constexpr auto policyInterface = "xyz.openbmc_project.Configuration.NSM_Policy";
 /** @brief Prefix of the Policy<N> entry interfaces of an NSM_Policy record */
 constexpr auto policyEntryPrefix =

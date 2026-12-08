@@ -18,8 +18,6 @@
 /*
  * Additional branch coverage tests for nsmPort.cpp:
  * - createNVLinkFeature: device types, port counts, network port addresses
- * - getTopologyObjPath: all switch cases
- * - coGetTopologyData: association parsing edge cases
  * - NsmPort constructor
  * - NsmGetPortECCCounters: genRequestMsg valid/invalid, handleResponseMsg
  * - NsmPortMetrics: additional metric counters
@@ -39,12 +37,6 @@ using namespace ::testing;
 #include "features/feature.hpp"
 #include "nsmPort.hpp"
 #include "test/commonMock.hpp"
-
-namespace nsm
-{
-std::string getTopologyObjPath(const std::string& deviceName,
-                               const uint8_t deviceType);
-} // namespace nsm
 
 using namespace nsm;
 
@@ -133,47 +125,6 @@ struct NsmPortBranch4Test :
         return buf;
     }
 };
-
-// ===========================================================================
-// getTopologyObjPath: all device type switch cases
-// ===========================================================================
-
-TEST_F(NsmPortBranch4Test, GetTopologyObjPath_GPU)
-{
-    auto path = getTopologyObjPath("devA", NSM_DEV_ID_GPU);
-    EXPECT_NE(path.find("GPU/"), std::string::npos);
-    EXPECT_NE(path.find("devA"), std::string::npos);
-}
-
-TEST_F(NsmPortBranch4Test, GetTopologyObjPath_SWITCH)
-{
-    auto path = getTopologyObjPath("devB", NSM_DEV_ID_SWITCH);
-    EXPECT_NE(path.find("SWITCH/"), std::string::npos);
-}
-
-TEST_F(NsmPortBranch4Test, GetTopologyObjPath_PCIE_BRIDGE)
-{
-    auto path = getTopologyObjPath("devC", NSM_DEV_ID_PCIE_BRIDGE);
-    EXPECT_NE(path.find("PCIE_BRIDGE/"), std::string::npos);
-}
-
-TEST_F(NsmPortBranch4Test, GetTopologyObjPath_EROT)
-{
-    auto path = getTopologyObjPath("devD", NSM_DEV_ID_EROT);
-    EXPECT_NE(path.find("EROT/"), std::string::npos);
-}
-
-TEST_F(NsmPortBranch4Test, GetTopologyObjPath_CPU)
-{
-    auto path = getTopologyObjPath("devE", NSM_DEV_ID_CPU);
-    EXPECT_NE(path.find("CPU/"), std::string::npos);
-}
-
-TEST_F(NsmPortBranch4Test, GetTopologyObjPath_Default)
-{
-    auto path = getTopologyObjPath("devF", 0xFF);
-    EXPECT_EQ(path, "");
-}
 
 // ===========================================================================
 // createNVLinkFeature: no NsmDevice in the context -> NSM_ERROR

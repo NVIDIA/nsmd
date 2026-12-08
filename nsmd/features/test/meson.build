@@ -9,6 +9,7 @@ tests = [
     'associations_test',
     'deviceCoordinator_test',
     'telemetryDiscovery_test',
+    'emWatcher_test',
 ]
 
 foreach t : tests

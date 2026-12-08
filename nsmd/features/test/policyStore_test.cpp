@@ -61,11 +61,23 @@ class PolicyStoreTest : public ::testing::Test
     PolicyStoreTest() :
         bus(std::make_shared<sdbusplus::asio::connection>(io)),
         store(*bus, [this]() { ++readyCalls; })
-    {}
+    {
+        EmWatcher::instance().isFilled = true;
+    }
 
     ~PolicyStoreTest() override
     {
+        EmWatcher::instance().reset();
         ::testing::Mock::VerifyAndClearExpectations(&mockDBus);
+    }
+
+    void expectTopologyAndNoPolicy()
+    {
+        expectSubtree(topologyReadinessInterface,
+                      {{"/xyz/openbmc_project/inventory/system/topology",
+                        {{"xyz.openbmc_project.EntityManager",
+                          {topologyReadinessInterface}}}}});
+        expectSubtree(policyInterface, {});
     }
 
     void expectSubtree(const std::string& interface,
@@ -111,6 +123,34 @@ TEST_F(PolicyStoreTest, Arm_TopologyReadinessFound_LoadsAndBecomesReady)
 
     store.arm();
 
+    EXPECT_TRUE(store.ready());
+    EXPECT_EQ(readyCalls, 1);
+}
+
+TEST_F(PolicyStoreTest, Arm_EmCacheNotFilled_ReadyOnceFilled)
+{
+    EmWatcher::instance().isFilled = false;
+    expectTopologyAndNoPolicy();
+
+    store.arm();
+
+    EXPECT_FALSE(store.ready());
+    EXPECT_EQ(readyCalls, 0);
+
+    EmWatcher::instance().finishFill();
+    EXPECT_TRUE(store.ready());
+    EXPECT_EQ(readyCalls, 1);
+}
+
+TEST_F(PolicyStoreTest, EmCacheFilledBeforePolicy_NoCallbackFromFill)
+{
+    EmWatcher::instance().isFilled = false;
+    EmWatcher::instance().finishFill();
+    EXPECT_EQ(readyCalls, 0);
+    EXPECT_FALSE(store.ready());
+
+    expectTopologyAndNoPolicy();
+    store.arm();
     EXPECT_TRUE(store.ready());
     EXPECT_EQ(readyCalls, 1);
 }

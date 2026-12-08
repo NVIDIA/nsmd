@@ -42,6 +42,7 @@
 #include "features/associations.hpp"
 #include "globals.hpp"
 #include "nsmDeviceInventoryFeatures.hpp"
+#include "nsmPort/nsmTopology.hpp"
 #include "sensorManager.hpp"
 
 #include <phosphor-logging/lg2.hpp>
@@ -1294,6 +1295,33 @@ requester::Coroutine
     std::vector<utils::Association> associations{};
     addAssociations(associations, params, "ParentChassisAssociationPaths",
                     "parent_chassis", "network_adapters");
+    // The switch ports in the device's topology entry get
+    // associated_pcie_bridge back to this adapter
+    if (auto linkInterface = param<std::string>(params,
+                                                "TopologyLinkInterface"))
+    {
+        std::optional<TopologyEntry> entry;
+        co_await NsmTopology::findEntry(deviceBaseName(dev), *linkInterface,
+                                        entry);
+        if (entry)
+        {
+            for (const auto& link : entry->links)
+            {
+                auto peerDevice = associationTarget(link.peerDevice);
+                if (!peerDevice)
+                {
+                    continue;
+                }
+                for (const auto& peerPort : link.peerPorts)
+                {
+                    associations.push_back(
+                        {"connected_port", "associated_pcie_bridge",
+                         utils::makeDBusNameValid(*peerDevice + "/Ports/" +
+                                                  peerPort)});
+                }
+            }
+        }
+    }
     auto nsmDevice = dev.device;
 
     auto networkAdapterDI = std::make_shared<NsmNetworkAdapterDI>(

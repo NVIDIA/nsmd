@@ -52,6 +52,10 @@ requester::Coroutine
     createPCIeRetimerFabricsFeature(SensorManager& manager,
                                     const DeviceContext& dev,
                                     const dbus::PropertyMap& params);
+requester::Coroutine
+    createEWTrafficFabricFeature(SensorManager& manager,
+                                 const DeviceContext& dev,
+                                 const dbus::PropertyMap& params);
 
 // nsmPCIeRetimerSwitchDI.cpp
 requester::Coroutine

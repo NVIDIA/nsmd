@@ -11,7 +11,11 @@
 #define private public
 #define protected public
 
+#include "features/discovery/emWatcher.hpp"
 #include "nsmPCIeRetimerFabricsDI.hpp"
+#include "nsmPort/nsmEndpoint.hpp"
+#include "nsmPort/nsmTopology.hpp"
+#include "nsmPort/nsmZone.hpp"
 
 using namespace nsm;
 using namespace ::testing;
@@ -226,4 +230,219 @@ TEST_F(NsmPCIeRetimerFabricsDIFactoryTest,
                       {"FabricType", std::string(fabricTypeEthernet)}});
     EXPECT_EQ(rc.data(), NSM_SUCCESS);
     EXPECT_EQ(retimer->deviceSensors.size(), before + 1);
+}
+
+// =============================================================================
+// Zones and endpoints from the EM topology record; external PCIe fabrics
+// =============================================================================
+
+namespace
+{
+
+using Assoc = std::tuple<std::string, std::string, std::string>;
+
+const std::string emService = "xyz.openbmc_project.EntityManager";
+const std::string topologyRoot =
+    "/xyz/openbmc_project/inventory/system/topology";
+const std::string inventoryRoot = "/xyz/openbmc_project/inventory/system";
+const std::string linksInterface =
+    "xyz.openbmc_project.Configuration.PCIeLinks";
+const std::string zonesInterface =
+    "xyz.openbmc_project.Configuration.FabricZones";
+const std::string hostInterface =
+    "xyz.openbmc_project.Configuration.FabricHost";
+const std::string externalFabricPath = inventoryRoot + "/fabrics/Fabric_E";
+const std::string hostSwitch = externalFabricPath + "/Switches/CX_Switch_1";
+
+} // namespace
+
+struct NsmPCIeFabricMembersTest : public NsmPCIeRetimerFabricsDIFactoryTest
+{
+    GetSubTreeResponse subtree;
+
+    NsmPCIeFabricMembersTest()
+    {
+        NsmTopology::reset();
+    }
+
+    ~NsmPCIeFabricMembersTest() override
+    {
+        Mock::VerifyAndClearExpectations(&mockDBus);
+        NsmTopology::reset();
+    }
+
+    /** @brief Fabric_E hosted by ConnectX_1: zone 0 with CX_Switch_0 and
+     *  CX_Switch_2, CX_Switch_0 linked to CX_Switch_1 DOWN_0
+     */
+    void externalRecord()
+    {
+        const auto recordPath = topologyRoot + "/Fabric_E";
+        const auto zonesPath = recordPath + "/Zones";
+        const auto entryPath = recordPath + "/CX_Switch_0";
+        subtree.push_back({recordPath, {{emService, {hostInterface}}}});
+        subtree.push_back(
+            {zonesPath,
+             {{emService, {zonesInterface, zonesInterface + ".Zones0"}}}});
+        subtree.push_back(
+            {entryPath,
+             {{emService, {linksInterface, linksInterface + ".Links0"}}}});
+        EXPECT_CALL(mockDBus, getSubtree(topologyRoot, 0, _))
+            .WillRepeatedly(Return(subtree));
+
+        utils::MockDbusAsync::propertyMap(recordPath, hostInterface)["Device"] =
+            std::string("ConnectX_1");
+        auto& zone = utils::MockDbusAsync::propertyMap(
+            zonesPath, zonesInterface + ".Zones0");
+        zone["Type"] = std::string(
+            "xyz.openbmc_project.Inventory.Item.Zone.ZoneType.Default");
+        zone["RoutingEnabled"] = true;
+        zone["Endpoints"] = std::vector<std::string>{"CX_Switch_0",
+                                                     "CX_Switch_2"};
+        zone["Entities"] =
+            std::vector<std::string>{"fabrics/Fabric_0/Switches/CX_Switch_0",
+                                     "fabrics/Fabric_2/Switches/CX_Switch_2"};
+        auto& link = utils::MockDbusAsync::propertyMap(
+            entryPath, linksInterface + ".Links0");
+        link["PeerDevice"] =
+            std::string("fabrics/Fabric_E/Switches/CX_Switch_1");
+        link["Port"] = std::vector<std::string>{"UP_1"};
+        link["PeerPort"] = std::vector<std::string>{"DOWN_0"};
+
+        // The startup fill of the topology watch
+        auto fill = features::EmWatcher::instance().fillWatch(
+            {{NsmTopology::topologyRoot}, {}});
+        EXPECT_TRUE(fill.done());
+    }
+
+    template <typename T>
+    std::vector<std::shared_ptr<T>> objects() const
+    {
+        std::vector<std::shared_ptr<T>> found;
+        for (const auto& object : retimer->deviceSensors)
+        {
+            if (auto typed = std::dynamic_pointer_cast<T>(object))
+            {
+                found.push_back(typed);
+            }
+        }
+        return found;
+    }
+
+    std::vector<Assoc> endpointAssociations(const std::string& name) const
+    {
+        for (const auto& endpoint : objects<NsmEndpoint>())
+        {
+            if (endpoint->getName() == name)
+            {
+                return endpoint->associationDefIntf->associations();
+            }
+        }
+        return {};
+    }
+
+    bool hasObject(const std::string& name) const
+    {
+        return std::ranges::any_of(
+            retimer->deviceSensors,
+            [&name](const auto& object) { return object->getName() == name; });
+    }
+
+    requester::Coroutine createExternal(const std::string& deviceName)
+    {
+        auto dev = makeDev();
+        dev.name = deviceName;
+        return nsm::features::createEWTrafficFabricFeature(
+            mockManager, dev,
+            {{"SwitchName", std::string("CX_Switch_1")},
+             {"FabricType", std::string(fabricTypePCIe)},
+             {"DeviceInstance", uint64_t{1}},
+             {"ChassisAssociationPaths",
+              std::vector<std::string>{"chassis/" + deviceName}},
+             {"UpstreamPortIndex", uint64_t{1}}});
+    }
+};
+
+TEST_F(NsmPCIeFabricMembersTest, Fabric_ZonesAndEndpointsFromItsRecord)
+{
+    externalRecord();
+
+    auto rc = create({{"Name", std::string("Fabric_E")},
+                      {"FabricType", std::string(fabricTypePCIe)}});
+    ASSERT_TRUE(rc.done());
+    EXPECT_EQ(rc.data(), NSM_SUCCESS);
+    EXPECT_EQ(objects<NsmPCIeRetimerFabricDI>().size(), 1u);
+    ASSERT_EQ(objects<NsmZone>().size(), 1u);
+    ASSERT_EQ(objects<NsmEndpoint>().size(), 2u);
+
+    const auto zonePath = externalFabricPath + "/zones/0";
+    EXPECT_EQ(endpointAssociations("CX_Switch_0"),
+              (std::vector<Assoc>{
+                  {"entity_link", "endpoint",
+                   inventoryRoot + "/fabrics/Fabric_0/Switches/CX_Switch_0"},
+                  {"zone", "zone_endpoints", zonePath},
+                  {"switch", "all_endpoints", hostSwitch},
+                  {"connected_port", "associated_endpoint",
+                   hostSwitch + "/Ports/DOWN_0"}}));
+    // No entry: no switch links
+    EXPECT_EQ(endpointAssociations("CX_Switch_2"),
+              (std::vector<Assoc>{
+                  {"entity_link", "endpoint",
+                   inventoryRoot + "/fabrics/Fabric_2/Switches/CX_Switch_2"},
+                  {"zone", "zone_endpoints", zonePath}}));
+}
+
+TEST_F(NsmPCIeFabricMembersTest, Fabric_NoRecord_FabricOnly)
+{
+    EXPECT_CALL(mockDBus, getSubtree(topologyRoot, 0, _))
+        .WillRepeatedly(Return(subtree));
+
+    auto rc = create({{"Name", std::string("Fabric_V")},
+                      {"FabricType", std::string(fabricTypePCIe)}});
+    ASSERT_TRUE(rc.done());
+    EXPECT_EQ(rc.data(), NSM_SUCCESS);
+    EXPECT_EQ(objects<NsmPCIeRetimerFabricDI>().size(), 1u);
+    EXPECT_TRUE(objects<NsmZone>().empty());
+    EXPECT_TRUE(objects<NsmEndpoint>().empty());
+}
+
+TEST_F(NsmPCIeFabricMembersTest, External_HostCreatesFabricMembersSwitchPorts)
+{
+    externalRecord();
+
+    auto rc = createExternal("HGX_ConnectX_1");
+    ASSERT_TRUE(rc.done());
+    EXPECT_EQ(rc.data(), NSM_SUCCESS);
+    auto fabrics = objects<NsmPCIeRetimerFabricDI>();
+    ASSERT_EQ(fabrics.size(), 1u);
+    EXPECT_EQ(fabrics[0]->getName(), "Fabric_E");
+    EXPECT_EQ(
+        fabrics[0]->associationDefIntf->associations(),
+        (std::vector<Assoc>{{"chassis", "fabrics",
+                             inventoryRoot + "/chassis/HGX_ConnectX_1"}}));
+    EXPECT_EQ(objects<NsmZone>().size(), 1u);
+    EXPECT_EQ(objects<NsmEndpoint>().size(), 2u);
+    EXPECT_EQ(endpointAssociations("CX_Switch_0").size(), 4u);
+    // The switch and its port discovery
+    EXPECT_TRUE(hasObject("CX_Switch_1"));
+    EXPECT_TRUE(hasObject("PCIePorts"));
+}
+
+TEST_F(NsmPCIeFabricMembersTest, External_OtherDevice_Nothing)
+{
+    externalRecord();
+    const size_t before = retimer->deviceSensors.size();
+
+    auto rc = createExternal("HGX_ConnectX_0");
+    ASSERT_TRUE(rc.done());
+    EXPECT_EQ(rc.data(), NSM_SUCCESS);
+    EXPECT_EQ(retimer->deviceSensors.size(), before);
+}
+
+TEST_F(NsmPCIeFabricMembersTest, External_NoNsmDevice_Error)
+{
+    auto dev = makeDev();
+    dev.device = nullptr;
+    auto rc = nsm::features::createEWTrafficFabricFeature(mockManager, dev, {});
+    ASSERT_TRUE(rc.done());
+    EXPECT_EQ(rc.data(), NSM_ERROR);
 }

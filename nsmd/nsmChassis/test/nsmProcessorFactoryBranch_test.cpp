@@ -31,6 +31,7 @@ using namespace ::testing;
 
 #include "features/creators.hpp"
 #include "features/feature.hpp"
+#include "globals.hpp"
 #include "nsmProcessor.hpp"
 #include "nsmWorkloadPowerProfile.hpp"
 
@@ -138,6 +139,22 @@ TEST_F(NsmProcessorBatch12CTest,
     // createPowerCap adds NsmPowerCap (RR) + 3 static sensors
     EXPECT_GE(gpu->roundRobinSensors.size(), 1u);
     EXPECT_GE(gpu->staticSensors.size(), 3u);
+    ASSERT_FALSE(mockManager.powerCapList.empty());
+    EXPECT_TRUE(
+        mockManager.powerCapList.back()->getPowerCapIntf()->parents.empty());
+}
+
+TEST_F(NsmProcessorBatch12CTest,
+       createPowerCapFeature_CompositeNumericSensorsEnabled)
+{
+    auto rc = run(nsm::features::createPowerCapFeature,
+                  "HGX_GPU_SXM_PwrCap_CNS",
+                  {{"CompositeNumericSensorsEnabled", true}});
+
+    EXPECT_EQ(rc.data(), NSM_SUCCESS);
+    ASSERT_FALSE(mockManager.powerCapList.empty());
+    EXPECT_EQ(mockManager.powerCapList.back()->getPowerCapIntf()->parents,
+              std::vector<std::string>{totalGpuPowerControlPath.string()});
 }
 
 // =============================================================================

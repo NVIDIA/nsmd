@@ -3944,7 +3944,9 @@ requester::Coroutine
             bus, name, type, inventoryObjPath, *locationCode);
         nsmDevice->addDeviceSensors(sensor);
     }
-    if (auto context = param<std::string>(params, "LocationContext"))
+    // EM publishes "" for a LocationContext the topology does not set
+    if (auto context = param<std::string>(params, "LocationContext");
+        context && !context->empty())
     {
         auto sensor = std::make_shared<
             NsmInterfaceProvider<LocationContextIntfProcessor>>(
@@ -3952,7 +3954,10 @@ requester::Coroutine
         sensor->invoke(pdiMethod(locationContext), *context);
         nsmDevice->addDeviceSensors(sensor);
     }
-    if (auto replaceable = param<bool>(params, "FieldReplaceable"))
+    // ReplaceableEnabled false: no Decorator.Replaceable (Replaceable and
+    // HotPluggable) on platforms that do not expose them
+    if (auto replaceable = param<bool>(params, "FieldReplaceable");
+        replaceable && param<bool>(params, "ReplaceableEnabled").value_or(true))
     {
         auto sensor =
             std::make_shared<NsmInterfaceProvider<ReplaceableIntfProcessor>>(
@@ -4057,6 +4062,11 @@ requester::Coroutine createPowerCapFeature(SensorManager& manager,
     std::string inventoryObjPath = processorInventoryObjPath(dev);
 
     dbus::PropertyMap properties{};
+    if (param<bool>(params, "CompositeNumericSensorsEnabled").value_or(false))
+    {
+        properties["CompositeNumericSensors"] =
+            std::vector<std::string>{totalGpuPowerControlPath.string()};
+    }
     createPowerCap(dev.device, bus, name, type, inventoryObjPath, properties,
                    manager);
 

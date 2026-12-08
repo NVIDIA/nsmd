@@ -1208,60 +1208,6 @@ TEST_F(NsmPortBranch2Test,
 }
 
 // ===========================================================================
-// Forward declarations for testing getTopologyObjPath
-// ===========================================================================
-namespace nsm
-{
-std::string getTopologyObjPath(const std::string& deviceName,
-                               uint8_t deviceType);
-} // namespace nsm
-
-// ===========================================================================
-// getTopologyObjPath - all device type switch cases
-// ===========================================================================
-TEST_F(NsmPortBranch2Test, GetTopologyObjPath_GPU)
-{
-    auto path = getTopologyObjPath("dev0", NSM_DEV_ID_GPU);
-    EXPECT_EQ(path,
-              "/xyz/openbmc_project/inventory/system/linktopology/GPU/dev0");
-}
-
-TEST_F(NsmPortBranch2Test, GetTopologyObjPath_SWITCH)
-{
-    auto path = getTopologyObjPath("sw0", NSM_DEV_ID_SWITCH);
-    EXPECT_EQ(path,
-              "/xyz/openbmc_project/inventory/system/linktopology/SWITCH/sw0");
-}
-
-TEST_F(NsmPortBranch2Test, GetTopologyObjPath_PCIE_BRIDGE)
-{
-    auto path = getTopologyObjPath("br0", NSM_DEV_ID_PCIE_BRIDGE);
-    EXPECT_EQ(
-        path,
-        "/xyz/openbmc_project/inventory/system/linktopology/PCIE_BRIDGE/br0");
-}
-
-TEST_F(NsmPortBranch2Test, GetTopologyObjPath_EROT)
-{
-    auto path = getTopologyObjPath("erot0", NSM_DEV_ID_EROT);
-    EXPECT_EQ(path,
-              "/xyz/openbmc_project/inventory/system/linktopology/EROT/erot0");
-}
-
-TEST_F(NsmPortBranch2Test, GetTopologyObjPath_CPU)
-{
-    auto path = getTopologyObjPath("cpu0", NSM_DEV_ID_CPU);
-    EXPECT_EQ(path,
-              "/xyz/openbmc_project/inventory/system/linktopology/CPU/cpu0");
-}
-
-TEST_F(NsmPortBranch2Test, GetTopologyObjPath_Default_ReturnsEmpty)
-{
-    auto path = getTopologyObjPath("unknown", 0xFF);
-    EXPECT_EQ(path, "");
-}
-
-// ===========================================================================
 // NsmNetworkAddressAggregator::handleResponseMsg -
 // InfiniBand link type with invalid tag (else branch at L1525-1529)
 // ===========================================================================

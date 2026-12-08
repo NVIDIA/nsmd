@@ -62,24 +62,43 @@ class TelemetryDiscoveryTest : public ::testing::Test, public utils::DBusTest
   protected:
     common::Event event;
     std::vector<DiscoveredDevice> found;
-    TelemetryDiscovery discovery{utils::DBusHandler::getBus(), event,
-                                 [this](DiscoveredDevice device) {
+    TelemetryDiscovery discovery{event, [this](DiscoveredDevice device) {
         found.push_back(std::move(device));
     }};
 
-    // Publishes the entity Name and a minimal record; returns the record
-    dbus::PropertyMap& publish()
+    ~TelemetryDiscoveryTest() override
+    {
+        EmWatcher::instance().reset();
+    }
+
+    static void publishProbe()
     {
         utils::MockDbusAsync::serviceMap() = {
-            {"xyz.openbmc_project.EntityManager",
+            {EmWatcher::entityManagerService,
              dbus::Interfaces{telemetryInterface}}};
         utils::MockDbusAsync::propertyMap(entityPath, probeInterface)["Name"] =
             "HGX_GPU_0"s;
-        auto& record = utils::MockDbusAsync::propertyMap(recordPath,
-                                                         telemetryInterface);
+    }
+
+    // Publishes the entity Name and caches a minimal record (no onAdded
+    // callback); returns the cached record
+    static CachedProperties& publish()
+    {
+        publishProbe();
+        auto& record = EmWatcher::instance()
+                           .cache[recordPath]
+                           .interfaces[telemetryInterface];
         record["Kind"] = "gpu_sxm"s;
         record["InstanceNumber"] = uint64_t(0);
         return record;
+    }
+
+    static void listOverrides()
+    {
+        utils::MockDbusAsync::serviceMap() = {
+            {EmWatcher::entityManagerService,
+             dbus::Interfaces{telemetryInterface,
+                              telemetryOverridesInterface}}};
     }
 
     static dbus::PropertyMap& probe()
@@ -145,18 +164,49 @@ TEST_F(TelemetryDiscoveryTest, MinimalRecord_NoOptionalFields)
     EXPECT_TRUE(out.variables.empty());
 }
 
-TEST_F(TelemetryDiscoveryTest, NoService_ReturnsErrorData)
+TEST_F(TelemetryDiscoveryTest, NotCached_ReturnsErrorData)
 {
+    publishProbe();
     EXPECT_EQ(read(), NSM_SW_ERROR_DATA);
 }
 
-TEST_F(TelemetryDiscoveryTest, ServiceWithoutRecord_ReturnsErrorData)
+TEST_F(TelemetryDiscoveryTest, OverridesNotRead_ReturnsErrorData)
 {
     publish();
-    utils::MockDbusAsync::serviceMap() = {
-        {"xyz.openbmc_project.EntityManager",
-         dbus::Interfaces{"xyz.openbmc_project.Other"}}};
+    listOverrides();
     EXPECT_EQ(read(), NSM_SW_ERROR_DATA);
+    EXPECT_FALSE(
+        EmWatcher::instance().find(recordPath, telemetryOverridesInterface));
+}
+
+TEST_F(TelemetryDiscoveryTest, OverridesNotCached_ReadAndCached)
+{
+    publish();
+    listOverrides();
+    utils::MockDbusAsync::propertyMap(recordPath,
+                                      telemetryOverridesInterface)["Power"] =
+        "not a{sv}"s;
+
+    DiscoveredDevice out;
+    EXPECT_EQ(read(out), NSM_SW_SUCCESS);
+    EXPECT_TRUE(
+        EmWatcher::instance().find(recordPath, telemetryOverridesInterface));
+    EXPECT_TRUE(out.telemetry.empty());
+}
+
+TEST_F(TelemetryDiscoveryTest, OverridesCached_Decoded)
+{
+    publish();
+    EmWatcher::instance()
+        .cache[recordPath]
+        .interfaces[telemetryOverridesInterface]["Power"] =
+        FeatureOverrides{{"MaxValue", 5.0}};
+
+    DiscoveredDevice out;
+    EXPECT_EQ(read(out), NSM_SW_SUCCESS);
+    ASSERT_EQ(out.telemetry.size(), 1u);
+    EXPECT_EQ(out.telemetry[0].feature, "Power");
+    EXPECT_EQ(out.telemetry[0].action, Override::Action::Set);
 }
 
 TEST_F(TelemetryDiscoveryTest, MissingName_ReturnsErrorData)
@@ -194,8 +244,8 @@ TEST_F(TelemetryDiscoveryTest, MissingInstance_ReturnsErrorData)
 TEST_F(TelemetryDiscoveryTest, InstanceNotInteger_ReturnsErrorData)
 {
     auto& record = publish();
-    for (const dbus::Value& value :
-         {dbus::Value("0"s), dbus::Value(true), dbus::Value(1.0)})
+    for (const AddedValue& value :
+         {AddedValue("0"s), AddedValue(true), AddedValue(1.0)})
     {
         record["InstanceNumber"] = value;
         EXPECT_EQ(read(), NSM_SW_ERROR_DATA);
@@ -205,9 +255,9 @@ TEST_F(TelemetryDiscoveryTest, InstanceNotInteger_ReturnsErrorData)
 TEST_F(TelemetryDiscoveryTest, InstanceNegative_ReturnsErrorData)
 {
     auto& record = publish();
-    for (const dbus::Value& value :
-         {dbus::Value(int16_t(-1)), dbus::Value(int32_t(-1)),
-          dbus::Value(int64_t(-1))})
+    for (const AddedValue& value :
+         {AddedValue(int16_t(-1)), AddedValue(int32_t(-1)),
+          AddedValue(int64_t(-1))})
     {
         record["InstanceNumber"] = value;
         EXPECT_EQ(read(), NSM_SW_ERROR_DATA);
@@ -223,11 +273,11 @@ TEST_F(TelemetryDiscoveryTest, InstanceOutOfRange_ReturnsErrorData)
 TEST_F(TelemetryDiscoveryTest, InstanceAnyIntegerType_Accepted)
 {
     auto& record = publish();
-    for (const dbus::Value& value :
-         {dbus::Value(uint8_t(7)), dbus::Value(int16_t(7)),
-          dbus::Value(uint16_t(7)), dbus::Value(int32_t(7)),
-          dbus::Value(uint32_t(7)), dbus::Value(int64_t(7)),
-          dbus::Value(uint64_t(7))})
+    for (const AddedValue& value :
+         {AddedValue(uint8_t(7)), AddedValue(int16_t(7)),
+          AddedValue(uint16_t(7)), AddedValue(int32_t(7)),
+          AddedValue(uint32_t(7)), AddedValue(int64_t(7)),
+          AddedValue(uint64_t(7))})
     {
         record["InstanceNumber"] = value;
         DiscoveredDevice out;
@@ -239,9 +289,9 @@ TEST_F(TelemetryDiscoveryTest, InstanceAnyIntegerType_Accepted)
 TEST_F(TelemetryDiscoveryTest, InvalidEid_ReturnsErrorData)
 {
     auto& record = publish();
-    for (const dbus::Value& value :
-         {dbus::Value(uint64_t(256)), dbus::Value("12"s),
-          dbus::Value(int32_t(-1))})
+    for (const AddedValue& value :
+         {AddedValue(uint64_t(256)), AddedValue("12"s),
+          AddedValue(int32_t(-1))})
     {
         record["EID"] = value;
         EXPECT_EQ(read(), NSM_SW_ERROR_DATA);
@@ -285,9 +335,54 @@ TEST_F(TelemetryDiscoveryTest, ReadFails_NotReportedAndForgotten)
 
 TEST_F(TelemetryDiscoveryTest, NoCallback_DeviceStillHandled)
 {
-    TelemetryDiscovery silent(utils::DBusHandler::getBus(), event, {});
+    TelemetryDiscovery silent(event, {});
     publish();
     silent.enqueue(recordPath);
     EXPECT_TRUE(silent.seen.contains(recordPath));
     EXPECT_TRUE(silent.pending.empty());
+}
+
+TEST_F(TelemetryDiscoveryTest, RecordCached_DeviceReported)
+{
+    publishProbe();
+    EXPECT_TRUE(EmWatcher::instance().insert(
+        recordPath, telemetryInterface,
+        CachedProperties{{"Kind", "gpu_sxm"s},
+                         {"InstanceNumber", uint64_t(0)}}));
+    ASSERT_EQ(found.size(), 1u);
+    EXPECT_EQ(found[0].name, "HGX_GPU_0");
+}
+
+TEST_F(TelemetryDiscoveryTest, OtherInterfaceCached_NotReported)
+{
+    publishProbe();
+    EmWatcher::instance().insert(recordPath, telemetryOverridesInterface, {});
+    EXPECT_TRUE(found.empty());
+    EXPECT_FALSE(discovery.seen.contains(recordPath));
+}
+
+TEST_F(TelemetryDiscoveryTest, Scan_CachedRecordsReported)
+{
+    publish();
+    EmWatcher::instance().cache[entityPath].interfaces[probeInterface];
+    discovery.scan();
+    ASSERT_EQ(found.size(), 1u);
+    EXPECT_EQ(found[0].telemetryPath, recordPath);
+}
+
+TEST_F(TelemetryDiscoveryTest, DestroyedDiscovery_NotCalled)
+{
+    publishProbe();
+    std::vector<DiscoveredDevice> other;
+    {
+        TelemetryDiscovery gone(event, [&other](DiscoveredDevice device) {
+            other.push_back(std::move(device));
+        });
+    }
+    EmWatcher::instance().insert(recordPath, telemetryInterface,
+                                 CachedProperties{{"Kind", "gpu_sxm"s},
+                                                  {"InstanceNumber",
+                                                   uint64_t(0)}});
+    EXPECT_TRUE(other.empty());
+    EXPECT_EQ(found.size(), 1u);
 }

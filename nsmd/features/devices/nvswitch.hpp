@@ -115,8 +115,22 @@ inline FeatureList nvswitchFeatures()
               std::vector<std::string>{"fabrics/{FabricName}"}},
              {"Description",
               "NVIDIA Fabric Manager (FM) state information reported by a software-based service managing the NVLink fabric"s}}});
+    // NVLink fabric with its zones and endpoints, from the EM topology record
+    // named FabricName; one object for every NVSwitch, each adds its chassis.
+    // No topology record, no fabric object
+    features.push_back(
+        {.id = "Fabrics",
+         .create = createFabricsFeature,
+         .params = {
+             {"FabricName", var<std::string>("{FabricName}")},
+             {"FabricType",
+              "xyz.openbmc_project.Inventory.Item.Fabric.FabricType.NVLink"s},
+             {"ParentChassisAssociationPaths",
+              std::vector<std::string>{"chassis/{device}"}}}});
 
-    // NVLink ports, on <switch>/Ports/<Name>_<i>; port numbers are i + 1
+    // NVLink ports, on <switch>/Ports/<Name>_<i>; port numbers are i + 1. Their
+    // links come from the GPU side of the NVLink topology (the mapper adds the
+    // reverse), so no topology is read here
     features.push_back(
         {.id = "NVLink",
          .create = createNVLinkFeature,
@@ -134,7 +148,14 @@ inline FeatureList nvswitchFeatures()
               {"ParentObjPath",
                "/xyz/openbmc_project/inventory/system/fabrics/{FabricName}/Switches/{deviceBase}"s},
               {"Priority", false},
-              {"Count", var<uint64_t>("{InterswitchPortCount}")}},
+              {"Count", var<uint64_t>("{InterswitchPortCount}")},
+              // Switch-to-switch links, from this switch's NVLink topology
+              // entry (EM has each link on both switches)
+              {"TopologyLinkInterface", "NVLinkLinks"s},
+              {"PeerDeviceAssociation",
+               std::vector<std::string>{"associated_switch", "connected_port"}},
+              {"PeerPortAssociation",
+               std::vector<std::string>{"switch_port", "switch_port"}}},
          // NSM port numbers differ per switch: set per device in the policy
          .optional = {{"LogicalPortNumberMap", std::vector<uint64_t>{}}}});
     features.push_back(
@@ -146,7 +167,8 @@ inline FeatureList nvswitchFeatures()
                "/xyz/openbmc_project/inventory/system/fabrics/{FabricName}/Switches/{deviceBase}"s},
               {"Priority", false},
               {"Count", var<uint64_t>("{NVLinkManagementPortCount}")}},
-         // NSM port numbers differ per switch: set per device in the policy
+         // Links are owned by the management NIC; NSM port numbers differ per
+         // switch: set per device in the policy
          .optional = {{"LogicalPortNumberMap", std::vector<uint64_t>{}}}});
 
     features.push_back({.id = "EventSetting",

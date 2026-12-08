@@ -18,10 +18,9 @@
 #pragma once
 
 #include "common/event.hpp"
+#include "features/discovery/emWatcher.hpp"
 #include "features/feature.hpp"
 
-#include <sdbusplus/bus.hpp>
-#include <sdbusplus/bus/match.hpp>
 #include <sdeventplus/source/event.hpp>
 
 #include <coroutine>
@@ -56,19 +55,20 @@ struct DiscoveredDevice
      *  published them, except Name, Type, the identity keys and the built-in
      *  variable names */
     std::map<std::string, dbus::Value> variables;
-    /** @brief Decoded NSM_Telemetry.FeatureOverrides; empty if absent */
+    /** @brief Decoded NSM_Telemetry.ParameterOverrides; empty if absent */
     std::vector<Override> telemetry;
 };
 
 /** @brief Finds NSM_Telemetry records
  *
- *  Scans existing records at startup and handles new ones from
- *  InterfacesAdded. Each record path is reported once, in arrival order.
+ *  Reports each record the EM watcher caches (startup fill or
+ *  InterfacesAdded), and those already cached when it is created. Each
+ *  record path is reported once, in arrival order.
  */
 class TelemetryDiscovery
 {
   public:
-    TelemetryDiscovery(sdbusplus::bus_t& bus, const common::Event& event,
+    TelemetryDiscovery(const common::Event& event,
                        std::function<void(DiscoveredDevice)> onDevice);
 
     TelemetryDiscovery(const TelemetryDiscovery&) = delete;
@@ -79,7 +79,6 @@ class TelemetryDiscovery
 
   private:
     void scan();
-    void interfacesAdded(sdbusplus::message::message& msg);
     void enqueue(const std::string& telemetryPath);
     requester::Coroutine processQueue();
     requester::Coroutine readDevice(std::string telemetryPath,
@@ -88,7 +87,7 @@ class TelemetryDiscovery
     std::function<void(DiscoveredDevice)> onDevice;
 
     std::unique_ptr<sdeventplus::source::Defer> deferScan;
-    std::unique_ptr<sdbusplus::bus::match_t> addedMatch;
+    std::unique_ptr<EmWatcher::Subscription> added;
 
     std::queue<std::string> pending;
     std::set<std::string> seen;

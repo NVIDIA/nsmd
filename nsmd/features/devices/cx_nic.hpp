@@ -45,8 +45,7 @@ inline FeatureList cxNicFeatures()
              {"Name", "{device}"s},
              {"ChassisType",
               "xyz.openbmc_project.Inventory.Item.Chassis.ChassisType.Component"s},
-             {"LocationType",
-              "xyz.openbmc_project.Inventory.Decorator.Location.LocationTypes.Bay"s},
+             {"LocationType", optVar<std::string>("{LocationType}")},
              {"LocationCode", optVar<std::string>("{LocationCode}")},
              {"LocationContext", optVar<std::string>("{LocationContext}")}}});
     // bridged_chassis / bridging_chassis to the SMA bridging this device
@@ -64,8 +63,7 @@ inline FeatureList cxNicFeatures()
              {"Name", "{device} Device Assembly"s},
              {"PhysicalContext",
               "xyz.openbmc_project.Inventory.Decorator.Area.PhysicalContextType.Board"s},
-             {"LocationType",
-              "xyz.openbmc_project.Inventory.Decorator.Location.LocationTypes.Slot"s}}});
+             {"LocationType", optVar<std::string>("{LocationType}")}}});
     // Network adapter, on chassis/<device>/NetworkAdapters/<Name>; mode
     // objects only for DeviceModesSupported entries other than -1
     features.push_back(

@@ -37,6 +37,7 @@ using namespace ::testing;
 #define protected public
 
 #include "features/creators.hpp"
+#include "features/discovery/emWatcher.hpp"
 #include "features/feature.hpp"
 #include "nsmInterface.hpp"
 #include "nsmPCIeErrors.hpp"
@@ -44,6 +45,7 @@ using namespace ::testing;
 #include "nsmPCIePort.hpp"
 #include "nsmPort.hpp"
 #include "nsmPortInfo.hpp"
+#include "nsmTopology.hpp"
 
 namespace nsm
 {
@@ -919,8 +921,6 @@ TEST(NsmGetPortECCCounters, GoodConstructAndGenReq)
     auto request = sensor.genRequestMsg(10, 20);
     EXPECT_TRUE(request.has_value());
 }
-
-// ---- getTopologyObjPath tests ----
 
 TEST(NsmPortMetrics, ConstructorWithAssociations)
 {
@@ -2348,6 +2348,42 @@ TEST_F(NsmPortSensorCreateTestFixture,
     verifyLocationDecorators("C2_2", "OSFP-Cage-2");
 }
 
+// PortLocationEnabled false drops the port location even when EM gives its
+// values (HGX-R: the port name is reused as the location code)
+TEST_F(NsmPortSensorCreateTestFixture, portLocationDisabledCreatesNoDecorators)
+{
+    dbus::PropertyMap properties = {
+        {"Name", std::string("Port")},
+        {"Count", uint64_t{1}},
+        {"ParentObjPath",
+         std::string("/xyz/openbmc_project/inventory/system/gpu0")},
+        {"Priority", false},
+        {"PortNameMap", std::vector<std::string>{"Port_NoLoc_0"}},
+        {"PortLocationEnabled", false},
+        {"PortLocationCodeMap", std::vector<std::string>{"Port_NoLoc_0"}},
+        {"PortLocationContext", std::string("Chassis_0/Bay-B-Left-Top")},
+        {"PortLocationReference",
+         std::string("xyz.openbmc_project.Inventory.Decorator."
+                     "LocationReference.ReferenceAreas.Left")},
+    };
+
+    auto result = createNVLink(gpuUuid, NSM_DEV_ID_GPU, properties);
+    runUntilDone(result);
+
+    EXPECT_EQ(result.data(), NSM_SUCCESS);
+    EXPECT_TRUE(hasDeviceSensorNamed("Port_NoLoc_0"));
+    EXPECT_EQ(findDeviceSensorNamed<TestPortLocationIntf>("Port_NoLoc_0"),
+              nullptr);
+    EXPECT_EQ(findDeviceSensorNamed<TestPortLocationCodeIntf>("Port_NoLoc_0"),
+              nullptr);
+    EXPECT_EQ(
+        findDeviceSensorNamed<TestPortLocationContextIntf>("Port_NoLoc_0"),
+        nullptr);
+    EXPECT_EQ(
+        findDeviceSensorNamed<TestPortLocationReferenceIntf>("Port_NoLoc_0"),
+        nullptr);
+}
+
 TEST_F(NsmPortSensorCreateTestFixture, fallsBackForInvalidPortConfiguration)
 {
     dbus::PropertyMap properties = {
@@ -3220,7 +3256,7 @@ TEST_F(NsmPortSensorCreateTestFixture, createPortSensor_ZeroCount)
     EXPECT_EQ(gpu->deviceSensors.size(), initialCount);
 }
 
-// getTopologyObjPath with NSM_DEV_ID_SWITCH covers "SWITCH/" case (line 24-25)
+// NSM_DEV_ID_SWITCH ports
 TEST_F(NsmPortSensorCreateTestFixture, createPortSensor_SwitchDeviceType)
 {
     using namespace nsm;
@@ -3236,12 +3272,11 @@ TEST_F(NsmPortSensorCreateTestFixture, createPortSensor_SwitchDeviceType)
     size_t initialCount = gpu->deviceSensors.size();
     auto result = createNVLink(gpuUuid, NSM_DEV_ID_SWITCH, properties);
     runUntilDone(result);
-    // DeviceType=SWITCH -> getTopologyObjPath uses "SWITCH/" branch;
     // no Status/Characteristics sensors (deviceType != GPU)
     EXPECT_GE(gpu->deviceSensors.size(), initialCount);
 }
 
-// getTopologyObjPath with NSM_DEV_ID_EROT covers "EROT/" case (line 30-32)
+// NSM_DEV_ID_EROT ports
 TEST_F(NsmPortSensorCreateTestFixture, createPortSensor_EROTDeviceType)
 {
     using namespace nsm;
@@ -3257,11 +3292,10 @@ TEST_F(NsmPortSensorCreateTestFixture, createPortSensor_EROTDeviceType)
     size_t initialCount = gpu->deviceSensors.size();
     auto result = createNVLink(gpuUuid, NSM_DEV_ID_EROT, properties);
     runUntilDone(result);
-    // DeviceType=EROT -> getTopologyObjPath uses "EROT/" branch
     EXPECT_GE(gpu->deviceSensors.size(), initialCount);
 }
 
-// getTopologyObjPath with NSM_DEV_ID_CPU covers "CPU/" case (line 33-35)
+// NSM_DEV_ID_CPU ports
 TEST_F(NsmPortSensorCreateTestFixture, createPortSensor_CPUDeviceType)
 {
     using namespace nsm;
@@ -3277,11 +3311,10 @@ TEST_F(NsmPortSensorCreateTestFixture, createPortSensor_CPUDeviceType)
     size_t initialCount = gpu->deviceSensors.size();
     auto result = createNVLink(gpuUuid, NSM_DEV_ID_CPU, properties);
     runUntilDone(result);
-    // DeviceType=CPU -> getTopologyObjPath uses "CPU/" branch
     EXPECT_GE(gpu->deviceSensors.size(), initialCount);
 }
 
-// getTopologyObjPath with unknown type covers default branch (lines 36-39)
+// An unknown device type still creates the ports
 TEST_F(NsmPortSensorCreateTestFixture, createPortSensor_UnknownDeviceType)
 {
     using namespace nsm;
@@ -3296,8 +3329,6 @@ TEST_F(NsmPortSensorCreateTestFixture, createPortSensor_UnknownDeviceType)
         {"Priority", false},
     };
 
-    // Unknown deviceType -> getTopologyObjPath logs error and returns ""
-    // factory still proceeds with empty topologyObjPath
     auto result = createNVLink(gpuUuid, unknownDeviceType, properties);
     runUntilDone(result);
     EXPECT_FALSE(result.exception());
@@ -3359,138 +3390,139 @@ TEST_F(NsmPortSensorCreateTestFixture,
     }
 }
 
-// coGetTopologyData body (lines 61-112) covered by populating serviceMap with
-// a NVLinkTopology interface entry; also covers deviceTopologies match path
-// (lines 1779-1782 in factory).
-TEST_F(NsmPortSensorCreateTestFixture, createPortSensor_WithTopologyData)
+// TopologyLinkInterface: the ports get their links from the device's EM
+// topology entry, named after the device without its platform prefix
+TEST_F(NsmPortSensorCreateTestFixture, createPortSensor_TopologyEntryLinks)
 {
     using namespace nsm;
+    using Assoc = std::tuple<std::string, std::string, std::string>;
 
-    const std::string topoParentPath =
-        "/xyz/openbmc_project/inventory/system/gpu_topo_test";
-    const std::string topoInterface =
-        "xyz.openbmc_project.Configuration.NVLinkTopology.Topology0";
-    // topologyObjPath computed by factory:
-    //   deviceName = "gpu_topo_test"
-    //   topologyObjPath = ".../linktopology/GPU/gpu_topo_test"
-    const std::string topologyObjPath =
-        "/xyz/openbmc_project/inventory/system/linktopology/GPU/gpu_topo_test";
-    // portObjPath for i=0: parentObjPath + "/Ports/" + name + "_0"
-    const std::string portObjPath = topoParentPath + "/Ports/NVLinkTopo_0";
+    const std::string parentPath =
+        "/xyz/openbmc_project/inventory/system/accelerator/GPU_topo";
+    const std::string recordPath =
+        "/xyz/openbmc_project/inventory/system/topology/HGX_NVLinkFabric_0";
+    const std::string linksInterface =
+        "xyz.openbmc_project.Configuration.NVLinkLinks";
+    const std::string switchPath =
+        "/xyz/openbmc_project/inventory/system/fabrics/HGX_NVLinkFabric_0/Switches/NVSwitch_7";
 
-    // Populate service map with a topology interface entry
-    auto& sm = utils::MockDbusAsync::serviceMap();
-    sm.clear();
-    sm.push_back(
-        {"xyz.openbmc_project.EntityManager", dbus::Interfaces{topoInterface}});
-
-    // Populate topology property map so coGetAllDbusProperty finds it
-    auto& topoPropertyMap = utils::MockDbusAsync::propertyMap(topologyObjPath,
-                                                              topoInterface);
-    topoPropertyMap["InventoryObjPath"] = std::string(portObjPath);
-    topoPropertyMap["LogicalPortNumber"] = uint64_t(2);
-    topoPropertyMap["Associations"] = std::vector<std::string>{"fwd", "bwd",
-                                                               "/abs/path"};
+    NsmTopology::reset();
+    EXPECT_CALL(mockDBus, getSubtree(_, _, _))
+        .WillRepeatedly(Return(GetSubTreeResponse{
+            {recordPath + "/GPU_0",
+             {{"xyz.openbmc_project.EntityManager",
+               {linksInterface, linksInterface + ".Links0"}}}}}));
+    auto& links = utils::MockDbusAsync::propertyMap(recordPath + "/GPU_0",
+                                                    linksInterface + ".Links0");
+    links["PeerDevice"] =
+        std::string("fabrics/HGX_NVLinkFabric_0/Switches/NVSwitch_7");
+    links["Port"] = std::vector<std::string>{"NVLinkTopo_1"};
+    links["PeerPort"] = std::vector<std::string>{"NVLink_40"};
+    auto fill = features::EmWatcher::instance().fillWatch(
+        {{NsmTopology::topologyRoot}, {}});
+    EXPECT_TRUE(fill.done());
 
     dbus::PropertyMap properties = {
         {"Name", std::string("NVLinkTopo")},
-        {"Count", uint64_t(1)},
-        {"ParentObjPath", topoParentPath},
+        {"Count", uint64_t(2)},
+        {"ParentObjPath", parentPath},
         {"Priority", false},
+        {"TopologyLinkInterface", std::string("NVLinkLinks")},
+        {"PeerDeviceAssociation",
+         std::vector<std::string>{"associated_switch", "connected_port"}},
+        {"PeerPortAssociation",
+         std::vector<std::string>{"switch_port", "processor_port"}},
     };
 
     auto result = createNVLink(gpuUuid, NSM_DEV_ID_GPU, properties);
     runUntilDone(result);
+    EXPECT_EQ(result.data(), NSM_SUCCESS);
 
-    // Cleanup static service map so it doesn't affect other tests
-    sm.clear();
+    std::map<std::string, std::vector<Assoc>> byPort;
+    for (const auto& object : gpu->deviceSensors)
+    {
+        if (auto port = std::dynamic_pointer_cast<NsmPortMetrics>(object))
+        {
+            byPort[port->portName] =
+                port->associationDefinitionsIntf->associations();
+        }
+    }
+    ASSERT_TRUE(byPort.contains("NVLinkTopo_0"));
+    ASSERT_TRUE(byPort.contains("NVLinkTopo_1"));
+    // Port 0 is not in the entry: no topology links
+    EXPECT_EQ(byPort["NVLinkTopo_0"].size(), 1u);
+    EXPECT_EQ(
+        byPort["NVLinkTopo_1"],
+        (std::vector<Assoc>{{"parent_device", "all_states", parentPath},
+                            {"associated_switch", "connected_port", switchPath},
+                            {"switch_port", "processor_port",
+                             switchPath + "/Ports/NVLink_40"}}));
 
-    // Topology data was populated -> deviceTopologies non-empty ->
-    // logicalPortNum taken from topology (value 2) rather than default (i+1 =
-    // 1)
-    EXPECT_GE(gpu->deviceSensors.size(), 1u);
+    Mock::VerifyAndClearExpectations(&mockDBus);
+    NsmTopology::reset();
 }
 
-// coGetTopologyData with topology interface present but no optional properties
-// -> count("InventoryObjPath"), count("LogicalPortNumber"),
-//    count("Associations") all return 0 -> FALSE branches at L71/L77/L83.
+// TopologyLinkInterface with no entry for the device: ports without links
+TEST_F(NsmPortSensorCreateTestFixture, createPortSensor_NoTopologyEntry)
+{
+    using namespace nsm;
+
+    NsmTopology::reset();
+    EXPECT_CALL(mockDBus, getSubtree(_, _, _))
+        .WillRepeatedly(Return(GetSubTreeResponse{}));
+
+    dbus::PropertyMap properties = {
+        {"Name", std::string("NVLinkNoEntry")},
+        {"Count", uint64_t(1)},
+        {"ParentObjPath",
+         std::string("/xyz/openbmc_project/inventory/system/gpu_no_entry")},
+        {"Priority", false},
+        {"TopologyLinkInterface", std::string("NVLinkLinks")},
+        {"PeerDeviceAssociation",
+         std::vector<std::string>{"associated_switch", "connected_port"}},
+        {"PeerPortAssociation",
+         std::vector<std::string>{"switch_port", "processor_port"}},
+    };
+
+    auto result = createNVLink(gpuUuid, NSM_DEV_ID_GPU, properties);
+    runUntilDone(result);
+    EXPECT_EQ(result.data(), NSM_SUCCESS);
+    for (const auto& object : gpu->deviceSensors)
+    {
+        if (auto port = std::dynamic_pointer_cast<NsmPortMetrics>(object))
+        {
+            EXPECT_EQ(port->associationDefinitionsIntf->associations().size(),
+                      1u);
+        }
+    }
+
+    Mock::VerifyAndClearExpectations(&mockDBus);
+    NsmTopology::reset();
+}
+
+// TopologyLinkInterface without the association names: no topology read
 TEST_F(NsmPortSensorCreateTestFixture,
-       createPortSensor_TopologyNoOptionalFields)
+       createPortSensor_TopologyWithoutAssociationNames)
 {
     using namespace nsm;
 
-    const std::string topoParentPath =
-        "/xyz/openbmc_project/inventory/system/gpu_topo_noopt";
-    const std::string topoInterface =
-        "xyz.openbmc_project.Configuration.NVLinkTopology.Topology0";
-    const std::string topologyObjPath =
-        "/xyz/openbmc_project/inventory/system/linktopology/GPU/gpu_topo_noopt";
-
-    auto& sm = utils::MockDbusAsync::serviceMap();
-    sm.clear();
-    sm.push_back(
-        {"xyz.openbmc_project.EntityManager", dbus::Interfaces{topoInterface}});
-
-    // Register topology map with NO optional properties (no InventoryObjPath,
-    // no LogicalPortNumber, no Associations) -> all three FALSE branches taken
-    auto& topoPropertyMap = utils::MockDbusAsync::propertyMap(topologyObjPath,
-                                                              topoInterface);
-    topoPropertyMap.clear(); // empty - none of the three properties present
+    NsmTopology::reset();
+    EXPECT_CALL(mockDBus, getSubtree(_, _, _)).Times(0);
 
     dbus::PropertyMap properties = {
-        {"Name", std::string("NVLinkTopoNoOpt")},
+        {"Name", std::string("NVLinkTopoNoNames")},
         {"Count", uint64_t(1)},
-        {"ParentObjPath", topoParentPath},
+        {"ParentObjPath",
+         std::string("/xyz/openbmc_project/inventory/system/gpu_topo_nonames")},
         {"Priority", false},
+        {"TopologyLinkInterface", std::string("NVLinkLinks")},
     };
 
     auto result = createNVLink(gpuUuid, NSM_DEV_ID_GPU, properties);
     runUntilDone(result);
-
-    sm.clear();
-}
-
-// coGetTopologyData with Associations count not multiple of 3 -> L89 TRUE
-// (error log branch: "Association in topology must follow (fwd, bck, abs)")
-TEST_F(NsmPortSensorCreateTestFixture, createPortSensor_TopologyInvalidAssoc)
-{
-    using namespace nsm;
-
-    const std::string topoParentPath =
-        "/xyz/openbmc_project/inventory/system/gpu_topo_badassoc";
-    const std::string topoInterface =
-        "xyz.openbmc_project.Configuration.NVLinkTopology.Topology0";
-    const std::string topologyObjPath =
-        "/xyz/openbmc_project/inventory/system/linktopology/GPU/"
-        "gpu_topo_badassoc";
-    const std::string portObjPath = topoParentPath +
-                                    "/Ports/NVLinkTopoInvalidAssoc_0";
-
-    auto& sm = utils::MockDbusAsync::serviceMap();
-    sm.clear();
-    sm.push_back(
-        {"xyz.openbmc_project.EntityManager", dbus::Interfaces{topoInterface}});
-
-    auto& topoPropertyMap = utils::MockDbusAsync::propertyMap(topologyObjPath,
-                                                              topoInterface);
-    topoPropertyMap["InventoryObjPath"] = std::string(portObjPath);
-    topoPropertyMap["LogicalPortNumber"] = uint64_t(1);
-    // Only 2 entries (not a multiple of 3) -> associations.size() % 3 != 0 ->
-    // TRUE branch at L89 logs error
-    topoPropertyMap["Associations"] = std::vector<std::string>{"fwd_only",
-                                                               "bwd_only"};
-
-    dbus::PropertyMap properties = {
-        {"Name", std::string("NVLinkTopoInvalidAssoc")},
-        {"Count", uint64_t(1)},
-        {"ParentObjPath", topoParentPath},
-        {"Priority", false},
-    };
-
-    auto result = createNVLink(gpuUuid, NSM_DEV_ID_GPU, properties);
-    runUntilDone(result);
-
-    sm.clear();
+    EXPECT_FALSE(result.exception());
+    EXPECT_EQ(result.data(), NSM_SUCCESS);
+    Mock::VerifyAndClearExpectations(&mockDBus);
 }
 
 // Cover port state switch branches: SLEEP, RESERVED, TRAINING_FAILURE_LOCKED,

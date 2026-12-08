@@ -17,7 +17,6 @@
 
 /*
  * Additional branch coverage tests for nsmPort.cpp:
- * - getTopologyObjPath: all switch cases + default
  * - NsmPortMetrics::updateCounterValues: null iBPortIntf, null
  *   portMetricsOem2Intf, null portPacketCountersIntf, null portData
  * - NsmPortMetrics::updateCounterValues: counters NOT supported (FALSE
@@ -41,12 +40,6 @@ using namespace ::testing;
 
 #include "nsmPort.hpp"
 #include "test/commonMock.hpp"
-
-namespace nsm
-{
-std::string getTopologyObjPath(const std::string& deviceName,
-                               const uint8_t deviceType);
-} // namespace nsm
 
 using namespace nsm;
 
@@ -75,46 +68,6 @@ struct NsmPortBranch5Test :
         cleanupDeviceSensors(devices);
     }
 };
-
-// ===========================================================================
-// getTopologyObjPath: all device type switch cases
-// ===========================================================================
-TEST_F(NsmPortBranch5Test, GetTopologyObjPath_GPU)
-{
-    auto result = getTopologyObjPath("dev0", NSM_DEV_ID_GPU);
-    EXPECT_NE(result.find("GPU"), std::string::npos);
-    EXPECT_NE(result.find("dev0"), std::string::npos);
-}
-
-TEST_F(NsmPortBranch5Test, GetTopologyObjPath_SWITCH)
-{
-    auto result = getTopologyObjPath("dev1", NSM_DEV_ID_SWITCH);
-    EXPECT_NE(result.find("SWITCH"), std::string::npos);
-}
-
-TEST_F(NsmPortBranch5Test, GetTopologyObjPath_PCIE_BRIDGE)
-{
-    auto result = getTopologyObjPath("dev2", NSM_DEV_ID_PCIE_BRIDGE);
-    EXPECT_NE(result.find("PCIE_BRIDGE"), std::string::npos);
-}
-
-TEST_F(NsmPortBranch5Test, GetTopologyObjPath_EROT)
-{
-    auto result = getTopologyObjPath("dev3", NSM_DEV_ID_EROT);
-    EXPECT_NE(result.find("EROT"), std::string::npos);
-}
-
-TEST_F(NsmPortBranch5Test, GetTopologyObjPath_CPU)
-{
-    auto result = getTopologyObjPath("dev4", NSM_DEV_ID_CPU);
-    EXPECT_NE(result.find("CPU"), std::string::npos);
-}
-
-TEST_F(NsmPortBranch5Test, GetTopologyObjPath_UnknownDeviceType)
-{
-    auto result = getTopologyObjPath("devX", 0xFF);
-    EXPECT_EQ(result, "");
-}
 
 // ===========================================================================
 // NsmPortMetrics::updateCounterValues: null portData

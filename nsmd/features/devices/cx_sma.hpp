@@ -83,7 +83,9 @@ inline FeatureList cxSmaFeatures()
                     {"MaxValue", 125.0},
                     {"MinValue", -40.0},
                     {"ChassisAssociationPaths",
-                     std::vector<std::string>{"chassis/{device}"}}}});
+                     std::vector<std::string>{"chassis/{device}"}}},
+         // Thresholds are off unless a platform policy sets them
+         .optional = {{"ThresholdsEnabled", false}, {"UpperFatal", 0.0}}});
 
     // Leak detection; polled through the SMA, published under
     // board/<LeakDetectorChassis>
@@ -104,19 +106,28 @@ inline FeatureList cxSmaFeatures()
     features.push_back(
         {.id = "RoT",
          .create = createRoTFeature,
-         .params = {
-             {"Name", "{platformPrefix}IRoT_{deviceBase}"s},
-             {"ImageCopyEnabled", true},
-             {"SlotChassisName",
-              std::vector<std::string>{"{device}", "{device}"}},
-             {"SlotFirmwareType", std::vector<std::string>{"AP", "AP"}},
-             {"SlotType", std::vector<std::string>{"Active", "InActive"}},
-             {"SlotComponentClassification", std::vector<uint64_t>{10, 10}},
-             {"SlotComponentIdentifier", std::vector<uint64_t>{65282, 65282}},
-             {"SlotComponentIndex", std::vector<uint64_t>{0, 0}},
-             {"SlotSoftwareName",
-              std::vector<std::string>{"{platformPrefix}FW_{deviceBase}",
-                                       "{platformPrefix}FW_{deviceBase}"}}}});
+         .params =
+             {{"Name", "{platformPrefix}IRoT_{deviceBase}"s},
+              {"ImageCopyEnabled", true},
+              // Protected component named by the base name, as in the other
+              // SMAs: {device} would put its objects on the SMA chassis path
+              // and collide with the chassis SKU when the slot SKU is reported
+              {"SlotChassisName",
+               std::vector<std::string>{"{deviceBase}", "{deviceBase}"}},
+              {"SlotFirmwareType", std::vector<std::string>{"AP", "AP"}},
+              {"SlotType", std::vector<std::string>{"Active", "InActive"}},
+              {"SlotComponentClassification", std::vector<uint64_t>{10, 10}},
+              {"SlotComponentIdentifier", std::vector<uint64_t>{65282, 65282}},
+              {"SlotComponentIndex", std::vector<uint64_t>{0, 0}},
+              {"SlotSoftwareName",
+               std::vector<std::string>{"{platformPrefix}FW_{deviceBase}",
+                                        "{platformPrefix}FW_{deviceBase}"}}},
+         // Off unless a platform policy sets them: the image copy state
+         // object on the IRoT chassis, and the AP SKU read from the device
+         // per slot with its inventory_SKU target
+         .optional = {{"ImageCopyStateEnabled", false},
+                      {"SlotReportSkuWithNsm", std::vector<uint64_t>{}},
+                      {"SlotSkuInventoryPath", std::vector<std::string>{}}}});
 
     // IRoT objects on chassis/<platformPrefix>IRoT_<deviceBase>; the entity
     // decorators are owned by nsmd

@@ -17,6 +17,7 @@
 
 #pragma once
 
+#include "features/discovery/emWatcher.hpp"
 #include "features/feature.hpp"
 
 #include <sdbusplus/bus.hpp>
@@ -40,7 +41,8 @@ namespace nsm::features
  *  is called, when arm() has been called and entity-manager has published
  *  Configuration.TopologyReadiness. A platform that does not publish it never
  *  becomes ready. No records still makes the cache ready. Records added
- *  after the read are logged and not applied.
+ *  after the read are logged and not applied. onReady also waits for the EM
+ *  cache fill (EmWatcher), which the device features read.
  */
 class PolicyStore
 {
@@ -55,10 +57,8 @@ class PolicyStore
      */
     void arm();
 
-    bool ready() const
-    {
-        return isReady;
-    }
+    /** @brief The policy is read and the EM cache is filled */
+    bool ready() const;
 
     /** @brief Overrides of the entries of this Kind that list the device, or
      *  list no devices, in entry index order
@@ -90,6 +90,7 @@ class PolicyStore
 
     std::function<void()> onReady;
     std::unique_ptr<sdbusplus::bus::match_t> lateMatch;
+    std::unique_ptr<EmWatcher::Subscription> filledSubscription;
 
     bool armed = false;
     bool topologyReady = false;

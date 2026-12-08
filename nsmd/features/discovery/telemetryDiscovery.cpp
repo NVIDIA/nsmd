@@ -27,8 +27,6 @@
 #include <phosphor-logging/lg2.hpp>
 #include <sdbusplus/message/native_types.hpp>
 
-#include <algorithm>
-#include <string_view>
 #include <type_traits>
 #include <utility>
 
@@ -77,28 +75,22 @@ std::optional<uint64_t> getUnsigned(const dbus::PropertyMap& props,
     }, it->second);
 }
 
-bool hasInterface(const MapperServiceMap& serviceMap,
-                  std::string_view interface)
-{
-    return std::ranges::any_of(serviceMap, [interface](const auto& entry) {
-        return std::ranges::find(entry.second, interface) != entry.second.end();
-    });
-}
+REGISTER_EM_WATCH({}, {telemetryInterface, telemetryOverridesInterface})
 
 } // namespace
 
 TelemetryDiscovery::TelemetryDiscovery(
-    sdbusplus::bus_t& bus, const common::Event& event,
+    const common::Event& event,
     std::function<void(DiscoveredDevice)> onDevice) :
     onDevice(std::move(onDevice))
 {
     deferScan = std::make_unique<sdeventplus::source::Defer>(
         event, [this](sdeventplus::source::EventBase&) { scan(); });
-    addedMatch = std::make_unique<sdbusplus::bus::match_t>(
-        bus,
-        sdbusplus::bus::match::rules::interfacesAdded(
-            "/xyz/openbmc_project/inventory"),
-        [this](sdbusplus::message::message& msg) { interfacesAdded(msg); });
+    added = EmWatcher::instance().onAdded(
+        {{}, {telemetryInterface}},
+        [this](const std::string& path, const std::string&) {
+        enqueue(path);
+    });
 }
 
 void TelemetryDiscovery::forget(const std::string& telemetryPath)
@@ -108,48 +100,28 @@ void TelemetryDiscovery::forget(const std::string& telemetryPath)
 
 void TelemetryDiscovery::scan()
 {
-    try
+    // Collected first: enqueue may read into the cache.
+    std::vector<std::string> records;
+    auto [begin, end] = EmWatcher::instance().range(EmWatcher::inventoryRoot);
+    for (auto it = begin; it != end; ++it)
     {
-        auto subtree = utils::DBusHandler().getSubtree(
-            "/xyz/openbmc_project/inventory", 0, {telemetryInterface});
-        lg2::info("NSM_Telemetry startup scan: {COUNT} records", "COUNT",
-                  subtree.size());
-        for (const auto& [objPath, _] : subtree)
+        if (it->second.interfaces.contains(telemetryInterface))
         {
-            enqueue(objPath);
+            records.push_back(it->first);
         }
     }
-    catch (const std::exception& e)
+    lg2::info("NSM_Telemetry cached records: {COUNT}", "COUNT",
+              records.size());
+    for (const auto& record : records)
     {
-        lg2::info("No NSM_Telemetry records at startup: {ERROR}", "ERROR", e);
-    }
-}
-
-void TelemetryDiscovery::interfacesAdded(sdbusplus::message::message& msg)
-{
-    sdbusplus::object_path objPath;
-    AddedInterfaces interfaces;
-    try
-    {
-        msg.read(objPath, interfaces);
-    }
-    catch (const std::exception& e)
-    {
-        lg2::error(
-            "TelemetryDiscovery: failed to read InterfacesAdded: {ERROR}",
-            "ERROR", e);
-        return;
-    }
-    if (interfaces.contains(telemetryInterface))
-    {
-        enqueue(objPath);
+        enqueue(record);
     }
 }
 
 void TelemetryDiscovery::enqueue(const std::string& telemetryPath)
 {
-    // The startup scan and InterfacesAdded can both report a record, and a
-    // record changed after its device was created is not applied.
+    // The scan and the watcher can both report a record, and a record
+    // changed after its device was created is not applied.
     if (!seen.insert(telemetryPath).second)
     {
         lg2::info("NSM_Telemetry {PATH} already handled, ignored", "PATH",
@@ -171,10 +143,11 @@ requester::Coroutine TelemetryDiscovery::processQueue()
         uint8_t rc = co_await readDevice(telemetryPath, device);
         if (rc != NSM_SW_SUCCESS)
         {
-            // A later InterfacesAdded for the record may retry it.
-            lg2::info("NSM_Telemetry {PATH}: not read, retried on the next "
-                      "InterfacesAdded",
-                      "PATH", telemetryPath);
+            // The cache ignores a republished record: no retry until nsmd
+            // restarts.
+            lg2::error(
+                "NSM_Telemetry {PATH}: not read, device skipped until nsmd restarts",
+                "PATH", telemetryPath);
             seen.erase(telemetryPath);
             continue;
         }
@@ -194,35 +167,22 @@ requester::Coroutine TelemetryDiscovery::readDevice(std::string telemetryPath,
     const std::string entityPath =
         sdbusplus::object_path(telemetryPath).parent_path().str;
 
-    // Unfiltered: GetObject filtered on a missing interface is a mapper error,
-    // and a record without overrides is normal.
-    MapperServiceMap recordServices =
-        co_await utils::coGetServiceMap(telemetryPath, dbus::Interfaces{});
-    std::string service;
-    for (const auto& [owner, interfaces] : recordServices)
+    auto& watcher = EmWatcher::instance();
+    const auto* cachedRecord = watcher.find(telemetryPath, telemetryInterface);
+    if (!cachedRecord)
     {
-        if (std::ranges::find(interfaces, telemetryInterface) !=
-            interfaces.end())
-        {
-            service = owner;
-            break;
-        }
-    }
-    if (service.empty())
-    {
-        lg2::error("NSM_Telemetry {PATH}: no service hosts the record", "PATH",
+        lg2::error("NSM_Telemetry {PATH}: record not in the EM cache", "PATH",
                    telemetryPath);
         // coverity[missing_return]
         co_return NSM_SW_ERROR_DATA;
     }
+    dbus::PropertyMap record = toPropertyMap(*cachedRecord);
 
     // The record's own Name is "NSM_Telemetry"; the device name is the
-    // entity's.
+    // entity's. A failed read is logged by the helper and fails the device
+    // below.
     dbus::PropertyMap probe = co_await utils::coGetAllDbusProperty(
-        service, entityPath, probeInterface);
-    // A failed read is logged by the helper and fails the device below.
-    dbus::PropertyMap record = co_await utils::coGetAllDbusProperty(
-        service, telemetryPath, telemetryInterface);
+        EmWatcher::entityManagerService, entityPath, probeInterface);
 
     auto name = getString(probe, "Name");
     auto kind = getString(record, "Kind");
@@ -283,12 +243,32 @@ requester::Coroutine TelemetryDiscovery::readDevice(std::string telemetryPath,
         out.variables.emplace(key, std::move(value));
     }
 
-    // EM announces a record's sub-interfaces, FeatureOverrides included,
-    // before its NSM_Telemetry interface, so one missing here is absent.
-    if (hasInterface(recordServices, telemetryOverridesInterface))
+    // Cached, or read now when its InterfacesAdded was missed (nsmd
+    // restarted while EM was publishing).
+    EmWatcher::Read read = EmWatcher::Read::Failed;
+    co_await watcher.get(telemetryPath, telemetryOverridesInterface, read);
+    if (read == EmWatcher::Read::Failed)
     {
-        FeaturesMap features = co_await coGetAllAs<FeaturesMap>(
-            service, telemetryPath, telemetryOverridesInterface);
+        lg2::error("NSM_Telemetry {NAME}: ParameterOverrides not read",
+                   "NAME", out.name);
+        // coverity[missing_return]
+        co_return NSM_SW_ERROR_DATA;
+    }
+    if (const auto* cached = watcher.find(telemetryPath,
+                                          telemetryOverridesInterface))
+    {
+        FeaturesMap features;
+        for (const auto& [feature, value] : *cached)
+        {
+            if (const auto* values = std::get_if<FeatureOverrides>(&value))
+            {
+                features.emplace(feature, *values);
+                continue;
+            }
+            lg2::error(
+                "NSM_Telemetry {NAME}: ParameterOverrides {FEATURE} is not a{sv}, ignored",
+                "NAME", out.name, "FEATURE", feature);
+        }
         out.telemetry = decodeFeatureOverrides(features, telemetryPath);
     }
 

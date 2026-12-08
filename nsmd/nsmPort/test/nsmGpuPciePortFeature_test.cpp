@@ -189,6 +189,33 @@ TEST_F(GpuPciePortFeatureTest, Pcie_WithoutAssociationsOrClearableGroups)
     EXPECT_EQ(gpu->staticSensors.size(), staticBefore);
 }
 
+TEST_F(GpuPciePortFeatureTest, Pcie_WithConnectedSwitchAndPort)
+{
+    auto params = pcieParams();
+    params["ConnectedSwitchAssociationPath"] =
+        std::string("fabrics/HGX_PCIeTopology_0/Switches/ConnectX_Switch_0");
+    params["ConnectedSwitchPortAssociationPath"] = std::string(
+        "fabrics/HGX_PCIeTopology_0/Switches/ConnectX_Switch_0/"
+        "Ports/DOWN_0");
+
+    auto rc = features::createGpuPCIeFeature(mockManager, makeDev(), params);
+
+    EXPECT_EQ(rc.data(), NSM_SUCCESS);
+    EXPECT_FALSE(rc.exception());
+}
+
+TEST_F(GpuPciePortFeatureTest, Pcie_EmptyConnectedSwitch_NoLinkAndSucceeds)
+{
+    auto params = pcieParams();
+    params["ConnectedSwitchAssociationPath"] = std::string("");
+    params["ConnectedSwitchPortAssociationPath"] = std::string("");
+
+    auto rc = features::createGpuPCIeFeature(mockManager, makeDev(), params);
+
+    EXPECT_EQ(rc.data(), NSM_SUCCESS);
+    EXPECT_FALSE(rc.exception());
+}
+
 TEST_F(GpuPciePortFeatureTest, Pcie_MinimalParams_UseDefaults)
 {
     dbus::PropertyMap params{{"Name", std::string("GPU_1 PCIe_0")},

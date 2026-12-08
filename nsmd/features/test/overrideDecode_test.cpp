@@ -136,7 +136,7 @@ TEST(OverrideDecodeTest, InterfaceNames_AreTheEmContract)
                  "xyz.openbmc_project.Configuration.NSM_Telemetry");
     EXPECT_STREQ(telemetryOverridesInterface,
                  "xyz.openbmc_project.Configuration.NSM_Telemetry."
-                 "FeatureOverrides");
+                 "ParameterOverrides");
     EXPECT_STREQ(policyInterface,
                  "xyz.openbmc_project.Configuration.NSM_Policy");
     EXPECT_STREQ(policyEntryPrefix,

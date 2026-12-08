@@ -3,6 +3,7 @@
 #include "common/sleep.hpp"
 #include "common/types.hpp"
 #include "dBusAsyncUtils.hpp"
+#include "features/associations.hpp"
 #include "nsmAsyncStatusMapping.hpp"
 #include "nsmEvent.hpp"
 #include "nsmInterface.hpp"
@@ -14,6 +15,7 @@
 #include "nsmLLDPLib/nsmLldpPort.hpp"
 #endif
 #include "nsmPortFeatures.hpp"
+#include "nsmTopology.hpp"
 #include "sensorManager.hpp"
 
 #include <phosphor-logging/lg2.hpp>
@@ -26,6 +28,7 @@
 #include <algorithm>
 #include <cstring>
 #include <limits>
+#include <map>
 #include <optional>
 #include <vector>
 
@@ -42,112 +45,6 @@ using PortLocationContextIntf =
 using PortLocationReferenceIntf =
     sdbusplus::server::object_t<sdbusplus::server::xyz::openbmc_project::
                                     inventory::decorator::LocationReference>;
-
-std::string getTopologyObjPath(const std::string& deviceName,
-                               const uint8_t deviceType)
-{
-    std::string topologyObjPath =
-        "/xyz/openbmc_project/inventory/system/linktopology/";
-    switch (deviceType)
-    {
-        case NSM_DEV_ID_GPU:
-            topologyObjPath += "GPU/";
-            break;
-        case NSM_DEV_ID_SWITCH:
-            topologyObjPath += "SWITCH/";
-            break;
-        case NSM_DEV_ID_PCIE_BRIDGE:
-            topologyObjPath += "PCIE_BRIDGE/";
-            break;
-        case NSM_DEV_ID_EROT:
-            topologyObjPath += "EROT/";
-            break;
-        case NSM_DEV_ID_CPU:
-            topologyObjPath += "CPU/";
-            break;
-        default:
-            lg2::error("Topology not defined for device type = {DTYPE}",
-                       "DTYPE", deviceType);
-            return "";
-    }
-    topologyObjPath += deviceName;
-
-    return topologyObjPath;
-}
-
-using LogicalPortNumber = uint8_t;
-using TopologyData =
-    std::map<ObjectPath,
-             std::pair<LogicalPortNumber, std::vector<utils::Association>>>;
-
-requester::Coroutine coGetTopologyData(const std::string& topoObjPath,
-                                       const std::string& topoIntfSubStr,
-                                       TopologyData& topologyData)
-{
-    auto mapperResponse = co_await utils::coGetServiceMap(topoObjPath,
-                                                          dbus::Interfaces{});
-    topologyData.clear();
-    std::vector<utils::Association> associationTmp;
-    for (const auto& [service, interfaces] : mapperResponse)
-    {
-        for (const auto& interface : interfaces)
-        {
-            if (interface.find(topoIntfSubStr) != std::string::npos)
-            {
-                auto allCurrentIfaceProperties =
-                    co_await utils::coGetAllDbusProperty(
-                        utils::entityManagerServiceStr, topoObjPath.c_str(),
-                        interface.c_str());
-
-                std::string inventoryObjPath{};
-                if (allCurrentIfaceProperties.count("InventoryObjPath"))
-                {
-                    inventoryObjPath = std::get<std::string>(
-                        allCurrentIfaceProperties.at("InventoryObjPath"));
-                }
-                uint64_t logicalPortNumber{};
-                if (allCurrentIfaceProperties.count("LogicalPortNumber"))
-                {
-                    logicalPortNumber = std::get<uint64_t>(
-                        allCurrentIfaceProperties.at("LogicalPortNumber"));
-                }
-                std::vector<std::string> associations{};
-                if (allCurrentIfaceProperties.count("Associations"))
-                {
-                    associations = std::get<std::vector<std::string>>(
-                        allCurrentIfaceProperties.at("Associations"));
-                }
-
-                if (associations.size() % 3 != 0)
-                {
-                    lg2::error(
-                        "Association in topology must follow (fwd, bck, absolutePath) for {OBJ}",
-                        "OBJ", topoObjPath);
-                    continue;
-                }
-
-                associationTmp.clear();
-                for (uint8_t it = 0; it < associations.size(); it += 3)
-                {
-                    associationTmp.push_back({});
-                    auto& tmp = associationTmp.back();
-
-                    tmp.forward = associations[it];
-                    tmp.backward = associations[it + 1];
-                    tmp.absolutePath = associations[it + 2];
-                    tmp.absolutePath =
-                        utils::makeDBusNameValid(tmp.absolutePath);
-                }
-
-                inventoryObjPath = utils::makeDBusNameValid(inventoryObjPath);
-                topologyData[inventoryObjPath] = {logicalPortNumber,
-                                                  associationTmp};
-            }
-        }
-    }
-    // coverity[missing_return]
-    co_return NSM_SUCCESS;
-}
 
 std::pair<std::string, std::shared_ptr<AsyncStatusIntf>>
     PortHealthMetricsIntf::allocateClearResult(const std::string& portPath)
@@ -3017,6 +2914,22 @@ requester::Coroutine createNVLinkFeature(SensorManager& manager,
             "NAME", name, "COUNT", count);
         logicalPortNumberMap.clear();
     }
+    // Link interface of the device's EM topology entry (e.g. "NVLinkLinks");
+    // the ports get their links from the entry, if the device has one
+    auto linkInterface =
+        param<std::string>(params, "TopologyLinkInterface").value_or("");
+    auto peerDeviceAssociation =
+        arrayParam<std::string>(params, "PeerDeviceAssociation");
+    auto peerPortAssociation = arrayParam<std::string>(params,
+                                                       "PeerPortAssociation");
+    if (!linkInterface.empty() &&
+        (peerDeviceAssociation.size() != 2 || peerPortAssociation.size() != 2))
+    {
+        lg2::error(
+            "NVLink feature {NAME} of {DEV}: TopologyLinkInterface needs PeerDeviceAssociation and PeerPortAssociation (forward, backward); topology links not set",
+            "NAME", name, "DEV", dev.name);
+        linkInterface.clear();
+    }
     auto portLocationCodeMap =
         param<std::vector<std::string>>(params, "PortLocationCodeMap")
             .value_or(std::vector<std::string>{});
@@ -3031,6 +2944,13 @@ requester::Coroutine createNVLinkFeature(SensorManager& manager,
         param<std::string>(params, "PortLocationContext").value_or("");
     auto portLocationReference =
         param<std::string>(params, "PortLocationReference").value_or("");
+    // A platform can drop the port location even when EM gives its values
+    if (!param<bool>(params, "PortLocationEnabled").value_or(true))
+    {
+        portLocationCodeMap.clear();
+        portLocationContext.clear();
+        portLocationReference.clear();
+    }
     [[maybe_unused]] auto opticalModuleResetSupported =
         param<bool>(params, "OpticalModuleResetSupported").value_or(false);
     auto opticalModuleTelemetrySupported =
@@ -3055,15 +2975,45 @@ requester::Coroutine createNVLinkFeature(SensorManager& manager,
     }
 #endif
 
-    // get topology information from EM
     std::string deviceName =
         parentObjPath.substr(parentObjPath.find_last_of('/') + 1);
-    std::string topologyIntfSubStr =
-        "xyz.openbmc_project.Configuration.NVLinkTopology.Topology";
-    std::string topologyObjPath = getTopologyObjPath(deviceName, deviceType);
-    TopologyData deviceTopologies{};
-    co_await coGetTopologyData(topologyObjPath, topologyIntfSubStr,
-                               deviceTopologies);
+
+    // Links of the device's topology entry: per own port, the peer switch and
+    // the peer port
+    std::map<std::string, std::vector<utils::Association>> portLinks;
+    if (!linkInterface.empty())
+    {
+        std::optional<TopologyEntry> entry;
+        co_await NsmTopology::findEntry(deviceBaseName(dev), linkInterface,
+                                        entry);
+        if (entry)
+        {
+            for (const auto& link : entry->links)
+            {
+                auto peerDevice = associationTarget(link.peerDevice);
+                if (!peerDevice)
+                {
+                    continue;
+                }
+                for (size_t k = 0; k < link.ports.size(); k++)
+                {
+                    auto& links = portLinks[link.ports[k]];
+                    links.push_back({peerDeviceAssociation[0],
+                                     peerDeviceAssociation[1], *peerDevice});
+                    links.push_back(
+                        {peerPortAssociation[0], peerPortAssociation[1],
+                         utils::makeDBusNameValid(*peerDevice + "/Ports/" +
+                                                  link.peerPorts[k])});
+                }
+            }
+        }
+        else
+        {
+            lg2::info(
+                "NVLink feature {NAME} of {DEV}: no {IFACE} topology entry",
+                "NAME", name, "DEV", dev.name, "IFACE", linkInterface);
+        }
+    }
 
     // create nvlink [as per count and also they are 1-based]
     for (uint64_t i = 0; i < count; i++)
@@ -3082,19 +3032,10 @@ requester::Coroutine createNVLinkFeature(SensorManager& manager,
         std::string permanentMacAddressObjPath = objPath +
                                                  "/Permanent_MAC_Address";
         std::vector<utils::Association> associations;
-
-        auto deviceTopologyIt = deviceTopologies.find(objPath);
-        if (deviceTopologies.size() != 0 &&
-            deviceTopologyIt != deviceTopologies.end())
+        if (auto it = portLinks.find(portName); it != portLinks.end())
         {
-            logicalPortNum = deviceTopologyIt->second.first;
-            associations = deviceTopologyIt->second.second;
-        }
-        else
-        {
-            lg2::debug(
-                "Topology information not found for object port number: {PNUM} and path: {OBJP}",
-                "PNUM", logicalPortNum, "OBJP", objPath);
+            associations.insert(associations.end(), it->second.begin(),
+                                it->second.end());
         }
 
         std::string portLocationCode = portLocationCodeMap.empty()

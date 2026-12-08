@@ -692,3 +692,59 @@ TEST_F(NsmProcessorFactory9Test, Attributes_FullCoverage)
     EXPECT_GT(gpu->staticSensors.size(), 0u);
     EXPECT_GT(gpu->deviceSensors.size(), 0u);
 }
+
+// ============================================================================
+// ProcessorAttributes: ReplaceableEnabled and empty LocationContext
+// ============================================================================
+
+namespace
+{
+template <typename T>
+size_t countProviders(const std::vector<std::shared_ptr<nsm::NsmObject>>& v)
+{
+    return std::ranges::count_if(v, [](const auto& object) {
+        return std::dynamic_pointer_cast<nsm::NsmInterfaceProvider<T>>(
+                   object) != nullptr;
+    });
+}
+} // namespace
+
+TEST_F(NsmProcessorFactory9Test, Attributes_ReplaceableDefaultCreated)
+{
+    const auto before =
+        countProviders<ReplaceableIntfProcessor>(gpu->deviceSensors);
+    auto rc = runFeature(nsm::features::createProcessorAttributesFeature,
+                         "GPU_F9_Repl", {{"FieldReplaceable", false}});
+    EXPECT_EQ(rc.data(), NSM_SUCCESS);
+    EXPECT_EQ(countProviders<ReplaceableIntfProcessor>(gpu->deviceSensors),
+              before + 1);
+}
+
+TEST_F(NsmProcessorFactory9Test, Attributes_ReplaceableDisabledLeftOut)
+{
+    const auto before =
+        countProviders<ReplaceableIntfProcessor>(gpu->deviceSensors);
+    auto rc = runFeature(
+        nsm::features::createProcessorAttributesFeature, "GPU_F9_NoRepl",
+        {{"FieldReplaceable", false}, {"ReplaceableEnabled", false}});
+    EXPECT_EQ(rc.data(), NSM_SUCCESS);
+    EXPECT_EQ(countProviders<ReplaceableIntfProcessor>(gpu->deviceSensors),
+              before);
+}
+
+TEST_F(NsmProcessorFactory9Test, Attributes_EmptyLocationContextLeftOut)
+{
+    const auto before =
+        countProviders<LocationContextIntfProcessor>(gpu->deviceSensors);
+    auto rc = runFeature(nsm::features::createProcessorAttributesFeature,
+                         "GPU_F9_NoCtx", {{"LocationContext", std::string()}});
+    EXPECT_EQ(rc.data(), NSM_SUCCESS);
+    EXPECT_EQ(countProviders<LocationContextIntfProcessor>(gpu->deviceSensors),
+              before);
+
+    rc = runFeature(nsm::features::createProcessorAttributesFeature,
+                    "GPU_F9_Ctx", {{"LocationContext", std::string("Tray 1")}});
+    EXPECT_EQ(rc.data(), NSM_SUCCESS);
+    EXPECT_EQ(countProviders<LocationContextIntfProcessor>(gpu->deviceSensors),
+              before + 1);
+}
