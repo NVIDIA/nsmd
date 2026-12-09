@@ -12,6 +12,19 @@ if meson.get_compiler('cpp').get_id() == 'gcc'
     add_project_arguments('-fcoroutines', language: ['cpp'])
 endif
 
+# clang with warning_level=3 and werror flags code that builds clean with gcc
+if meson.get_compiler('cpp').get_id() == 'clang'
+    add_project_arguments(
+        '-Wno-gnu-zero-variadic-macro-arguments',
+        '-Wno-defaulted-function-deleted',
+        '-Wno-unused-private-field',
+        '-Wno-keyword-macro',
+        '-Wno-unused-lambda-capture',
+        '-Wno-missing-braces',
+        language: ['cpp'],
+    )
+endif
+
 nlohmann_json = dependency('nlohmann_json')
 sdbusplus = dependency('sdbusplus')
 sdeventplus = dependency('sdeventplus')
