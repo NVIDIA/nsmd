@@ -6,8 +6,11 @@ project(
     default_options: ['warning_level=3', 'werror=true', 'cpp_std=c++23'],
 )
 
-# Enable support for the C++ coroutines extension
-add_project_arguments('-fcoroutines', language: ['cpp'])
+# Enable support for the C++ coroutines extension (gcc only; clang has it
+# built in and rejects the flag)
+if meson.get_compiler('cpp').get_id() == 'gcc'
+    add_project_arguments('-fcoroutines', language: ['cpp'])
+endif
 
 nlohmann_json = dependency('nlohmann_json')
 sdbusplus = dependency('sdbusplus')
