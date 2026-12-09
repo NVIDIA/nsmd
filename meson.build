@@ -21,10 +21,14 @@ if meson.get_compiler('cpp').get_id() == 'clang'
         '-Wno-keyword-macro',
         '-Wno-unused-lambda-capture',
         '-Wno-missing-braces',
-        # more pre-existing clang-only findings keep surfacing (missing
-        # override, unused constants, float conversions); report them as
-        # warnings instead of failing the build
-        '-Wno-error',
+        # pre-existing findings: keep them as warnings, other categories
+        # still fail the build
+        '-Wno-error=inconsistent-missing-override',
+        '-Wno-error=unused-const-variable',
+        '-Wno-error=unused-function',
+        '-Wno-error=absolute-value',
+        '-Wno-error=implicit-const-int-float-conversion',
+        '-Wno-error=delete-non-abstract-non-virtual-dtor',
         language: ['cpp'],
     )
 endif
