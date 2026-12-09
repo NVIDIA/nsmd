@@ -29,6 +29,7 @@ if meson.get_compiler('cpp').get_id() == 'clang'
         '-Wno-error=absolute-value',
         '-Wno-error=implicit-const-int-float-conversion',
         '-Wno-error=delete-non-abstract-non-virtual-dtor',
+        '-Wno-error=address-of-packed-member',
         language: ['cpp'],
     )
 endif
