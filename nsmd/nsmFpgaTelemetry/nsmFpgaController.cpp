@@ -574,6 +574,9 @@ requester::Coroutine
         // coverity[missing_return]
         co_return NSM_SW_ERROR_NULL;
     }
+    // The lambda owns a copy of body; the analyzer does not model the
+    // coroutine frame and reports the std::function clone as leaked.
+    // NOLINTNEXTLINE(clang-analyzer-cplusplus.NewDeleteLeaks)
     auto round = [this, nsmDevice, group, body]() -> requester::Coroutine {
         nsm_fpga_run_begin_round(&run);
         roundEnded = false;
