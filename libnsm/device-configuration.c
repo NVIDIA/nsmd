@@ -543,13 +543,26 @@ int decode_set_error_injection_payload_req(const struct nsm_msg *msg,
 
 		*error_injection_type = le16toh(req->error_injection_type);
 		uint16_t resp_data_size = le16toh(req->hdr.data_size);
-		uint16_t fault_payload_size =
-		    resp_data_size -
-		    (sizeof(struct nsm_set_error_injection_payload_req) -
-		     sizeof(uint8_t));
+		size_t header_overhead =
+		    sizeof(struct nsm_set_error_injection_payload_req) -
+		    sizeof(uint8_t);
+		if (resp_data_size < header_overhead) {
+			return NSM_SW_ERROR_LENGTH;
+		}
+		uint16_t fault_payload_size = resp_data_size - header_overhead;
+		size_t available_payload_size =
+		    msg_len - sizeof(struct nsm_msg_hdr) -
+		    offsetof(struct nsm_set_error_injection_payload_req,
+			     fault_payload);
+		if (fault_payload_size > available_payload_size) {
+			return NSM_SW_ERROR_LENGTH;
+		}
 
 		if (*error_injection_type == EI_DEVICE_ERRORS) {
 			uint16_t subtype;
+			if (fault_payload_size < sizeof(subtype)) {
+				return NSM_SW_ERROR_LENGTH;
+			}
 			memcpy(&subtype, req->fault_payload, sizeof(subtype));
 			*error_injection_subtype = le16toh(subtype);
 

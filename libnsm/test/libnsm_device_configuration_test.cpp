@@ -322,6 +322,48 @@ TEST(setErrorInjectionPayload, testDecodeRequest)
 	EXPECT_EQ(NSM_SW_ERROR_DATA, rc);
 }
 
+TEST(LibnsmOverreadGuard, SetErrorInjectionPayloadReqBounds)
+{
+	std::vector<uint8_t> buf(
+	    sizeof(nsm_msg_hdr) + sizeof(nsm_set_error_injection_payload_req),
+	    0);
+	auto *msg = reinterpret_cast<nsm_msg *>(buf.data());
+	nsm_header_info hdr{};
+	hdr.nsm_msg_type = NSM_REQUEST;
+	hdr.nvidia_msg_type = NSM_TYPE_DEVICE_CONFIGURATION;
+	ASSERT_EQ(pack_nsm_header(&hdr, &msg->hdr), NSM_SW_SUCCESS);
+
+	auto *req = reinterpret_cast<nsm_set_error_injection_payload_req *>(
+	    msg->payload);
+	req->error_injection_type = htole16(EI_DEVICE_ERRORS);
+	size_t headerOverhead =
+	    sizeof(nsm_set_error_injection_payload_req) - sizeof(uint8_t);
+
+	uint16_t type = 0;
+	uint16_t subtype = 0;
+	uint8_t out[64] = {0};
+	size_t outSize = 0;
+
+	// hdr.data_size smaller than fixed header overhead (underflow).
+	req->hdr.data_size = htole16(0);
+	EXPECT_EQ(decode_set_error_injection_payload_req(
+		      msg, buf.size(), &type, &subtype, out, &outSize),
+		  NSM_SW_ERROR_LENGTH);
+
+	// Declared payload exceeds remaining bytes in msg_len.
+	req->hdr.data_size = htole16(headerOverhead + 16);
+	EXPECT_EQ(decode_set_error_injection_payload_req(
+		      msg, buf.size(), &type, &subtype, out, &outSize),
+		  NSM_SW_ERROR_LENGTH);
+
+	// 1-byte fault_payload is too short for the 2-byte device-error
+	// subtype.
+	req->hdr.data_size = htole16(headerOverhead + 1);
+	EXPECT_EQ(decode_set_error_injection_payload_req(
+		      msg, buf.size(), &type, &subtype, out, &outSize),
+		  NSM_SW_ERROR_LENGTH);
+}
+
 TEST(setErrorInjectionPayload, testResponse)
 {
 	testEncodeCommonResponse(encode_set_error_injection_payload_resp,
