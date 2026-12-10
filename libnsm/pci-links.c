@@ -133,6 +133,10 @@ int decode_query_scalar_group_telemetry_v1_resp(const struct nsm_msg *msg,
 	    (struct nsm_query_scalar_group_telemetry_v1_resp *)msg->payload;
 
 	*data_size = le16toh(resp->hdr.data_size);
+	if (msg_len < sizeof(struct nsm_msg_hdr) +
+			  sizeof(struct nsm_common_resp) + *data_size) {
+		return NSM_SW_ERROR_LENGTH;
+	}
 	int cnt = *data_size / sizeof(uint32_t);
 	uint32_t val;
 	for (int idx = 0; idx < cnt; idx++) {

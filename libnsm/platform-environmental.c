@@ -6054,10 +6054,22 @@ int decode_get_preset_profile_data_from_resp(
 	if (le16toh(resp->hdr.data_size) < expected_data_size) {
 		return NSM_SW_ERROR_DATA;
 	}
+	if (profile_id >= max_profiles_supported) {
+		return NSM_SW_ERROR_DATA;
+	}
 	uint8_t profile_data_size = sizeof(struct nsm_preset_profile_data);
+	size_t profile_offset =
+	    sizeof(struct nsm_msg_hdr) +
+	    offsetof(struct nsm_get_all_preset_profile_resp, data) +
+	    offsetof(struct nsm_get_all_preset_profile_resp_metadata,
+		     profiles) +
+	    (size_t)profile_id * profile_data_size;
+	if (msg_len < profile_offset + profile_data_size) {
+		return NSM_SW_ERROR_LENGTH;
+	}
 
 	memcpy(profile_data,
-	       &(resp->data.profiles) + profile_id * profile_data_size,
+	       resp->data.profiles + (size_t)profile_id * profile_data_size,
 	       profile_data_size);
 
 	// conversion le to he

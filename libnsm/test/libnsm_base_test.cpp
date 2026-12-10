@@ -1599,3 +1599,20 @@ TEST(LibnsmOverreadGuard, SetGpioStateResp)
 					     &valuesSize),
 		  NSM_SW_ERROR_LENGTH);
 }
+
+TEST(LibnsmOverreadGuard, SetGpioStateReq)
+{
+	std::vector<uint8_t> buf(
+	    sizeof(nsm_msg_hdr) + sizeof(nsm_set_gpio_state_req), 0);
+	auto *req = reinterpret_cast<nsm_set_gpio_state_req *>(
+	    buf.data() + sizeof(nsm_msg_hdr));
+	req->hdr.data_size =
+	    htole16(sizeof(req->offset) + sizeof(req->length) + 12);
+	uint16_t offset = 0;
+	uint16_t length = 0;
+	uint8_t values[16] = {0};
+	uint32_t valuesSize = 0;
+	EXPECT_EQ(decode_set_gpio_state_req(asMsg(buf), buf.size(), &offset,
+					    &length, values, &valuesSize),
+		  NSM_SW_ERROR_LENGTH);
+}

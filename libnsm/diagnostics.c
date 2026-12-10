@@ -1231,6 +1231,10 @@ int decode_get_device_debug_parameters_req(
 	if (rc != NSM_SW_SUCCESS) {
 		return rc;
 	}
+	if (msg_len < sizeof(struct nsm_msg_hdr) +
+			  sizeof(struct nsm_get_device_debug_parameters_req)) {
+		return NSM_SW_ERROR_LENGTH;
+	}
 	const struct nsm_get_device_debug_parameters_req *request =
 	    (const struct nsm_get_device_debug_parameters_req *)msg->payload;
 	if (request->reserved[0] != 0 || request->reserved[1] != 0 ||

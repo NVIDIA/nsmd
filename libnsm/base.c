@@ -1722,6 +1722,12 @@ int decode_set_gpio_state_req(const struct nsm_msg *msg, size_t msg_len,
 
 	size_t expected_gpio_size = le16toh(req->hdr.data_size) -
 				    sizeof(req->offset) - sizeof(req->length);
+	if (sizeof(struct nsm_msg_hdr) +
+		offsetof(struct nsm_set_gpio_state_req, gpio_values) +
+		expected_gpio_size >
+	    msg_len) {
+		return NSM_SW_ERROR_LENGTH;
+	}
 	*gpio_values_size = expected_gpio_size;
 
 	if (gpio_values != NULL && expected_gpio_size > 0) {

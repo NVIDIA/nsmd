@@ -7594,3 +7594,38 @@ TEST(getPState, testGoodEncodeResponseRoundTrip)
 }
 
 // === end getPState tests ===
+
+TEST(LibnsmOverreadGuard, GetPresetProfileDataFromRespBounds)
+{
+	uint8_t cc = 0;
+	uint16_t reason = 0;
+	nsm_preset_profile_data profile{};
+
+	std::vector<uint8_t> shortBuf(
+	    sizeof(nsm_msg_hdr) + sizeof(nsm_get_all_preset_profile_resp), 0);
+	auto *shortResp = reinterpret_cast<nsm_get_all_preset_profile_resp *>(
+	    shortBuf.data() + sizeof(nsm_msg_hdr));
+	shortResp->hdr.data_size = htole16(sizeof(nsm_preset_profile_data));
+	EXPECT_EQ(decode_get_preset_profile_data_from_resp(
+		      reinterpret_cast<const nsm_msg *>(shortBuf.data()),
+		      shortBuf.size(), &cc, &reason, 1, 0, &profile),
+		  NSM_SW_ERROR_LENGTH);
+
+	size_t fullLen =
+	    sizeof(nsm_msg_hdr) +
+	    offsetof(nsm_get_all_preset_profile_resp, data) +
+	    offsetof(nsm_get_all_preset_profile_resp_metadata, profiles) +
+	    sizeof(nsm_preset_profile_data);
+	std::vector<uint8_t> fullBuf(fullLen, 0);
+	auto *fullResp = reinterpret_cast<nsm_get_all_preset_profile_resp *>(
+	    fullBuf.data() + sizeof(nsm_msg_hdr));
+	fullResp->hdr.data_size = htole16(sizeof(nsm_preset_profile_data));
+	EXPECT_EQ(decode_get_preset_profile_data_from_resp(
+		      reinterpret_cast<const nsm_msg *>(fullBuf.data()),
+		      fullBuf.size(), &cc, &reason, 1, 1, &profile),
+		  NSM_SW_ERROR_DATA);
+	EXPECT_EQ(decode_get_preset_profile_data_from_resp(
+		      reinterpret_cast<const nsm_msg *>(fullBuf.data()),
+		      fullBuf.size(), &cc, &reason, 1, 0, &profile),
+		  NSM_SW_SUCCESS);
+}

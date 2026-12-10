@@ -1257,3 +1257,21 @@ TEST(DiagnosticsHelpersTest, DecodeEraseDebugInfoRespInvalidLength)
 
 	EXPECT_EQ(rc, NSM_SW_ERROR_LENGTH);
 }
+
+TEST(LibnsmOverreadGuard, GetDeviceDebugParametersReqTruncated)
+{
+	std::vector<uint8_t> buf(
+	    sizeof(nsm_msg_hdr) + sizeof(nsm_common_req_v2), 0);
+	auto *msg = reinterpret_cast<nsm_msg *>(buf.data());
+	nsm_header_info hdr{};
+	hdr.nsm_msg_type = NSM_REQUEST;
+	hdr.nvidia_msg_type = NSM_TYPE_DIAGNOSTIC;
+	ASSERT_EQ(pack_nsm_header_v2(&hdr, &msg->hdr), NSM_SW_SUCCESS);
+
+	uint8_t cfg_type = 0;
+	nsm_debug_parameter_id param_id{};
+	nsm_debug_parameter_sub_id_bitfield sub_id{};
+	EXPECT_EQ(decode_get_device_debug_parameters_req(
+		      msg, buf.size(), &cfg_type, &param_id, &sub_id),
+		  NSM_SW_ERROR_LENGTH);
+}

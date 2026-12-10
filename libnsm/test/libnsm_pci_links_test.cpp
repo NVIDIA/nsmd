@@ -4023,3 +4023,22 @@ TEST(PciLinksOverflowGuard, ScalarWellFormedAccepted)
 		  NSM_SW_SUCCESS);
 	EXPECT_EQ(ml, ml_in);
 }
+
+TEST(LibnsmOverreadGuard, QueryScalarGroupTelemetryV1Resp)
+{
+	std::vector<uint8_t> b(
+	    sizeof(nsm_msg_hdr) +
+		sizeof(nsm_query_scalar_group_telemetry_v1_resp),
+	    0);
+	auto *resp =
+	    reinterpret_cast<nsm_query_scalar_group_telemetry_v1_resp *>(
+		b.data() + sizeof(nsm_msg_hdr));
+	resp->hdr.data_size = htole16(sizeof(uint32_t));
+	uint8_t cc = 0;
+	uint16_t ds = 0;
+	uint16_t rc = 0;
+	uint8_t out[16] = {0};
+	EXPECT_EQ(decode_query_scalar_group_telemetry_v1_resp(
+		      pcMsg(b), b.size(), &cc, &ds, &rc, out),
+		  NSM_SW_ERROR_LENGTH);
+}

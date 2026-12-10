@@ -5119,3 +5119,33 @@ TEST(GetRotInformation, testDecodeDOTAuthStateValidZeroAtBufferEnd)
 
 	free(erot_info.slot_info);
 }
+
+TEST(LibnsmOverreadGuard, CodeAuthKeyPermQueryRespTruncated)
+{
+	std::vector<uint8_t> buf(
+	    sizeof(nsm_msg_hdr) + sizeof(nsm_code_auth_key_perm_query_resp) - 1,
+	    0);
+	uint8_t cc = 0;
+	uint8_t bitmap_len = 0;
+	uint16_t reason = 0;
+	uint16_t active_idx = 0;
+	uint16_t pending_idx = 0;
+	EXPECT_EQ(decode_nsm_code_auth_key_perm_query_resp(
+		      reinterpret_cast<const nsm_msg *>(buf.data()), buf.size(),
+		      &cc, &reason, &active_idx, &pending_idx, &bitmap_len,
+		      nullptr, nullptr, nullptr, nullptr),
+		  NSM_SW_ERROR_LENGTH);
+}
+
+TEST(LibnsmOverreadGuard, FirmwareIrreversibleConfigReqTruncated)
+{
+	std::vector<uint8_t> buf(
+	    sizeof(nsm_msg_hdr) +
+		sizeof(nsm_firmware_irreversible_config_req_command) - 1,
+	    0);
+	nsm_firmware_irreversible_config_req fw_req{};
+	EXPECT_EQ(decode_nsm_firmware_irreversible_config_req(
+		      reinterpret_cast<const nsm_msg *>(buf.data()), buf.size(),
+		      &fw_req),
+		  NSM_SW_ERROR_LENGTH);
+}

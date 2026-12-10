@@ -1590,8 +1590,9 @@ int decode_nsm_firmware_irreversible_config_req(
 		return NSM_SW_ERROR_NULL;
 	}
 
-	if (msg_len < sizeof(struct nsm_msg_hdr) +
-			  sizeof(struct nsm_firmware_irreversible_config_req)) {
+	if (msg_len <
+	    sizeof(struct nsm_msg_hdr) +
+		sizeof(struct nsm_firmware_irreversible_config_req_command)) {
 		return NSM_SW_ERROR_LENGTH;
 	}
 
@@ -1890,6 +1891,11 @@ int decode_nsm_code_auth_key_perm_query_resp(
 	int rc = decode_reason_code_and_cc(msg, msg_len, cc, reason_code);
 	if (rc != NSM_SW_SUCCESS || *cc != NSM_SUCCESS) {
 		return rc;
+	}
+
+	if (msg_len < sizeof(struct nsm_msg_hdr) +
+			  sizeof(struct nsm_code_auth_key_perm_query_resp)) {
+		return NSM_SW_ERROR_LENGTH;
 	}
 
 	size_t expected_bitmap_length =

@@ -3738,6 +3738,38 @@ TEST(getSupportedDeviceModesV2, testBadDecodeResponse)
 	EXPECT_EQ(rc, NSM_SW_ERROR_LENGTH);
 }
 
+TEST(LibnsmOverreadGuard, GetSupportedDeviceModesRespBounds)
+{
+	size_t fixedLen =
+	    sizeof(nsm_msg_hdr) +
+	    offsetof(nsm_get_supported_device_modes_resp, supported_mode_list);
+	uint8_t cc = 0;
+	uint16_t reason = 0;
+	uint16_t handle = 0;
+	uint16_t modeCount = 0;
+	uint32_t modes[4] = {0};
+
+	std::vector<uint8_t> buf(fixedLen, 0);
+	auto *resp = reinterpret_cast<nsm_get_supported_device_modes_resp *>(
+	    buf.data() + sizeof(nsm_msg_hdr));
+	resp->mode_count = htole16(1);
+	resp->hdr.data_size = htole16(
+	    sizeof(resp->handle) + sizeof(resp->mode_count) + sizeof(uint32_t));
+	EXPECT_EQ(decode_get_supported_device_modes_resp(
+		      reinterpret_cast<const nsm_msg *>(buf.data()), buf.size(),
+		      &cc, &reason, &handle, &modeCount, modes),
+		  NSM_SW_ERROR_LENGTH);
+
+	// 0x4000 * sizeof(uint32_t) wraps uint16_t back to 0.
+	resp->mode_count = htole16(0x4000);
+	resp->hdr.data_size =
+	    htole16(sizeof(resp->handle) + sizeof(resp->mode_count));
+	EXPECT_EQ(decode_get_supported_device_modes_resp(
+		      reinterpret_cast<const nsm_msg *>(buf.data()), buf.size(),
+		      &cc, &reason, &handle, &modeCount, modes),
+		  NSM_SW_ERROR_LENGTH);
+}
+
 // ---------------------------------------------------------------------------
 // Buffer-overflow guard regression (nvbug 6232725): each decoder must reject
 // a message whose on-wire payload length exceeds the bytes actually present

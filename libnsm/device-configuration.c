@@ -2555,11 +2555,13 @@ int decode_get_supported_device_modes_resp(const struct nsm_msg *msg,
 	*handle = le16toh(response->handle);
 	*mode_count = le16toh(response->mode_count);
 
-	uint16_t expected_data_size =
+	size_t expected_data_size =
 	    sizeof(response->handle) + sizeof(response->mode_count) +
-	    (*mode_count) * sizeof(response->supported_mode_list[0]);
+	    (size_t)(*mode_count) * sizeof(response->supported_mode_list[0]);
 
-	if (le16toh(response->hdr.data_size) != expected_data_size) {
+	if (le16toh(response->hdr.data_size) != expected_data_size ||
+	    msg_len < sizeof(struct nsm_msg_hdr) + sizeof(response->hdr) +
+			  expected_data_size) {
 		return NSM_SW_ERROR_LENGTH;
 	}
 
