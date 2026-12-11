@@ -70,7 +70,7 @@ Build switch: meson option `nst`, default disabled
 | first sight | the first record of a triple that carries both facts; the module registers the sensor then |
 | anchor | for a knob, the object path whose records carry the identity the knob should bind to (`KnobMeta` third field) |
 | knob | a writable value announced over NST; here PowerLimitWatts.SetPoint and Oem.Nvidia.GPUBasePowerWatts.SetPoint, each as a persistent and a one-shot write; keyed on the real D-Bus property of its object whose value the write changes (`Control.Power.Persistency` `PersistentPowerLimit` or `OneShotPowerLimit`), never on a synthetic name |
-| setter | nsmd's existing `AsyncSetOperation` handler for a D-Bus PATCH, reused unchanged for a knob (`nstKnobBridge.hpp:55-57`) |
+| setter | nsmd's existing `AsyncSetOperation` handler for a D-Bus PATCH, reused unchanged for a knob, run with its operation's refresh (`AsyncSetOperationInfo`, `nstKnobBridge.hpp` `applyKnob`) |
 | detail | `tal::nst::DeviceInfo{id, modelName, serialNumber}`: what the module puts into the manifest's DeviceDetail |
 | lifetime rule | the former rule on how long the identity view stays valid; moot since the identity buffer never changes (below) |
 | streamed set | the sensors for which `definitionFor` returns a constant (`nstDefinitions.hpp:46-97`) plus the three GPU power-limit values (`nsmProcessor.cpp:2686-2716`) |
@@ -101,15 +101,16 @@ Build switch: meson option `nst`, default disabled
           identity change, hold knob until a record of its anchor carries the
           identity, manifest, libnst transport, settings, counters
                       |
-                      |  KnobApply(watts, done)  ->  nst::makeApply  ->  loopPost()
-                      v                              [nstKnobBridge.hpp:116-131]
-          nsmd sd_event loop: applyPowerLimit runs the same setter as the D-Bus
-          PATCH, reports done(knobStatus(status))  [nstKnobBridge.hpp:79-97]
+                      |  KnobApply(value, done)  ->  nst::makeApply  ->  loopPost()
+                      v                              [nstKnobBridge.hpp makeApply]
+          nsmd sd_event loop: applyKnob runs the control's D-Bus PATCH
+          operation (the set, reports done(knobStatus(status)), then the
+          PowerCap refresh)  [nstKnobBridge.hpp]
 ```
 
 Thread rule: every call nsmd makes into the module runs on nsmd's loop
 thread; the module's worker never calls back into nsmd except through the
-poster (`loopPost`, `nstKnobBridge.hpp:100-110`), which re-posts onto the
+poster (`loopPost`, `nstKnobBridge.hpp`), which re-posts onto the
 same sd_event loop. The read-out subscription hands the module that same
 poster, so `ReadoutPublisher::apply` runs on the loop too. There is no new
 thread, mutex or blocking call in nsmd.
@@ -171,9 +172,9 @@ rule table), 6 to 9 (knobs), 10 (detail), 11 (read-out).
   `sharedMemCommon.hpp:57-59`). The configure guard at `meson.build:393-410`
   refuses an older nvidia-tal whenever nvidia-tal is a dependency at all,
   NST on or off, so an image cannot mix record layouts.
-- **Knob bridge on the loop.** `makeApply` runs the setter as a detached
-  coroutine (`nstKnobBridge.hpp:127-129`); a throwing setter is caught and
-  reported `Failed` (`:89-93`), not propagated to the module's worker. The
+- **Knob bridge on the loop.** `makeApply` runs the PATCH operation as a detached
+  coroutine (`nstKnobBridge.hpp` `makeApply`); a throwing setter is caught and
+  reported `Failed` (`applyKnob`), not propagated to the module's worker. The
   module calls Apply only through `loopPost`, so nothing here runs on the
   library thread.
 - **Three call sites per device type.** Numeric sensors get their facts in
@@ -274,9 +275,10 @@ read, as before this change.
 | sensor outside the rule | `definitionFor` returns `nullptr`; the record is fed as before, not streamed | `nstDefinitions.hpp:76,93,96` |
 | device without a UUID yet (before discovery) | `nstIdentity()` empty; module drops the record before any lookup; knobs stay held; `describeDevice` is not called | `nsmDevice.hpp` `nstIdentity()`, `nsmNumericSensor.cpp` `updateReading`, `nsmProcessor.cpp` `NsmPowerCap::nstIdentity` |
 | `getFRU` fails or the command is unsupported | `describeDevice` is **not** called (it sits in the `else` of the failure branch, inside the supported-command block); the module keeps its fallback detail for the device | `nsmDevice.cpp:806-839` |
-| knob value negative, NaN or above `uint32_t` range | `done(InvalidValue)` without touching the setter; otherwise rounded to the nearest watt | `nstKnobBridge.hpp:122-127` |
-| setter reports `InvalidArgument`, `UnsupportedRequest`, `Timeout`, anything else | `InvalidValue`, `Unsupported`, `Timeout`, `Failed` | `nstKnobBridge.hpp:59-74` |
-| setter throws | logged, reported `Failed`; the exception never leaves nsmd's loop | `nstKnobBridge.hpp:89-93` |
+| knob value negative, NaN or above `uint32_t` range | `done(InvalidValue)` without touching the setter; otherwise rounded to the nearest watt | `nstKnobBridge.hpp` `powerLimitValue`, `makeApply` |
+| setter reports `InvalidArgument`, `UnsupportedRequest`, `Timeout`, anything else | `InvalidValue`, `Unsupported`, `Timeout`, `Failed` | `nstKnobBridge.hpp` `knobStatus` |
+| setter throws | logged, no refresh; an sdbusplus `InvalidArgument` is reported `InvalidValue`, any other `std::exception` `Failed`, as in `setImpl` | `nstKnobBridge.hpp` `applyKnob` |
+| refresh after a knob write throws | not caught in the bridge: it leaves `applyKnob` after the reply and `requester::Coroutine` logs it; the outcome already reported stays (a PATCH, which reports after the refresh, would report `InternalFailure`) | `nstKnobBridge.hpp` `applyKnob`, `common/coroutine.hpp` |
 | NST disabled at run time, transport down, module suspended | nothing changes in nsmd: records keep carrying the facts, the module decides | module |
 | read-out without a URN (not expected from the module) | warning, nothing published | `nstReadout.cpp` `State::apply` |
 | URN of a known identity changes (not expected: the module derives it from the identity) | warning; the object is removed from the old path and created at the new one | `nstReadout.cpp` `State::apply` |
@@ -285,7 +287,7 @@ read, as before this change.
 | `apply` throws (sdbusplus) | caught and logged; the loop continues | `nstReadout.cpp` `callback`, `apply` |
 | older phosphor-dbus-interfaces or nvidia-tal installed | configure error, no binary | `meson.build`, the two probes after the record check |
 | Enforced Power Limit Changed event malformed (count, record width, length) | refused with the decoder's code, logged once per state change; the object keeps its value | `nsmEvent/nsmEnforcedPowerLimitEvent.cpp` `handle` |
-| the event is lost (best effort) or the GPU firmware does not send it | nothing in nsmd; the round-robin poll reads the enforced limit within its period, as before | `NsmPersistentPowerLimit::handleResponseMsg` |
+| the event is lost (best effort) or the GPU firmware does not send it | nothing in nsmd; after a knob write the PATCH operation's refresh has read the enforced limit; any other change is read by the round-robin poll within its period, as before | `nst/nstKnobBridge.hpp` `applyKnob`, `NsmPersistentPowerLimit::handleResponseMsg` |
 | the GPU firmware does not support event ID 3 and leaves that bit out of its current sources | the existing subscription check logs "Event ID 3 for Message Type 3 is not supported" once per state change and re-sends the Type 3 mask each poll, as it does for any unsupported ID (such firmware is not supported for NST: Known gaps) | `nsmEventConfig.cpp` `NsmGetEventConfig::update`, `validateEventIds` |
 
 ## Producer: sensors
@@ -377,12 +379,18 @@ Pinned by `nsmDevice.TestNstIdentityIsThePositionAndSurvivesRediscovery`.
 
 ## Producer: knobs
 
-A control object declares each catalog knob with one `registerKnob` call
-at creation, key = a real D-Bus triple of that object (the property whose
-value the knob's write changes; the module never reads it, the triple names
-the knob in the module's D-Bus read-out), meta =
-`KnobMeta{&constant, device.nstIdentity(), anchorPath}`, apply =
-`nst::makeApply(setter, device, persistent)`, post = `nst::loopPost()`.
+A control object declares each catalog knob with one `nst::registerKnob`
+call at creation (`nstKnobBridge.hpp`), next to the registration of its D-Bus
+PATCH with the AsyncOperationManager:
+`nst::registerKnob(objPath, interface, property, meta, operation, toValue)`.
+Key = a real D-Bus triple of that object (the property whose value the knob's
+write changes; the module never reads it, the triple names the knob in the
+module's D-Bus read-out), meta =
+`KnobMeta{&constant, device.nstIdentity(), anchorPath}`, operation = the
+control's PATCH `AsyncSetOperationInfo`, toValue = the `nst::KnobValue` that
+turns the knob's number into the value the operation's handler takes
+(`nst::powerLimitValue(persistent)` for the power limits). `registerKnob`
+builds the module's Apply (`nst::makeApply`) and post (`nst::loopPost()`).
 Both power-limit objects carry `xyz.openbmc_project.Control.Power.Persistency`
 with `PersistentPowerLimit` (what a persistent write lands in) and
 `OneShotPowerLimit` (what a one-shot write lands in), so the knobs are keyed
@@ -408,11 +416,28 @@ limit sensors are added with `priority = false`, so round-robin, seconds
 to tens of seconds after discovery.
 
 The bridge (`nstKnobBridge.hpp`) holds no state beyond one static
-`tal::LoopPoster` on the default sd_event loop (`:100-110`). `makeApply`
-validates and rounds the watts, then runs `applyPowerLimit` as a detached
-coroutine (`:116-131`), which calls the same setter the AsyncOperationManager
-runs for a D-Bus PATCH with `tuple{persistent, watts}` and maps the
-`AsyncOperationStatusType` to `tal::nst::KnobStatus` (`:59-74`, `:79-97`).
+`tal::LoopPoster` on the default sd_event loop (`loopPost`). `makeApply`
+converts the knob's number with the knob's `KnobValue` (a refused number is
+`InvalidValue`, with no write; `powerLimitValue` refuses a negative, NaN or
+above-`uint32_t` number and rounds to the nearest watt), then runs `applyKnob`
+as a detached coroutine, which runs the control's D-Bus PATCH operation, the
+`AsyncSetOperationInfo` the control registers with the AsyncOperationManager
+(for the base power limit: handler `NsmPersistentPowerLimit::setPowerLimit`,
+sensor `NsmPersistentPowerLimit`): the handler with the converted value, then
+the refresh of the sensor when the device is online. The refresh sets
+`PowerCap` and caches the `gpu::base_power_limit_enforced` record as after a
+PATCH, handed over at the next poll flush. A handler that throws is reported
+to the requester as in the AsyncOperationManager's `setImpl`: an sdbusplus
+`InvalidArgument` is `InvalidValue`, any other `std::exception` `Failed`, and
+there is no refresh.
+
+The knob differs from a D-Bus PATCH in when it reports: the outcome is mapped
+from `AsyncOperationStatusType` to `tal::nst::KnobStatus` and reported right
+after the handler, so the reply does not wait for the refresh. The refresh has
+no handler in the bridge: an exception from it leaves `applyKnob` after the
+reply (`requester::Coroutine` logs and keeps it), so the reported outcome stays
+as it was. A PATCH reports after the refresh (`setImpl`), so the same throwing
+refresh makes the PATCH result `InternalFailure`.
 
 ## Knob read-back pushed by the GPU
 
@@ -420,7 +445,8 @@ runs for a D-Bus PATCH with `tuple{persistent, watts}` and maps the
 now. The enforced value is `gpu::base_power_limit_enforced`, the `PowerCap`
 record of the base power limit control object, fed by
 `NsmPersistentPowerLimit` after each round-robin poll (catalogue period
-30 s). The GPU pushes it instead (OOB PLC "GPU Enforced Power Limit Change
+30 s) and after each knob write, by the PATCH operation's refresh (section
+"Producer: knobs"). The GPU also pushes it (OOB PLC "GPU Enforced Power Limit Change
 Notification"): NSM Type 3 event 0x03, Enforced Power Limit
 Changed, whenever its enforced limit changes, evaluated every 20 ms. The
 event reports the latest value (intermediate values may be coalesced), is
@@ -621,11 +647,21 @@ phosphor-dbus-interfaces (checked in the top-level `meson.build`).
 4. One test case in `nsmd/nst/test/nstDefinitions_test.cpp` for a new rule
    row.
 
-Adding a knob: register it where its control object is created with the
-pattern of the `registerKnob` block in `createPowerCap`
-(`nsmProcessor.cpp`); the key must be a real D-Bus property of that object
-(the one the knob's write changes), and the anchor must be an object path
-that is fed with the device's identity.
+Adding a knob:
+
+1. The catalog must have the knob (nvidia-tal, `tal::nst::<schema>::knobs::<name>`).
+2. The control must register its D-Bus PATCH with the AsyncOperationManager as
+   an `AsyncSetOperationInfo` (handler, sensor to refresh, device); keep it in
+   a variable.
+3. One `nst::registerKnob(objPath, interface, property, meta, operation,
+   toValue)` call next to that registration (pattern: `createGPUPowerLimit`,
+   `nsmPowerLimit.cpp`). The key must be a real D-Bus property of that object
+   (the one the knob's write changes), and the anchor must be an object path
+   that is fed with the device's identity. `toValue` is an existing converter
+   (`nst::powerLimitValue`) or a new `nst::KnobValue` beside it in
+   `nstKnobBridge.hpp` when the handler takes another value.
+4. The knob then gets the PATCH's write, its read-back and the outcome
+   mapping; no other code is needed.
 
 ## Known gaps
 
