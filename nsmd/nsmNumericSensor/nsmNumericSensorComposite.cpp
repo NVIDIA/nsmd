@@ -154,6 +154,9 @@ requester::Coroutine
     // row and device here (no row: the value is not streamed).
     shmemSensor->setNstFacts(nst::definitionForComposite(name, dev.kind),
                              dev.device.get());
+    // Its period is the polling cycle: the members (GPU power) are read in
+    // the priority loop, so the sum is complete once per cycle.
+    shmemSensor->setNstPeriod(nst::periodMs(true));
 #endif
 #endif
     const std::string type = "NSM_NumericCompositeSensor";

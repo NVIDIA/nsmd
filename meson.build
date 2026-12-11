@@ -252,6 +252,19 @@ if nst_opt.allowed()
             dependencies: phosphor_dbus_interfaces,
         )
             nst_missing = 'the installed phosphor-dbus-interfaces has no com.nvidia.Telemetry.Nst.Device'
+        elif not cpp.compiles(
+            '''
+            #include <com/nvidia/Telemetry/Nst/Device/server.hpp>
+            using Dev = sdbusplus::com::nvidia::Telemetry::Nst::server::Device;
+            auto probe(const Dev& d)
+            {
+                return d.sensorPeriods();
+            }
+            ''',
+            name: 'phosphor-dbus-interfaces has Device.SensorPeriods',
+            dependencies: phosphor_dbus_interfaces,
+        )
+            nst_missing = 'the installed phosphor-dbus-interfaces has no Device.SensorPeriods (com.nvidia.Telemetry.Nst.Device is older)'
         elif not cpp.has_header(
             'com/nvidia/Telemetry/Nst/Participant/server.hpp',
             dependencies: phosphor_dbus_interfaces,
@@ -515,21 +528,22 @@ if nst_enabled
 endif
 
 if (get_option('shmem').enabled() and not cx8_features) or nst_enabled
-    # Coordinated rebuild (contract v3 F): sharedMemCommon.cpp fills the two
-    # trailing record fields whenever nvidia-tal is a dependency (NST on or
-    # off), so they must exist in the installed nvidia-tal, or the image
-    # mixes record layouts. A subproject nvidia-tal (local builds) is built
+    # Coordinated rebuild (contract v3 F): sharedMemCommon.cpp fills the
+    # trailing record fields (definition, identity, periodMs) whenever
+    # nvidia-tal is a dependency (NST on or off), so they must exist in the
+    # installed nvidia-tal, or the image mixes record layouts. periodMs is
+    # the newest of the three, so it is the one probed. A subproject nvidia-tal (local builds) is built
     # from source alongside and cannot be probed this way; it is current by
     # construction.
     nvidia_tal_probe = dependency('nvidia-tal', required: true)
     if nvidia_tal_probe.type_name() != 'internal' and not cpp.has_member(
         'tal::TelemetryData',
-        'definition',
+        'periodMs',
         prefix: '#include <tal.hpp>',
         dependencies: nvidia_tal_probe,
     )
         error(
-            'nsmd needs a nvidia-tal with the producer contract v3 record (tal::TelemetryData::definition); the installed tal.hpp is older',
+            'nsmd needs a nvidia-tal whose record carries the period (tal::TelemetryData::periodMs); the installed tal.hpp is older',
         )
     endif
 endif

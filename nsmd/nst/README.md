@@ -150,7 +150,7 @@ there; MR description "Verification").
 | 8 | knobs: GPUBasePowerWatts persistent/one-shot on the base power limit control object, anchored on itself (fed since 30 Nov 2026, item 6), keyed on its `Control.Power.Persistency` pair | 2efc5b14 + the key fix commit: `nsmPowerLimit.cpp` `createGPUPowerLimit`, the `registerKnob` block | none in nsmd; nvidia-tal knob tests | ACT-14/17/19/20 (FEED10c): one-shot base power applied, "updatePowerLimit success ... W" in the nsmd journal |
 | 9 | knob bridge: status mapping, watts validation and rounding, exception containment, the loop poster | 2efc5b14: `nstKnobBridge.hpp:59-74`, `:79-97`, `:100-110`, `:116-131` | `NstKnobBridgeTest.*` nine cases (`nsmd/nst/test/nstKnobBridge_test.cpp`): status mapping, rounded watts and persistency on the setter call, boundary values, out-of-range refused without a write, unreachable device and timeout reported, a throwing setter contained, the loop post; nvidia-tal `RequestPostsToTheLoopAndNeverAppliesOnTheCaller`, `ApplyThrowingIsFailed` cover the module side | ACT-05/06 Ok after the suite fix (FEED7_fix); ACT-20 12/12 Ok p50 9.2 ms |
 | 10 | device detail: `describeDevice(nstIdentity(), {GUID, marketing name, serial})` after a successful FRU fetch, before `setOnline` | 3caed192: `nsmDevice.cpp:31-36`, `:816-839`; order: `updateNsmDevice :663` then `requester/mctp_endpoint_discovery.cpp:1312-1320`, `:1504-1516` | none in nsmd; nvidia-tal `DescribeBeforeFirstBindMakesTheFirstManifestCarryTheDetail`, `GpuSerialHandedOverIsNotSent` | IDN-01 10/10: DeviceDetail.id = Redfish Chassis UUID, model checked (FEED3 onward, FEED10_clean) |
-| 11 | read-out objects: one `Telemetry.Nst.Device` per device at `/xyz/openbmc_project/telemetry/nst/devices/<URN, '-' as '_'>` with an ObjectManager at `/xyz/openbmc_project/telemetry/nst`; one subscription with nsmd's poster, bound weakly; five setters with `skipSignal`, one `InterfacesAdded` on creation, one `PropertiesChanged` per update naming the changed properties, nothing when unchanged, `InterfacesRemoved` on withdrawal; PDI binding and nvidia-tal API checked at configure time | read-out commit: `nst/nstReadout.hpp`, `nst/nstReadout.cpp` (`readoutObjectPath`, `State::apply`, `create`, `update`, `callback`), `nsmd.cpp` (`readout().start(loopPost())` after the TAL init), `meson.build` (`has_header`, `cpp.compiles` probes), `nsmd/meson.build` | `NstReadoutPath.*`, `NstReadoutTest.*`, `NstReadoutLifetime.*` (`nsmd/nst/test/nstReadout_test.cpp`, eight cases): path rule; the five values on the NST path; one `PropertiesChanged` naming `DeviceId`, `SensorIds`, `Knobs`; unchanged emits nothing; removal deletes; empty URN skipped; two devices, two objects; late post after the publisher is gone dropped | none yet: designed and compile-checked (17 Nov 2026); bench proof is the suite's manifest rows (STR-04, STR-08, IDN-01) read through bmcweb after the hot-swap |
+| 11 | read-out objects: one `Telemetry.Nst.Device` per device at `/xyz/openbmc_project/telemetry/nst/devices/<URN, '-' as '_'>` with an ObjectManager at `/xyz/openbmc_project/telemetry/nst`; one subscription with nsmd's poster, bound weakly; six setters with `skipSignal`, one `InterfacesAdded` on creation, one `PropertiesChanged` per update naming the changed properties, nothing when unchanged, `InterfacesRemoved` on withdrawal; PDI binding and nvidia-tal API checked at configure time | read-out commit: `nst/nstReadout.hpp`, `nst/nstReadout.cpp` (`readoutObjectPath`, `State::apply`, `create`, `update`, `callback`), `nsmd.cpp` (`readout().start(loopPost())` after the TAL init), `meson.build` (`has_header`, `cpp.compiles` probes), `nsmd/meson.build` | `NstReadoutPath.*`, `NstReadoutTest.*`, `NstReadoutLifetime.*` (`nsmd/nst/test/nstReadout_test.cpp`, eight cases): path rule; the six values on the NST path; one `PropertiesChanged` naming `DeviceId`, `SensorIds`, `SensorPeriods`, `Knobs`; a period change alone names `SensorPeriods`; unchanged emits nothing; removal deletes; empty URN skipped; two devices, two objects; late post after the publisher is gone dropped | none yet: designed and compile-checked (17 Nov 2026); bench proof is the suite's manifest rows (STR-04, STR-08, IDN-01) read through bmcweb after the hot-swap |
 
 Reading order for a first pass (about 100 minutes): 1 build (what is
 compiled when), 2 and 4 (the record), 5 (the one lifetime rule), 3 (the
@@ -201,7 +201,7 @@ rule table), 6 to 9 (knobs), 10 (detail), 11 (read-out).
 | other device types (NVSwitch, ...) are not streamed | `NstDefinitionsTest.OtherDeviceTypesAreNotStreamed` |
 | `NsmPowerCap` without a device (default) feeds records with no NST facts, as before | existing `nsmProcessor/test/*` constructing `NsmPowerCap` with the old six arguments |
 | the read-out path is the NST root + `/devices/` + the URN with every character outside `[A-Za-z0-9]` as `_`; empty for an empty URN | `NstReadoutPath.UrnDashesBecomeUnderscoresUnderTheNstRoot` |
-| a read-out creates one object on that path with the five properties and one `InterfacesAdded`, no `PropertiesChanged`; the read-out identity keys the object and is not a property | `NstReadoutTest.DeviceAppearsOnTheNstPathWithItsFiveProperties` |
+| a read-out creates one object on that path with the six properties and one `InterfacesAdded`, no `PropertiesChanged`; the read-out identity keys the object and is not a property | `NstReadoutTest.DeviceAppearsOnTheNstPathWithItsSixProperties` |
 | a read-out that changes several properties emits one `PropertiesChanged` naming exactly those, no per-property signal | `NstReadoutTest.ChangedPropertiesAreOnePropertiesChanged` |
 | an unchanged read-out, or a change only in fields the interface does not carry (serial, catalog revision), emits nothing | `NstReadoutTest.UnchangedReadoutEmitsNothing` |
 | `removed == true` destroys the object (one `InterfacesRemoved`); a removal for an unpublished device is a no-op | `NstReadoutTest.RemovalDeletesTheObject` |
@@ -263,7 +263,7 @@ nsmd has no NST state machine. What the module sees over a device's life:
 | nsmd restart | the whole sequence repeats; identity, triple and definition are the same, so the URN is the same (STR-14) | |
 | hardware replaced in the same position (EID or UUID changes) | `updateDiscoveryIdentifiers` flushes, then writes the new UUID; the identity is the position and does not change, so the module keeps every registration and the URN: the new part streams under the old device, its new GUID and serial reach the detail through the next `describeDevice` (test `TestNstIdentityIsThePositionAndSurvivesRediscovery`) | `nsmDevice.cpp` `updateDiscoveryIdentifiers` |
 | start-up, after the TAL namespace init | `readout().start(loopPost())`: the ObjectManager at `/xyz/openbmc_project/telemetry/nst` and the one subscription; the module replays the devices it holds (none at a cold start) | `nsmd.cpp`, the block after `initTALNamespace` |
-| first sight registers the first sensor of a device | one read-out callback on the loop: the `Telemetry.Nst.Device` object is created at `.../devices/<URN>` with all five properties, one `InterfacesAdded` | `nstReadout.cpp` `State::create` |
+| first sight registers the first sensor of a device | one read-out callback on the loop: the `Telemetry.Nst.Device` object is created at `.../devices/<URN>` with all six properties, one `InterfacesAdded` | `nstReadout.cpp` `State::create` |
 | more sensors register, a knob binds, the detail arrives | one coalesced callback per change: setters with `skipSignal`, one `PropertiesChanged` naming what changed | `nstReadout.cpp` `State::update` |
 | the module withdraws the device's last registration (module stop; an identity change cannot happen in nsmd any more) | callback with `removed == true`: the object is destroyed, one `InterfacesRemoved`; the rebound device appears again under its URN | `nstReadout.cpp` `State::apply` |
 
@@ -414,6 +414,53 @@ until MCTP discovery has set `uuid`: the module reads an empty identity
 as "not discovered yet" (record dropped, knob held, detail refused), and a
 configured position with no part behind it must not become a device.
 Pinned by `nsmDevice.TestNstIdentityIsThePositionAndSurvivesRediscovery`.
+
+### Period: the loop the sensor is polled in
+
+The third fact on a record is how often nsmd updates the value
+(`tal::TelemetryData::periodMs`, milliseconds). It is the period of the
+loop the sensor is polled in, `nsm::nst::periodMs()` in
+`nstDefinitions.hpp`:
+
+| polled in | period | build option |
+|---|---|---|
+| the priority loop (entity-manager `Priority` true) | every polling cycle | `sensor-polling-time` |
+| the round-robin loop | at most once per refresh limit | `rr-refresh-limit` |
+
+Both are nsmd build options, so the period follows the image; nothing
+else needs to be kept in step. It is a nominal value: a cycle that
+overruns and a round-robin queue that is not served in time make the real
+gap longer, never shorter. A longer period could be asked for later, a
+shorter one cannot be met.
+
+An aggregated sensor is read when its aggregator is, so the aggregator's
+loop decides, not the sensor's own `Priority`. When a later priority
+sensor moves an aggregator to the priority loop, the factory tells the
+sensors already in it their new period
+(`NumericSensorFactory::makeAggregatorAndAddSensor`,
+`NsmNumericAggregator::setNstPeriod`); the module then reports the latest
+one. The two GPU power limit rows are polled round-robin and state the
+refresh limit; the GPU's change event can deliver the enforced limit
+sooner.
+
+Three values do not pass the numeric sensor factory and state their
+period where they are handed over. The records of the two GPU
+clock frequencies state the loop their sensor was added to
+(`NsmCurrClockFreq`, `NsmMemCurrClockFreq`; round-robin on VR-NVL). The
+total GPU power states the polling cycle: its members are read in the
+priority loop, so the sum is complete once per cycle, although it is
+handed over at each member's reading.
+
+The module reports the periods in the device read-out
+(`DeviceReadout::sensorPeriodsMs`) and never sends them. The read-out
+publisher puts them on the device object as `SensorPeriods`, one (sensor
+id, period) pair per sensor, so a Redfish layer can show the period nsmd
+states in place of the catalog default. It also writes them to the journal
+once per device and once per change:
+
+```text
+NST read-out: device GPU_0 sensor periods (id:ms) 1:150 2:150 8:30000
+```
 
 ## Producer: knobs
 
@@ -590,6 +637,7 @@ Properties (PDI `com/nvidia/Telemetry/Nst/Device.interface.yaml`, from
 | `DeviceUUIDv8` (string) | `deviceUuidv8` | the device URN as UUID text, exactly as readings and the wire manifest carry it; the key of the SensorManifest Devices block and of the object path |
 | `DeviceId` (string) | `deviceId` | the device identifier as its Redfish resource shows it (the Chassis UUID), carried on the wire as DeviceDetail.id |
 | `SensorIds` (array[int32]) | `sensorIds` | the wire sensor ids the device streams now |
+| `SensorPeriods` (array[struct[int32,uint32]]) | `sensorIds`, `sensorPeriodsMs` | one pair per sensor id: the id and how often nsmd updates it, in milliseconds (0: not stated, the catalog default applies) |
 | `Knobs` (array[struct[string,uint32]]) | `knobs` | announced knobs: NST knob type as the specification spells it (e.g. `GPUPower`), locator index (4294967295 when omitted); the catalog knob name is not carried, the catalog on the image maps a knob type of a schema to its name |
 
 The read-out's `identity` (the device position text nsmd registered the
@@ -610,7 +658,7 @@ signals only; it makes no D-Bus call, no call into the module, and never
 blocks. The callback holds the publisher's state weakly, so a change the
 module posts during teardown finds nothing and returns.
 
-Signals: creation sets the five properties with `skipSignal` on an
+Signals: creation sets the six properties with `skipSignal` on an
 `object_t` constructed with `defer_emit`, then one `emit_object_added`
 (InterfacesAdded). An update sets each changed property with `skipSignal`
 and sends one `org.freedesktop.DBus.Properties.PropertiesChanged` naming

@@ -31,6 +31,7 @@ using namespace ::testing;
 #include "nsmMemory.hpp"
 #if defined(ENABLE_NST) && defined(NVIDIA_SHMEM)
 #include "common/telemetryTombstone.hpp"
+#include "nst/nstDefinitions.hpp"
 
 #include <nst/definitions.hpp>
 #endif
@@ -485,6 +486,17 @@ TEST(NsmMemCurrClockFreq, NstFrequencyOfAGpuCarriesItsRowOnTheOneRecord)
     EXPECT_EQ(batch[0].rc, TELEMETRY_AVAILABLE);
     EXPECT_EQ(batch[0].definition, &tal::nst::gpu::dram_operating_speed);
     EXPECT_EQ(batch[0].identity, "GPU_0");
+    // polled round-robin unless told otherwise: the refresh limit is stated
+    EXPECT_EQ(batch[0].periodMs, nsm::nst::periodMs(false));
+    batch.clear();
+
+    // created for the priority loop: the polling cycle is stated
+    nsm::NsmMemCurrClockFreq fast(sensorName, sensorType, intf,
+                                  inventoryObjPath, &gpuDevice, true);
+    batch.clear();
+    EXPECT_EQ(reportClockFrequency(fast, 3000), NSM_SW_SUCCESS);
+    ASSERT_EQ(batch.size(), 1u);
+    EXPECT_EQ(batch[0].periodMs, nsm::nst::periodMs(true));
     batch.clear();
 
     // The device stops reporting: the marker again, on the same key.

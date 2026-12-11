@@ -118,6 +118,18 @@ class NsmNumericSensorValue
     }
 
     /**
+     * @brief Tell this value object how often its sensor is polled, in
+     * milliseconds (nsm::nst::periodMs()): the third NST fact, apart from
+     * the two above because it can change after creation (an aggregator
+     * moved to the priority loop takes its earlier sensors with it). No-op
+     * for observers that do not feed nvidia-tal.
+     */
+    virtual void setNstPeriod(uint32_t periodMs)
+    {
+        (void)periodMs;
+    }
+
+    /**
      * @brief Deassert the threshold alarms of this sensor value object.
      *
      * No-op for observers without a threshold evaluator.
@@ -231,6 +243,9 @@ class NsmNumericSensorValueAggregate : public NsmNumericSensorValue
     /** @brief Forward the NST facts to every object in the aggregate. */
     void setNstFacts(const tal::nst::Definition* definition,
                      const NsmDevice* device) override;
+
+    /** @brief Forward the NST period to every object in the aggregate. */
+    void setNstPeriod(uint32_t periodMs) override;
 
     const std::vector<std::unique_ptr<NsmNumericSensorValue>>&
         getObjects() const
@@ -350,6 +365,10 @@ class NsmNumericSensorShmem : public NsmNumericSensorValue
         this->definition = definition;
         this->device = device;
     }
+    void setNstPeriod(uint32_t periodMs) final
+    {
+        this->periodMs = periodMs;
+    }
 
   private:
     static const std::string valueInterface;
@@ -363,6 +382,8 @@ class NsmNumericSensorShmem : public NsmNumericSensorValue
     // per call, so it is empty until the device is discovered.
     const tal::nst::Definition* definition = nullptr;
     const NsmDevice* device = nullptr;
+    // how often the sensor is polled (setNstPeriod()); 0 until told
+    uint32_t periodMs = 0;
 };
 
 /** @class NsmNumericSensorCompositeChildValue

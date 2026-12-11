@@ -17,7 +17,7 @@
 #include "nsmMemoryFeatures.hpp"
 #include "nsmObjectFactory.hpp"
 #ifdef ENABLE_NST
-#include <nst/definitions.hpp>
+#include "nst/nstDefinitions.hpp"
 #endif
 
 #include <phosphor-logging/lg2.hpp>
@@ -674,13 +674,17 @@ NsmMemCurrClockFreq::NsmMemCurrClockFreq(const std::string& name,
                                          const std::string& type,
                                          std::shared_ptr<DimmIntf> dimmIntf,
                                          std::string inventoryObjPath,
-                                         NsmDevice* device) :
+                                         NsmDevice* device,
+                                         [[maybe_unused]] bool priority) :
     NsmSensor(name, type), dimmIntf(dimmIntf),
     inventoryObjPath(inventoryObjPath),
     nstDevice(device && device->getDeviceType() == NSM_DEV_ID_GPU ? device
                                                                   : nullptr)
 
 {
+#ifdef ENABLE_NST
+    nstPeriodMs = nst::periodMs(priority);
+#endif
     lg2::info("NsmMemCurrClockFreq: create sensor:{NAME}", "NAME",
               name.c_str());
     updateReading(Sentinel<uint16_t>::notAvailable);
@@ -699,6 +703,7 @@ void NsmMemCurrClockFreq::updateMetricOnSharedMemory()
                      : TELEMETRY_AVAILABLE;
     const tal::nst::Definition* row = nullptr;
     std::string_view identity;
+    uint32_t periodMs = 0;
 #ifdef ENABLE_NST
     // NST streaming: the record carries the catalog row and the GPU the
     // frequency belongs to. MemoryConfiguredSpeedInMhz is megahertz and the
@@ -709,11 +714,12 @@ void NsmMemCurrClockFreq::updateMetricOnSharedMemory()
     {
         row = &tal::nst::gpu::dram_operating_speed;
         identity = nstDevice->nstIdentity();
+        periodMs = nstPeriodMs; // the loop this sensor is polled in
     }
 #endif
     nsm_shmem_utils::SharedMemoryManager::cacheTALData(
         inventoryObjPath, ifaceName, propName, smbusData, valueVariant, "", rc,
-        row, identity);
+        row, identity, periodMs);
 #endif
 }
 
@@ -842,7 +848,7 @@ void createNSMMemory(std::shared_ptr<NsmDevice> nsmDevice,
     nsmDevice->addStaticSensor(maxMemoryClockSensor);
 
     auto currClockFreqSensor = std::make_shared<NsmMemCurrClockFreq>(
-        name, type, dimmIntf, inventoryObjPath, nsmDevice.get());
+        name, type, dimmIntf, inventoryObjPath, nsmDevice.get(), priority);
 
     nsmDevice->addSensor(currClockFreqSensor, priority);
     auto memCapacitySensor = std::make_shared<NsmMemCapacity>(name, type,

@@ -16,6 +16,7 @@
  */
 
 #ifdef ENABLE_NST
+#include "nst/nstDefinitions.hpp"
 #include "nst/nstKnobBridge.hpp"
 
 #include <nst/definitions.hpp>
@@ -216,7 +217,8 @@ void createCpuOperatingConfig(std::shared_ptr<NsmDevice> nsmDevice,
         std::make_shared<SMUtilizationIntf>(bus, inventoryObjPath.c_str());
 
     auto clockFreqSensor = std::make_shared<NsmCurrClockFreq>(
-        name, type, cpuOperatingConfigIntf, inventoryObjPath, nsmDevice.get());
+        name, type, cpuOperatingConfigIntf, inventoryObjPath, nsmDevice.get(),
+        priority);
     auto clockLimitSensor = std::make_shared<NsmClockLimitGraphics>(
         name, type, cpuOperatingConfigIntf, inventoryObjPath);
     auto minGraphicsClockFreq = std::make_shared<NsmMinGraphicsClockLimit>(
@@ -1869,12 +1871,16 @@ uint8_t
 NsmCurrClockFreq::NsmCurrClockFreq(
     const std::string& name, const std::string& type,
     std::shared_ptr<CpuOperatingConfigIntf> cpuConfigIntf,
-    std::string& inventoryObjPath, NsmDevice* device) :
+    std::string& inventoryObjPath, NsmDevice* device,
+    [[maybe_unused]] bool priority) :
     NsmSensor(name, type), inventoryObjPath(inventoryObjPath),
     nstDevice(device && device->getDeviceType() == NSM_DEV_ID_GPU ? device
                                                                   : nullptr)
 
 {
+#ifdef ENABLE_NST
+    nstPeriodMs = nst::periodMs(priority);
+#endif
     lg2::info("NsmCurrClockFreq: create sensor:{NAME}", "NAME", name.c_str());
     cpuOperatingConfigIntf = cpuConfigIntf;
     // Seed with the marker so a never-polled property reads as null, not 0.
@@ -1900,6 +1906,7 @@ void NsmCurrClockFreq::updateMetricOnSharedMemory()
                      : TELEMETRY_AVAILABLE;
     const tal::nst::Definition* row = nullptr;
     std::string_view identity;
+    uint32_t periodMs = 0;
 #ifdef ENABLE_NST
     // NST streaming: the record carries the catalog row and the GPU the
     // frequency belongs to. OperatingSpeed is megahertz and the row
@@ -1910,11 +1917,12 @@ void NsmCurrClockFreq::updateMetricOnSharedMemory()
     {
         row = &tal::nst::gpu::operating_speed;
         identity = nstDevice->nstIdentity();
+        periodMs = nstPeriodMs; // the loop this sensor is polled in
     }
 #endif
     nsm_shmem_utils::SharedMemoryManager::cacheTALData(
         inventoryObjPath, ifaceName, propName, smbusData, operatingSpeedVal, "",
-        rc, row, identity);
+        rc, row, identity, periodMs);
 #endif
 }
 

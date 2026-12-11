@@ -5,6 +5,8 @@
 
 #pragma once
 
+#include "config.h"
+
 #include "common/globals.hpp"
 #include "nsmDevice.hpp"
 #include "nsmNumericSensor/nsmNumericSensorFactory.hpp"
@@ -32,6 +34,21 @@
  */
 namespace nsm::nst
 {
+
+/** How often nsmd updates a value, in milliseconds: the third fact on a
+ *  record (tal::TelemetryData::periodMs). A sensor in the priority loop is
+ *  read on every polling cycle (sensor-polling-time); every other streamed
+ *  sensor is read in turn, at most once per round-robin refresh limit
+ *  (rr-refresh-limit). Both are nsmd build options, so the period follows
+ *  the image nsmd was built for. A nominal value: a cycle that overruns
+ *  and a round-robin queue that is not served in time make the real gap
+ *  longer, never shorter. A longer period could be asked for later, a
+ *  shorter one cannot be met. */
+constexpr uint32_t periodMs(bool priority)
+{
+    return static_cast<uint32_t>(priority ? SENSOR_POLLING_TIME
+                                          : DEFAULT_RR_REFRESH_LIMIT_IN_MS);
+}
 
 /** NSM_Temp sensor ids of the SMA on the VR-NVL processor module: the
  *  external (board) temperature, the SMA die temperature and the GPU

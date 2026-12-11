@@ -179,6 +179,11 @@ void NumericSensorFactory::makeAggregatorAndAddSensor(
                 std::erase(nsmDevice->deviceSensors, aggregator);
                 std::erase(nsmDevice->roundRobinSensors, aggregator);
                 nsmDevice->addSensor(aggregator, PollingType::Priority);
+#ifdef ENABLE_NST
+                // the sensors already in the aggregator are read on every
+                // cycle from now on
+                aggregator->setNstPeriod(nst::periodMs(true));
+#endif
             }
         }
         else
@@ -215,6 +220,13 @@ void NumericSensorFactory::makeAggregatorAndAddSensor(
     {
         nsmDevice->addSensor(sensor, info.priority);
     }
+#ifdef ENABLE_NST
+    // The third NST fact: how often this value is updated. An aggregated
+    // sensor is read when its aggregator is, so the aggregator's loop
+    // decides, not the sensor's own Priority.
+    sensor->getSensorValueObject()->setNstPeriod(nst::periodMs(
+        info.aggregated && aggregator ? aggregator->priority : info.priority));
+#endif
 }
 
 }; // namespace nsm

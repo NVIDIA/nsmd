@@ -286,6 +286,47 @@ TEST_F(NsmNumericSensorShmemFixture, ValidReadingKeepsRcZero)
     ASSERT_EQ(nsm_shmem_utils::SharedMemoryManager::telemetryData.size(), 1u);
     EXPECT_EQ(nsm_shmem_utils::SharedMemoryManager::telemetryData.back().rc, 0);
 }
+
+TEST_F(NsmNumericSensorShmemFixture, PeriodRidesOnEveryRecordOnceTold)
+{
+    nsm::NsmNumericSensorShmem value{
+        sensorName, sensorType, associations[0].absolutePath,
+        std::make_unique<nsm::SMBPBITempSMBusSensorBytesConverter>()};
+    auto& records = nsm_shmem_utils::SharedMemoryManager::telemetryData;
+
+    records.clear();
+    value.updateReading(42.5);
+    ASSERT_EQ(records.size(), 1u);
+    EXPECT_EQ(records.back().periodMs, 0u); // not told yet: not stated
+
+    value.setNstPeriod(30000);
+    value.updateReading(43.5);
+    ASSERT_EQ(records.size(), 2u);
+    EXPECT_EQ(records.back().periodMs, 30000u);
+
+    // told again (its aggregator moved to the priority loop): latest wins
+    value.setNstPeriod(150);
+    value.updateReading(44.5);
+    ASSERT_EQ(records.size(), 3u);
+    EXPECT_EQ(records.back().periodMs, 150u);
+    records.clear();
+}
+
+TEST_F(NsmNumericSensorShmemFixture, AggregateForwardsThePeriodToItsObjects)
+{
+    nsm::NsmNumericSensorValueAggregate aggregate;
+    aggregate.append(std::make_unique<nsm::NsmNumericSensorShmem>(
+        sensorName, sensorType, associations[0].absolutePath,
+        std::make_unique<nsm::SMBPBITempSMBusSensorBytesConverter>()));
+    auto& records = nsm_shmem_utils::SharedMemoryManager::telemetryData;
+
+    aggregate.setNstPeriod(150);
+    records.clear();
+    aggregate.updateReading(42.5);
+    ASSERT_EQ(records.size(), 1u);
+    EXPECT_EQ(records.back().periodMs, 150u);
+    records.clear();
+}
 #endif
 
 TEST_F(NsmNumericSensorDbusStatusFixture, GoodTest)

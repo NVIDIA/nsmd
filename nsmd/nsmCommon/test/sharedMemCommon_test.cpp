@@ -83,6 +83,7 @@ TEST(SharedMemoryManager, CacheTALData_NstFactsDefaultToNotStreamed)
     ASSERT_EQ(SharedMemoryManager::telemetryData.size(), 1u);
     EXPECT_EQ(SharedMemoryManager::telemetryData[0].definition, nullptr);
     EXPECT_TRUE(SharedMemoryManager::telemetryData[0].identity.empty());
+    EXPECT_EQ(SharedMemoryManager::telemetryData[0].periodMs, 0u);
 
     const tal::nst::Definition row{7, 3, "row", nullptr};
     // the identity as nsmd feeds it: the device position (19 Nov 2026)
@@ -96,6 +97,15 @@ TEST(SharedMemoryManager, CacheTALData_NstFactsDefaultToNotStreamed)
     // The view points into the caller's buffer, not a copy.
     EXPECT_EQ(SharedMemoryManager::telemetryData[1].identity.data(),
               identity.data());
+    // a caller that states no period leaves it 0 (not stated)
+    EXPECT_EQ(SharedMemoryManager::telemetryData[1].periodMs, 0u);
+
+    // the third fact: the period, carried as given
+    SharedMemoryManager::cacheTALData("/test/path", "TestIface", "TestProp",
+                                      raw, val, "/assoc/path", 0, &row,
+                                      std::string_view(identity), 150);
+    ASSERT_EQ(SharedMemoryManager::telemetryData.size(), 3u);
+    EXPECT_EQ(SharedMemoryManager::telemetryData[2].periodMs, 150u);
 
     SharedMemoryManager::telemetryData.clear();
 }

@@ -245,15 +245,19 @@ void NsmPersistentPowerLimit::updateLimitsOnSharedMemory()
     }
     std::vector<uint8_t> smbusData = {};
     std::string_view identity;
+    uint32_t periodMs = 0;
 #ifdef ENABLE_NST
     identity = nsmDevice ? nsmDevice->nstIdentity() : std::string_view{};
+    // polled round-robin (addSensor(..., false)); the GPU's change event
+    // can deliver the enforced limit sooner
+    periodMs = DEFAULT_RR_REFRESH_LIMIT_IN_MS;
 #endif
     nv::sensor_aggregation::DbusVariantType enforced{
         powerLimitsIntf->powerCap()};
     nsm_shmem_utils::SharedMemoryManager::cacheTALData(
         objPath, std::string(powerLimitsIntf->interface), "PowerCap", smbusData,
         enforced, "", 0, NST_ROW(&tal::nst::gpu::base_power_limit_enforced),
-        identity);
+        identity, periodMs);
 #endif
 }
 
@@ -589,15 +593,18 @@ void NsmOneShotPowerLimit::updateLimitOnSharedMemory()
     }
     std::vector<uint8_t> smbusData = {};
     std::string_view identity;
+    uint32_t periodMs = 0;
 #ifdef ENABLE_NST
     identity = device ? device->nstIdentity() : std::string_view{};
+    periodMs = DEFAULT_RR_REFRESH_LIMIT_IN_MS; // polled round-robin
 #endif
     nv::sensor_aggregation::DbusVariantType oneShot{
         persistencyIntf->oneShotPowerLimit()};
     nsm_shmem_utils::SharedMemoryManager::cacheTALData(
         objPath, std::string(persistencyIntf->interface), "OneShotPowerLimit",
         smbusData, oneShot, "", 0,
-        NST_ROW(&tal::nst::gpu::base_power_limit_requested_oneshot), identity);
+        NST_ROW(&tal::nst::gpu::base_power_limit_requested_oneshot), identity,
+        periodMs);
 #endif
 }
 

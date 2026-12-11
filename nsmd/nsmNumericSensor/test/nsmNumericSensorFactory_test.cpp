@@ -503,6 +503,100 @@ TEST_F(NumericSensorFactoryAddSensorTest,
     EXPECT_EQ(nsmDev->sensorAggregators.size(), 1u);
 }
 
+#ifdef ENABLE_NST
+// ----------------------------------------------------------------------------
+// The NST period of a sensor follows the loop it is polled in
+// ----------------------------------------------------------------------------
+
+namespace
+{
+
+/** A value observer that keeps every period it was told. */
+struct PeriodRecorder : nsm::NsmNumericSensorValue
+{
+    explicit PeriodRecorder(std::vector<uint32_t>& told) : told(told) {}
+    void updateReading(double, uint64_t) override {}
+    void setNstPeriod(uint32_t periodMs) override
+    {
+        told.push_back(periodMs);
+    }
+    std::vector<uint32_t>& told;
+};
+
+std::shared_ptr<StubNsmNumericSensor>
+    recordedSensor(const std::string& name, uint8_t sensorId,
+                   std::vector<uint32_t>& told)
+{
+    auto sensor = std::make_shared<StubNsmNumericSensor>(name, sensorId);
+    sensor->getSensorValueObject()->append(
+        std::make_unique<PeriodRecorder>(told));
+    return sensor;
+}
+
+constexpr uint32_t fastMs = SENSOR_POLLING_TIME;
+constexpr uint32_t slowMs = DEFAULT_RR_REFRESH_LIMIT_IN_MS;
+
+} // namespace
+
+TEST_F(NumericSensorFactoryAddSensorTest,
+       NstPeriod_NotAggregatedFollowsPriority)
+{
+    StrictMock<MockNumericSensorBuilder> builder;
+    std::vector<uint32_t> slow;
+    NumericSensorFactory::makeAggregatorAndAddSensor(
+        &builder, makeInfo(/*aggregated=*/false, /*priority=*/false, 1),
+        recordedSensor("Slow", 1, slow), sensorUuid, nsmDev.get());
+    EXPECT_EQ(slow, (std::vector<uint32_t>{slowMs}));
+
+    std::vector<uint32_t> fast;
+    NumericSensorFactory::makeAggregatorAndAddSensor(
+        &builder, makeInfo(/*aggregated=*/false, /*priority=*/true, 2),
+        recordedSensor("Fast", 2, fast), sensorUuid, nsmDev.get());
+    EXPECT_EQ(fast, (std::vector<uint32_t>{fastMs}));
+}
+
+TEST_F(NumericSensorFactoryAddSensorTest,
+       NstPeriod_AggregatedFollowsTheAggregatorNotTheSensor)
+{
+    // a round-robin sensor joining a priority aggregator is read on every
+    // cycle: its own Priority false does not decide
+    auto fastAgg = std::make_shared<StubNsmNumericAggregator>("Agg", type,
+                                                              true);
+    nsmDev->sensorAggregators.push_back(fastAgg);
+    nsmDev->addSensor(fastAgg, true);
+    StrictMock<MockNumericSensorBuilder> builder;
+    std::vector<uint32_t> told;
+    NumericSensorFactory::makeAggregatorAndAddSensor(
+        &builder, makeInfo(/*aggregated=*/true, /*priority=*/false, 5),
+        recordedSensor("Joiner", 5, told), sensorUuid, nsmDev.get());
+    EXPECT_EQ(told, (std::vector<uint32_t>{fastMs}));
+}
+
+TEST_F(NumericSensorFactoryAddSensorTest,
+       NstPeriod_PromotionRetellsTheSensorsAlreadyInTheAggregator)
+{
+    auto agg = std::make_shared<StubNsmNumericAggregator>("Agg", type, false);
+    StrictMock<MockNumericSensorBuilder> builder;
+    EXPECT_CALL(builder, makeAggregator(_)).WillOnce(Return(agg));
+
+    std::vector<uint32_t> first;
+    NumericSensorFactory::makeAggregatorAndAddSensor(
+        &builder, makeInfo(/*aggregated=*/true, /*priority=*/false, 6),
+        recordedSensor("First", 6, first), sensorUuid, nsmDev.get());
+    EXPECT_EQ(first, (std::vector<uint32_t>{slowMs}));
+
+    // a priority sensor of the same command moves the aggregator to the
+    // priority loop: the first sensor is told its new period
+    std::vector<uint32_t> second;
+    NumericSensorFactory::makeAggregatorAndAddSensor(
+        &builder, makeInfo(/*aggregated=*/true, /*priority=*/true, 7),
+        recordedSensor("Second", 7, second), sensorUuid, nsmDev.get());
+    EXPECT_TRUE(agg->priority);
+    EXPECT_EQ(first, (std::vector<uint32_t>{slowMs, fastMs}));
+    EXPECT_EQ(second, (std::vector<uint32_t>{fastMs}));
+}
+#endif // ENABLE_NST
+
 // ============================================================================
 // makeNsmAltitudePressure factory tests
 // ============================================================================

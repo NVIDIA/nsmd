@@ -46,6 +46,11 @@ class NsmNumericAggregator : public NsmSensorAggregator
         return sensors[tag].get();
     };
 
+    /** @brief Tell every sensor of this aggregator how often it is polled
+     *  now (NsmNumericSensorValue::setNstPeriod): the factory calls it when
+     *  it moves the aggregator to the priority loop. */
+    void setNstPeriod(uint32_t periodMs);
+
     void logFalseValid(const uint8_t tag, bool valid);
 
     bool priority;

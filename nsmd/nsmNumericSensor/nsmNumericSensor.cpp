@@ -235,6 +235,14 @@ void NsmNumericSensorValueAggregate::setNstFacts(
     }
 }
 
+void NsmNumericSensorValueAggregate::setNstPeriod(uint32_t periodMs)
+{
+    for (const auto& elem : objects)
+    {
+        elem->setNstPeriod(periodMs);
+    }
+}
+
 void NsmNumericSensorValueAggregate::updateReading(double value,
                                                    uint64_t timestamp)
 {
@@ -361,7 +369,7 @@ void NsmNumericSensorShmem::updateReading(double value, uint64_t /*timestamp*/)
     nsm_shmem_utils::SharedMemoryManager::cacheTALData(
         objPath, valueInterface, valueProperty, smbusData, valueVariant,
         association, rc, definition,
-        device ? device->nstIdentity() : std::string_view{});
+        device ? device->nstIdentity() : std::string_view{}, periodMs);
 }
 #endif
 

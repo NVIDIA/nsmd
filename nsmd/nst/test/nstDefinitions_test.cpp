@@ -290,3 +290,12 @@ TEST_F(NstDefinitionsTest, OtherDeviceTypesAreNotStreamed)
 }
 
 } // namespace
+
+// The period a record states is the loop the sensor is polled in: both
+// values are nsmd build options, so they follow the image.
+TEST(NstPeriod, FollowsThePollingLoopOfTheSensor)
+{
+    EXPECT_EQ(nst::periodMs(true), static_cast<uint32_t>(SENSOR_POLLING_TIME));
+    EXPECT_EQ(nst::periodMs(false),
+              static_cast<uint32_t>(DEFAULT_RR_REFRESH_LIMIT_IN_MS));
+}

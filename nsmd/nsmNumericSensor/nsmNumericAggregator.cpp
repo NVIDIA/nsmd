@@ -38,6 +38,17 @@ int NsmNumericAggregator::addSensor(
     return NSM_SW_SUCCESS;
 }
 
+void NsmNumericAggregator::setNstPeriod(uint32_t periodMs)
+{
+    for (const auto& sensor : sensors)
+    {
+        if (sensor)
+        {
+            sensor->setNstPeriod(periodMs);
+        }
+    }
+}
+
 int NsmNumericAggregator::updateSensorReading(uint8_t tag, double reading,
                                               uint64_t timestamp)
 {

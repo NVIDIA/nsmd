@@ -204,7 +204,7 @@ class NsmMemCurrClockFreq : public NsmSensor
     NsmMemCurrClockFreq(const std::string& name, const std::string& type,
                         std::shared_ptr<DimmIntf> dimmIntf,
                         std::string inventoryObjPath,
-                        NsmDevice* device = nullptr);
+                        NsmDevice* device = nullptr, bool priority = false);
     NsmMemCurrClockFreq() = default;
 
     std::optional<std::vector<uint8_t>>
@@ -222,6 +222,9 @@ class NsmMemCurrClockFreq : public NsmSensor
     // sensor and so outlives it; nullptr (no device given, or not a GPU):
     // the frequency is not streamed.
     const NsmDevice* nstDevice = nullptr;
+    // NST streaming: how often this sensor is polled, in milliseconds
+    // (nsm::nst::periodMs()), stated on the hertz record; 0: not stated.
+    uint32_t nstPeriodMs = 0;
 };
 
 class NsmMemCapacity : public NsmMemoryCapacity

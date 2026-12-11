@@ -24,7 +24,7 @@
  * for as a tal::nst::DeviceReadout (identity, URN, detail as sent, sensor
  * ids, announced knobs) and serves nothing on D-Bus itself. nsmd publishes
  * that read-out as one com.nvidia.Telemetry.Nst.Device object per
- * device (SchemaId, DeviceUUIDv8, DeviceId, SensorIds, Knobs)
+ * device (SchemaId, DeviceUUIDv8, DeviceId, SensorIds, SensorPeriods, Knobs)
  * under its own
  * service xyz.openbmc_project.NSM. A Redfish layer finds the objects by
  * interface through the object mapper, any service, any path, and composes
@@ -72,6 +72,12 @@ inline constexpr std::string_view readoutRoot =
  *  the one such character a UUID text has. Empty for an empty URN. */
 std::string readoutObjectPath(std::string_view deviceUuidv8);
 
+/** The sensor periods of a read-out as one journal text: "<id>:<ms>" per
+ *  sensor in sensorIds order, space separated ("1:150 8:30000"); a period
+ *  nsmd did not state reads 0. Device.SensorPeriods carries the same
+ *  pairs; the journal line shows them without a D-Bus or Redfish client. */
+std::string sensorPeriodsText(const tal::nst::DeviceReadout& readout);
+
 using ReadoutIntf = sdbusplus::server::object_t<
     sdbusplus::com::nvidia::Telemetry::Nst::server::Device>;
 
@@ -81,6 +87,8 @@ struct ReadoutObject
     std::string identity;
     std::string path;
     std::unique_ptr<ReadoutIntf> object;
+    /** the periods last written to the journal for this device */
+    std::vector<uint32_t> sensorPeriodsMs{};
 };
 
 /** What one apply() did; the test pins the coalescing rule with it. */
@@ -99,7 +107,8 @@ struct ReadoutChange
     };
     Kind kind = Kind::Skipped;
     /** the property names in the one PropertiesChanged signal, in interface
-     *  order: SchemaId, DeviceUUIDv8, DeviceId, SensorIds, Knobs */
+     *  order: SchemaId, DeviceUUIDv8, DeviceId, SensorIds, SensorPeriods,
+     *  Knobs */
     std::vector<std::string> changed;
 };
 

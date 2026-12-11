@@ -48,16 +48,17 @@ class SharedMemoryManager
      *        into a buffer the caller owns that outlives the next
      *        updateAggregateTelemetryOnTAL(); empty: the device is not
      *        discovered yet
+     * @param periodMs how often nsmd updates this value, in milliseconds
+     *        (nsm::nst::periodMs()); 0: not stated. Reported by the NST
+     *        module in the device read-out, never sent on the wire
      */
-    static void cacheTALData(const std::string& inventoryObjPath,
-                             const std::string& ifaceName,
-                             const std::string& propName,
-                             std::vector<uint8_t>& smbusData,
-                             nv::sensor_aggregation::DbusVariantType propValue,
-                             const std::string& associatedEntityPath = "",
-                             uint8_t rc = 0,
-                             const tal::nst::Definition* definition = nullptr,
-                             std::string_view identity = {});
+    static void cacheTALData(
+        const std::string& inventoryObjPath, const std::string& ifaceName,
+        const std::string& propName, std::vector<uint8_t>& smbusData,
+        nv::sensor_aggregation::DbusVariantType propValue,
+        const std::string& associatedEntityPath = "", uint8_t rc = 0,
+        const tal::nst::Definition* definition = nullptr,
+        std::string_view identity = {}, uint32_t periodMs = 0);
 
     /*
      * @brief update telemtry on shmem/smbus

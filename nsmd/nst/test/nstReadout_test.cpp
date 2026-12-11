@@ -26,6 +26,7 @@ namespace
 {
 
 using Knobs = std::vector<std::tuple<std::string, uint32_t>>;
+using Periods = std::vector<std::tuple<int32_t, uint32_t>>;
 
 // Identities as nsmd feeds them: the device position (NsmDevice::
 // nstIdentity(), decided 19 Nov 2026), not the MCTP UUID.
@@ -48,6 +49,7 @@ tal::nst::DeviceReadout gpuReadout()
     r.serialNumber = "SN-GPU-0";
     r.catalogueRevision = "2026.11";
     r.sensorIds = {1, 2, 3};
+    r.sensorPeriodsMs = {150, 150, 30000};
     r.knobs = {{"GPUPower", 0xFFFFFFFF}, {"GPUPower", 1}};
     return r;
 }
@@ -82,7 +84,7 @@ class NstReadoutTest : public ::testing::Test
     ReadoutPublisher publisher{bus};
 };
 
-TEST_F(NstReadoutTest, DeviceAppearsOnTheNstPathWithItsFiveProperties)
+TEST_F(NstReadoutTest, DeviceAppearsOnTheNstPathWithItsSixProperties)
 {
     EXPECT_CALL(mock, sd_bus_emit_object_added(_, StrEq(gpuPath))).Times(1);
     EXPECT_CALL(mock, sd_bus_message_new_signal(_, _, _, _, _)).Times(0);
@@ -102,6 +104,9 @@ TEST_F(NstReadoutTest, DeviceAppearsOnTheNstPathWithItsFiveProperties)
     EXPECT_EQ(object.deviceUUIDv8(), readout.deviceUuidv8);
     EXPECT_EQ(object.deviceId(), readout.deviceId);
     EXPECT_EQ(object.sensorIds(), (std::vector<int32_t>{1, 2, 3}));
+    // each sensor id beside the period nsmd stated for it
+    const Periods periods{{1, 150}, {2, 150}, {3, 30000}};
+    EXPECT_EQ(object.sensorPeriods(), periods);
     const Knobs knobs{{"GPUPower", 0xFFFFFFFF}, {"GPUPower", 1}};
     EXPECT_EQ(object.knobs(), knobs);
 }
@@ -112,8 +117,9 @@ TEST_F(NstReadoutTest, ChangedPropertiesAreOnePropertiesChanged)
     publisher.apply(readout, false);
 
     // a new device id, one more sensor and one more knob in one callback:
-    // a single PropertiesChanged on the object naming exactly those three
-    // (SchemaId and DeviceUUIDv8 unchanged, not named); no
+    // a single PropertiesChanged on the object naming exactly those, and
+    // SensorPeriods, which follows SensorIds (SchemaId and DeviceUUIDv8
+    // unchanged, not named); no
     // per-property signal from the setters
     EXPECT_CALL(mock, sd_bus_message_new_signal(
                           _, _, StrEq(gpuPath),
@@ -125,15 +131,19 @@ TEST_F(NstReadoutTest, ChangedPropertiesAreOnePropertiesChanged)
 
     readout.deviceId = "cafecafe-0000-0000-0000-000000000001";
     readout.sensorIds.push_back(4);
+    readout.sensorPeriodsMs.push_back(30000);
     readout.knobs.push_back({"GPUPower", 2});
     const auto change = publisher.apply(readout, false);
     EXPECT_EQ(change.kind, ReadoutChange::Kind::Updated);
     EXPECT_EQ(change.changed,
-              (std::vector<std::string>{"DeviceId", "SensorIds", "Knobs"}));
+              (std::vector<std::string>{"DeviceId", "SensorIds",
+                                        "SensorPeriods", "Knobs"}));
 
     const auto& object = *publisher.find(gpuIdentity)->object;
     EXPECT_EQ(object.deviceId(), readout.deviceId);
     EXPECT_EQ(object.sensorIds(), (std::vector<int32_t>{1, 2, 3, 4}));
+    const Periods periods{{1, 150}, {2, 150}, {3, 30000}, {4, 30000}};
+    EXPECT_EQ(object.sensorPeriods(), periods);
     EXPECT_EQ(object.knobs().size(), 3u);
     EXPECT_EQ(object.schemaId(), 0x100u);
 }
@@ -156,6 +166,59 @@ TEST_F(NstReadoutTest, UnchangedReadoutEmitsNothing)
     EXPECT_EQ(publisher.apply(readout, false).kind,
               ReadoutChange::Kind::Unchanged);
     EXPECT_EQ(publisher.size(), 1u);
+}
+
+TEST(NstReadoutPeriods, TextPairsEachSensorIdWithItsPeriod)
+{
+    EXPECT_EQ(sensorPeriodsText(gpuReadout()), "1:150 2:150 3:30000");
+    // a producer that states none: zeros, still one entry per sensor
+    auto none = gpuReadout();
+    none.sensorPeriodsMs = {0, 0, 0};
+    EXPECT_EQ(sensorPeriodsText(none), "1:0 2:0 3:0");
+    // lists of different lengths (not expected): the common part only
+    auto shorter = gpuReadout();
+    shorter.sensorPeriodsMs = {150};
+    EXPECT_EQ(sensorPeriodsText(shorter), "1:150");
+    EXPECT_EQ(sensorPeriodsText(tal::nst::DeviceReadout{}), "");
+}
+
+TEST_F(NstReadoutTest, APeriodChangeAloneIsOnePropertiesChanged)
+{
+    auto readout = gpuReadout();
+    publisher.apply(readout, false);
+
+    // sensor 3 moved to the priority loop: one PropertiesChanged naming
+    // SensorPeriods only, SensorIds untouched
+    EXPECT_CALL(mock, sd_bus_message_new_signal(
+                          _, _, StrEq(gpuPath),
+                          StrEq("org.freedesktop.DBus.Properties"),
+                          StrEq("PropertiesChanged")))
+        .Times(1);
+    EXPECT_CALL(mock, sd_bus_send(_, _, _)).Times(1);
+    EXPECT_CALL(mock, sd_bus_emit_properties_changed_strv(_, _, _, _)).Times(0);
+
+    readout.sensorPeriodsMs = {150, 150, 150};
+    const auto change = publisher.apply(readout, false);
+    EXPECT_EQ(change.kind, ReadoutChange::Kind::Updated);
+    EXPECT_EQ(change.changed, (std::vector<std::string>{"SensorPeriods"}));
+
+    const auto& object = *publisher.find(gpuIdentity)->object;
+    const Periods periods{{1, 150}, {2, 150}, {3, 150}};
+    EXPECT_EQ(object.sensorPeriods(), periods);
+    EXPECT_EQ(object.sensorIds(), (std::vector<int32_t>{1, 2, 3}));
+}
+
+TEST_F(NstReadoutTest, ASensorWithNoStatedPeriodIsPublishedWithZero)
+{
+    // a period list shorter than the id list (not expected from the
+    // module): every id still has an entry, 0 for the ones not stated
+    auto readout = gpuReadout();
+    readout.sensorPeriodsMs = {150};
+    publisher.apply(readout, false);
+
+    const auto& object = *publisher.find(gpuIdentity)->object;
+    const Periods periods{{1, 150}, {2, 0}, {3, 0}};
+    EXPECT_EQ(object.sensorPeriods(), periods);
 }
 
 TEST_F(NstReadoutTest, RemovalDeletesTheObject)
