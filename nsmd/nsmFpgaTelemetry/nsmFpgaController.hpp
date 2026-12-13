@@ -128,6 +128,10 @@ class NsmFpgaController : public std::enable_shared_from_this<NsmFpgaController>
                                                 usecPerMillisecond;
     static constexpr uint64_t renewAfterUsec = uint64_t{FPGA_RENEW_AFTER_MS} *
                                                usecPerMillisecond;
+    // A session held this long is released for the host after its round,
+    // and the next ACQUIRE waits yieldGapUsec
+    static constexpr uint64_t maxHoldUsec = usecPerSecond;
+    static constexpr uint64_t yieldGapUsec = 500 * usecPerMillisecond;
     // After a refused session the round fails fast without new status reads
     static constexpr uint64_t openRetryUsec = usecPerSecond;
     // After a fence or quarantine, only re-read the status word this often
@@ -220,6 +224,10 @@ class NsmFpgaController : public std::enable_shared_from_this<NsmFpgaController>
     nsm_fpga_authority_status authority{};
     uint32_t sessionCounter = 0;
     uint64_t acquiredAtUsec = 0;
+    // Set at ACQUIRE only, RENEW does not move it
+    uint64_t heldSinceUsec = 0;
+    // No ACQUIRE before this time after a release at the hold limit
+    uint64_t yieldUntilUsec = 0;
     uint64_t lastActivityUsec = 0;
     uint64_t openFailedAtUsec = 0;
     // When set in the future, the bank is fenced or quarantined; back off from
