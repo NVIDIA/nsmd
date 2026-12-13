@@ -474,6 +474,7 @@ requester::Coroutine
     sessionDevice = nsmDevice;
     fencedUntilUsec = 0;
     acquiredAtUsec = nowUsec();
+    heldSinceUsec = acquiredAtUsec;
     lastActivityUsec = acquiredAtUsec;
     if (!watcherRunning)
     {
@@ -716,6 +717,12 @@ requester::Coroutine
     // another episode or the idle RELEASE is in flight waits here rather than
     // failing the round
     co_await ioLock.acquire(nsmDevice->getEid());
+    if (!open && nowUsec() < yieldUntilUsec)
+    {
+        // The bank was released for the host, leave it free for the gap
+        co_await common::Sleep(event, yieldUntilUsec - nowUsec(),
+                               common::NonPriority);
+    }
     exchanges = 0;
     // The guards are decided under the lock so an episode or the shutdown
     // drain that ran meanwhile is seen; these rounds fail quietly
@@ -781,8 +788,26 @@ requester::Coroutine
         episodeStartUsec = nowUsec();
         rc = co_await body();
     }
-    lastActivityUsec = nowUsec();
+    // The body is over, its deadline does not apply to the RELEASE
     episodeStartUsec = 0;
+    if (open && nowUsec() - heldSinceUsec >= maxHoldUsec)
+    {
+        // Never hold the bank round after round, release it for the host
+        const std::string firstError = error;
+        if (co_await control(nsmDevice, NSM_FPGA_CTRL_RELEASE,
+                             session.data_sequence) == NSM_SW_SUCCESS)
+        {
+            open = false;
+            yieldUntilUsec = nowUsec() + yieldGapUsec;
+        }
+        else
+        {
+            // Still open unless the bank fenced, so the release is retried
+            settle();
+        }
+        error = firstError;
+    }
+    lastActivityUsec = nowUsec();
     busy = false;
     ioLock.release();
     // Once per read target and change of outcome, not once per round

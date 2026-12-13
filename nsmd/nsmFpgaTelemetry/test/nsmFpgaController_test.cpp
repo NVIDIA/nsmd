@@ -432,6 +432,47 @@ TEST_F(NsmFpgaControllerTest, RenewOnceTheLeaseHasAged)
     EXPECT_TRUE(controller->sessionOpen());
 }
 
+TEST_F(NsmFpgaControllerTest, SessionHeldPastTheLimitIsReleasedForTheHost)
+{
+    auto status = makeStatus(true);
+    auto controller = std::make_shared<NsmFpgaController>(status);
+    auto device = makeDevice();
+    uint32_t value = 0;
+    auto first = controller->read(device, calib(), value);
+    // Held past the limit: the round ends with RELEASE and opens the gap
+    controller->heldSinceUsec = 0;
+    auto aged = controller->read(device, calib(), value);
+    EXPECT_EQ(value, 1u);
+    EXPECT_FALSE(controller->sessionOpen());
+    EXPECT_EQ(fpga.releases, 1u);
+    EXPECT_EQ(fpga.exchanges, 5u + 2u + 2u);
+    EXPECT_NE(controller->yieldUntilUsec, 0u);
+    // After the gap the next round acquires again
+    controller->yieldUntilUsec = 0;
+    auto after = controller->read(device, calib(), value);
+    EXPECT_EQ(fpga.acquires, 2u);
+    EXPECT_TRUE(controller->sessionOpen());
+}
+
+TEST_F(NsmFpgaControllerTest, RoundStoppedAtItsDeadlineStillReleasesAtTheLimit)
+{
+    auto status = makeStatus(true);
+    auto controller = std::make_shared<NsmFpgaController>(status);
+    auto device = makeDevice();
+    uint32_t value = 0;
+    auto first = controller->read(device, calib(), value);
+    // Held past the limit and the round runs out of budget before its word
+    controller->heldSinceUsec = 0;
+    controller->episodeDeadlineUsec = 0;
+    auto aged = controller->read(device, calib(), value);
+    EXPECT_EQ(controller->lastError(), "episode deadline exceeded");
+    // The RELEASE is still sent and only then is the session closed
+    EXPECT_EQ(fpga.releases, 1u);
+    EXPECT_EQ(fpga.exchanges, 5u + 2u);
+    EXPECT_FALSE(controller->sessionOpen());
+    EXPECT_NE(controller->yieldUntilUsec, 0u);
+}
+
 TEST_F(NsmFpgaControllerTest, IllegalRowIsRefusedBeforeTheWire)
 {
     auto status = makeStatus(true);
