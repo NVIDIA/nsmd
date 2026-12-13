@@ -106,7 +106,7 @@ class GetPortTelemetryCounter : public CommandInterface
 
         if (rc == NSM_SW_SUCCESS && cc == NSM_SUCCESS)
         {
-            printPortTeleInfo(dataLen, &portTeleData);
+            printPortTeleInfo(cc, dataLen, &portTeleData);
         }
         else
         {
@@ -119,7 +119,7 @@ class GetPortTelemetryCounter : public CommandInterface
         return;
     }
 
-    void printPortTeleInfo(uint16_t dataLen,
+    void printPortTeleInfo(uint8_t cc, uint16_t dataLen,
                            const struct nsm_port_counter_data* portData)
     {
         if (portData == NULL)
@@ -129,6 +129,7 @@ class GetPortTelemetryCounter : public CommandInterface
         }
 
         ordered_json result;
+        result["Completion Code"] = cc;
         result["Port Number"] = portNumber;
         result["Data Length"] = dataLen;
         std::string key("Supported Counters");
@@ -2042,14 +2043,15 @@ class GetInventoryInformation : public CommandInterface
             return;
         }
 
-        printInventoryInfo(propertyId, dataSize, data);
+        printInventoryInfo(cc, propertyId, dataSize, data);
     }
 
-    void printInventoryInfo(uint8_t& propertyIdentifier,
+    void printInventoryInfo(uint8_t cc, uint8_t& propertyIdentifier,
                             const uint16_t dataSize,
                             const std::vector<uint8_t>& data)
     {
         ordered_json result;
+        result["Completion Code"] = cc;
         ordered_json propRecordResult;
         propRecordResult["Property ID"] = propertyIdentifier;
         propRecordResult["Data Length"] = static_cast<uint16_t>(dataSize);

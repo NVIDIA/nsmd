@@ -156,7 +156,10 @@ TEST(NsmTelemetryCmdParse, GetPortTelemetryCounter_ParseResponseSuccess)
     auto* msg = reinterpret_cast<nsm_msg*>(buf.data());
     encode_get_port_telemetry_counter_resp(0, NSM_SUCCESS, ERR_NULL, &portData,
                                            msg);
+    testing::internal::CaptureStdout();
     EXPECT_NO_THROW(commands[0]->parseResponseMsg(msg, buf.size()));
+    auto out = testing::internal::GetCapturedStdout();
+    EXPECT_NE(out.find("\"Completion Code\": 0"), std::string::npos) << out;
 }
 
 // ---- [1] QueryPortCharacteristics -------------------------------------------
@@ -335,7 +338,10 @@ TEST(NsmTelemetryCmdParse, GetInventoryInformation_ParseResponseSuccess)
     encode_get_inventory_information_resp(
         0, NSM_SUCCESS, ERR_NULL, dataSize,
         reinterpret_cast<const uint8_t*>(partNumber), msg);
+    testing::internal::CaptureStdout();
     EXPECT_NO_THROW(commands[13]->parseResponseMsg(msg, buf.size()));
+    auto out = testing::internal::GetCapturedStdout();
+    EXPECT_NE(out.find("\"Completion Code\": 0"), std::string::npos) << out;
 }
 
 // ---- [12] GetTemperatureReading (sensorId=255 -> aggregate) -----------------
@@ -4613,7 +4619,7 @@ TEST(NsmTelemetryCmdParse, GetPortTelemetryCounter_NullPortData)
     parseSubcmdArgs(app, "GetPortTelemetryCounter", {"-p", "0"});
 
     auto* cmd = static_cast<GetPortTelemetryCounter*>(commands[0].get());
-    EXPECT_NO_THROW(cmd->printPortTeleInfo(0, nullptr));
+    EXPECT_NO_THROW(cmd->printPortTeleInfo(0, 0, nullptr));
 }
 
 // ---- GetPortTelemetryCounter: all counter flags set -------------------------
@@ -4644,7 +4650,7 @@ TEST(NsmTelemetryCmdParse, GetPortTelemetryCounter_AllCounterFlagsSet)
 
     // Call printPortTeleInfo directly to bypass encode/decode
     auto* cmd = static_cast<GetPortTelemetryCounter*>(commands[0].get());
-    EXPECT_NO_THROW(cmd->printPortTeleInfo(sizeof(portData), &portData));
+    EXPECT_NO_THROW(cmd->printPortTeleInfo(0, sizeof(portData), &portData));
 }
 
 // ---- GetPortTelemetryCounter: decode ok but cc = NSM_ERROR ------------------
