@@ -1345,7 +1345,7 @@ requester::Coroutine
                 "NsmPCIeLaneManager: activeLaneCount={LANECOUNT} or speedCode={SPEED} "
                 "invalid, clearing lane sensors",
                 "LANECOUNT", activeLaneCount, "SPEED", speedCode);
-            clearAllLaneSensors();
+            clearAllLaneSensors(nsmDevice);
         }
         co_return NSM_SUCCESS;
     }
@@ -1361,7 +1361,7 @@ requester::Coroutine
             "recreating sensors",
             "OLD_LANES", currentLaneCount, "NEW_LANES", newLaneCount,
             "OLD_SPEED", currentSpeedCode, "NEW_SPEED", speedCode);
-        clearAllLaneSensors();
+        clearAllLaneSensors(nsmDevice);
     }
 
     if (!lanesInitialized)
