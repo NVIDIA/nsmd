@@ -193,8 +193,11 @@ class NsmFpgaController : public std::enable_shared_from_this<NsmFpgaController>
                                   const nsm_fpga_step& step, MmioRecord& reply,
                                   bool& lost, bool& noSession,
                                   std::string& failure);
-    // A job that ended with the grant gone drops the session and fences
+    // A faulted job keeps the grant for a RELEASE, a lost grant fences
     void settle();
+    // Ends a faulted session with RELEASE, fences only when the bank refused
+    requester::Coroutine
+        releaseAfterFault(std::shared_ptr<NsmDevice> nsmDevice);
     // Releases the session once reads stop arriving; detached coroutine
     requester::Coroutine idleWatcher(std::weak_ptr<NsmDevice> weakDevice);
     // Drops the open session. When fenced, the bank is left for the authority
@@ -237,6 +240,11 @@ class NsmFpgaController : public std::enable_shared_from_this<NsmFpgaController>
     uint64_t recoverHoldUntilUsec = 0;
     // Start of the current episode, non-zero only while one runs
     uint64_t episodeStartUsec = 0;
+    // An operation faulted this round, RELEASE follows instead of more rows
+    bool faulted = false;
+    std::string faultError;
+    // The RELEASE after a fault failed without a fence, retried before any op
+    bool releasePending = false;
     // Cleanup rows run past the deadline so the station is left clean
     bool inCleanup = false;
     // Name of the item whose rows run now, for the deadline log

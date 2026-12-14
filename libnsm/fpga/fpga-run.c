@@ -16,6 +16,7 @@ static void stop(struct nsm_fpga_run *run, bool fence, const char *message)
 {
 	snprintf(run->error, sizeof(run->error), "%s", message);
 	run->fence = fence;
+	run->fault = false;
 	run->state = NSM_FPGA_RUN_STOPPED;
 	run->step_count = 0;
 	/* a failed item may leave a station mid-transfer: trust none */
@@ -44,6 +45,7 @@ static void start(struct nsm_fpga_run *run, uint8_t job)
 	run->wait_pending = false;
 	run->error[0] = '\0';
 	run->fence = false;
+	run->fault = false;
 }
 
 void nsm_fpga_run_init(struct nsm_fpga_run *run, const struct nsm_fpga_map *map,
@@ -567,6 +569,14 @@ static void stop_reply(struct nsm_fpga_run *run, const char *what,
 	     text);
 }
 
+/* A verified fault completion spends its sequence, so a RELEASE can name it */
+static void faulted(struct nsm_fpga_run *run, const char *message)
+{
+	run->session->data_sequence = run->sequence;
+	stop(run, true, message);
+	run->fault = true;
+}
+
 static void completed(struct nsm_fpga_run *run)
 {
 	run->session->data_sequence = run->sequence;
@@ -673,10 +683,8 @@ void nsm_fpga_run_reply(struct nsm_fpga_run *run, const uint8_t *record,
 		} else if (reply == NSM_FPGA_REPLY_FAULT) {
 			char text[NSM_FPGA_RUN_ERROR_MAX];
 			snprintf(text, sizeof(text),
-				 "operation faulted reason=%u, bank fenced - "
-				 "recover required",
-				 fault_reason);
-			stop(run, true, text);
+				 "operation faulted reason=%u", fault_reason);
+			faulted(run, text);
 		} else {
 			stop_reply(run, "word completion", reply);
 		}
@@ -700,9 +708,7 @@ void nsm_fpga_run_reply(struct nsm_fpga_run *run, const uint8_t *record,
 			run->foreign_seen = true;
 			repeat_read(run);
 		} else if (reply == NSM_FPGA_REPLY_FAULT) {
-			stop(
-			    run, true,
-			    "i2c byte faulted, bank fenced - recover required");
+			faulted(run, "i2c byte faulted");
 		} else {
 			stop_reply(run, "i2c byte", reply);
 		}
@@ -728,10 +734,9 @@ void nsm_fpga_run_reply(struct nsm_fpga_run *run, const uint8_t *record,
 		} else if (reply == NSM_FPGA_REPLY_FAULT) {
 			char text[NSM_FPGA_RUN_ERROR_MAX];
 			snprintf(text, sizeof(text),
-				 "i2c transaction faulted reason=%u, bank "
-				 "fenced - recover required",
+				 "i2c transaction faulted reason=%u",
 				 fault_reason);
-			stop(run, true, text);
+			faulted(run, text);
 		} else {
 			stop_reply(run, "i2c transaction", reply);
 		}

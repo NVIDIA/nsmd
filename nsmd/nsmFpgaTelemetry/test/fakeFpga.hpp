@@ -76,6 +76,9 @@ struct FakeFpga
     std::map<uint64_t, uint32_t> words{{0x05000400ULL, 1}};
     uint8_t acquireResult = NSM_FPGA_CTRL_OK;
     uint8_t recoverResult = NSM_FPGA_CTRL_OK;
+    uint8_t releaseResult = NSM_FPGA_CTRL_OK;
+    // RELEASE receipts answered with a malformed record before success
+    size_t corruptReleases = 0;
     uint8_t authorityOwner = NSM_FPGA_OWNER_NONE;
     size_t pendingCompletions = 0;
     // Exchange index (1-based) whose answer is lost in transport, 0 = none
@@ -207,11 +210,19 @@ struct FakeFpga
     Record controlReply()
     {
         const uint8_t opcode = control[4];
+        if (opcode == NSM_FPGA_CTRL_RELEASE && corruptReleases > 0)
+        {
+            corruptReleases--;
+            Record garbage{};
+            garbage.fill(0xa5);
+            return garbage;
+        }
         Record r{};
         std::memcpy(r.data(), control.data(), 4);
         r[4] = opcode;
         r[5] = opcode == NSM_FPGA_CTRL_ACQUIRE   ? acquireResult
                : opcode == NSM_FPGA_CTRL_RECOVER ? recoverResult
+               : opcode == NSM_FPGA_CTRL_RELEASE ? releaseResult
                                                  : uint8_t{NSM_FPGA_CTRL_OK};
         // The bank rejects an ACQUIRE outside its epoch or generation order
         if (opcode == NSM_FPGA_CTRL_ACQUIRE &&
