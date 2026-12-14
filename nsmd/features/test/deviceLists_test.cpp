@@ -394,3 +394,19 @@ TEST(DeviceListsTest, NVSwitchSma_LeakDetectionDisabledByDefault)
         std::get<std::vector<uint64_t>>(it->params.at("SensorIdMap").value),
         std::vector<uint64_t>{4});
 }
+
+TEST(DeviceListsTest, IssuIsDeclaredAndOffByDefaultForCpuAndGpu)
+{
+    // ISSU is enabled per platform by an override: the RoT feature declares
+    // ISSUEnabled, off
+    for (auto build : {cpuFeatures, gpuFeatures})
+    {
+        const auto list = build();
+        const auto rot =
+            std::find_if(list.begin(), list.end(),
+                         [](const Feature& f) { return f.id == "RoT"; });
+        ASSERT_NE(rot, list.end());
+        ASSERT_TRUE(rot->params.contains("ISSUEnabled"));
+        EXPECT_FALSE(std::get<bool>(rot->params.at("ISSUEnabled").value));
+    }
+}

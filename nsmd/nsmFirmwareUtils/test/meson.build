@@ -10,6 +10,7 @@ tests = [
     'nsmSecurityRBP_test',
     'nsmSecurityRBPBranch2_test',
     'nsmSecurityRBPBranch3_test',
+    'nsmSubComponentInfo_test',
 ]
 
 foreach t : tests

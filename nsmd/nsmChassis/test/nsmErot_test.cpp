@@ -27,6 +27,7 @@ using namespace ::testing;
 #include "nsmApSkuId.hpp"
 #include "nsmCommon.hpp"
 #include "nsmSecurityRBP.hpp"
+#include "nsmSubComponentInfo.hpp"
 #include "nsmUpdateApSkuId.hpp"
 
 using namespace nsm;
@@ -1228,4 +1229,97 @@ TEST_F(NsmErotTest, goodTestCreateRoTImageCopyStateDisabledByDefault)
 
     EXPECT_EQ(rc.data(), NSM_SUCCESS);
     EXPECT_TRUE(fpga->imageCopyStateSensor.expired());
+}
+
+// In-service update (ISSU): ISSUEnabled on the RoT feature creates the
+// subcomponent inventory of the firmware components its slots describe
+
+namespace
+{
+template <typename T>
+std::vector<std::shared_ptr<T>> sensorsOf(NsmDevice& device)
+{
+    std::vector<std::shared_ptr<T>> found;
+    for (const auto& sensor : device.deviceSensors)
+    {
+        if (auto object = std::dynamic_pointer_cast<T>(sensor))
+        {
+            found.push_back(object);
+        }
+    }
+    return found;
+}
+
+// The active and the inactive slot of one AP firmware component
+dbus::PropertyMap issuSlotParams()
+{
+    auto params = NsmErotTest::slotParams(
+        {{.chassisName = "GPU_0", .classification = 10, .identifier = 0xC000},
+         {.chassisName = "GPU_0",
+          .type = "InActive",
+          .classification = 10,
+          .identifier = 0xC000}});
+    params.erase("SlotSoftwareAssociationsEnabled");
+    params["SlotSoftwareName"] = std::vector<std::string>{"HGX_FW_GPU_0",
+                                                          "HGX_FW_GPU_0"};
+    return params;
+}
+} // namespace
+
+TEST_F(NsmErotTest, goodTestCreateRoTWithIssu)
+{
+    const std::string name = "HGX_IRoT_GPU_0_Issu";
+    auto params = issuSlotParams();
+    params["ISSUEnabled"] = true;
+
+    auto rc = createRoT(name, params);
+    EXPECT_EQ(rc.data(), NSM_SUCCESS);
+
+    // The two slots describe one component: one subcomponent inventory,
+    // named by the firmware inventory object the slots point at
+    const auto subComponents = sensorsOf<NsmSubComponentInfo>(*fpga);
+    ASSERT_EQ(subComponents.size(), 1u);
+    EXPECT_EQ(subComponents[0]->getName(), name + "_HGX_FW_GPU_0");
+    EXPECT_EQ(subComponents[0]->getComponentName(), "HGX_FW_GPU_0");
+    EXPECT_EQ(subComponents[0]->getParent().classification, 10);
+    EXPECT_EQ(subComponents[0]->getParent().identifier, 0xC000);
+    EXPECT_EQ(subComponents[0]->getParent().index, 0);
+    // Queried by the static poll
+    EXPECT_NE(std::ranges::find(fpga->staticSensors, subComponents[0]),
+              fpga->staticSensors.end());
+}
+
+TEST_F(NsmErotTest, goodTestCreateRoTWithoutIssu)
+{
+    // The same chassis without the flag: no subcomponent inventory
+    auto params = issuSlotParams();
+
+    auto rc = createRoT("HGX_IRoT_GPU_0_NoIssu", params);
+    EXPECT_EQ(rc.data(), NSM_SUCCESS);
+    EXPECT_TRUE(sensorsOf<NsmSubComponentInfo>(*fpga).empty());
+}
+
+TEST_F(NsmErotTest, goodTestCreateRoTWithIssuOff)
+{
+    // The flag present and false: no subcomponent inventory
+    auto params = issuSlotParams();
+    params["ISSUEnabled"] = false;
+
+    auto rc = createRoT("HGX_IRoT_GPU_0_IssuOff", params);
+    EXPECT_EQ(rc.data(), NSM_SUCCESS);
+    EXPECT_TRUE(sensorsOf<NsmSubComponentInfo>(*fpga).empty());
+}
+
+TEST_F(NsmErotTest, goodTestCreateRoTWithIssuWithoutSoftwareAssociation)
+{
+    // The flag on a chassis whose AP slots name no firmware inventory
+    // object: an error is logged and nothing is created, the RoT itself is
+    auto params = slotParams(
+        {{.chassisName = "GPU_0", .classification = 10, .identifier = 0xC000}});
+    params["ISSUEnabled"] = true;
+
+    auto rc = createRoT("HGX_IRoT_GPU_0_IssuNoSoftware", params);
+    EXPECT_EQ(rc.data(), NSM_SUCCESS);
+    EXPECT_TRUE(sensorsOf<NsmSubComponentInfo>(*fpga).empty());
+    EXPECT_FALSE(fpga->getBuildTypeSensors().empty());
 }

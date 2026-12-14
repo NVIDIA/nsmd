@@ -98,6 +98,7 @@ inline FeatureList cpuFeatures()
          .params = {
              {"Name", "{platformPrefix}IRoT_{deviceBase}"s},
              {"ImageCopyEnabled", true},
+             {"ISSUEnabled", false},
              {"SlotChassisName",
               std::vector<std::string>{
                   "CPU_FMC_{instance}", "CPU_FMC_{instance}",

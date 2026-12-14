@@ -551,6 +551,7 @@ inline FeatureList gpuFeatures()
          .params = {
              {"Name", "{platformPrefix}IRoT_{deviceBase}"s},
              {"ImageCopyEnabled", true},
+             {"ISSUEnabled", false},
              {"ImageCopyStateEnabled", false},
              {"InbandUpdatePolicyEnabled", true},
              {"SlotChassisName",

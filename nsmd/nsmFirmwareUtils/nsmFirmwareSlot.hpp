@@ -97,6 +97,7 @@ class NsmFirmwareSlot :
     void updateSlotKeyData();
 
     std::shared_ptr<DOTAuthStateIntf> dotAuthStateIntf;
+    std::string slotName;
 
     uint16_t activeKeyIndex{0};
     uint16_t pendingKeyIndex{0};

@@ -25,6 +25,7 @@
 #include "nsmKeyMgmt.hpp"
 #include "nsmRoTProperty.hpp"
 #include "nsmSecurityRBP.hpp"
+#include "nsmSubComponentInfo.hpp"
 #include "nsmUpdateApSkuId.hpp"
 #include "sensorManager.hpp"
 
@@ -583,6 +584,21 @@ requester::Coroutine createRoTFeature([[maybe_unused]] SensorManager& manager,
                      imageCopyEnabled, imageCopyStateEnabled,
                      inbandUpdatePolicyEnabled, imageCopyPolicyEnabled,
                      enableFailoverPolicy);
+
+    if (param<bool>(params, "ISSUEnabled").value_or(false))
+    {
+        std::vector<IssuComponent> issuComponents;
+        for (const auto& slot : allSlots)
+        {
+            if (slot.fwType == "AP")
+            {
+                addIssuComponentFromSlot(issuComponents, slot.classification,
+                                         slot.identifier, slot.index,
+                                         slot.associations);
+            }
+        }
+        createSubComponentInfos(dev.device, name, type, issuComponents);
+    }
 
     co_return NSM_SUCCESS;
 }

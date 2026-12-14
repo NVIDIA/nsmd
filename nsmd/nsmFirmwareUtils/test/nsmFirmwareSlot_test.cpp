@@ -427,3 +427,54 @@ TEST(NsmFirmwareSlot, UpdateActiveSlotAssociation_NonSoftwareTuple_ElseBranch)
     ASSERT_EQ(assocs.size(), 1u);
     EXPECT_EQ(std::get<0>(assocs[0]), "contained_by");
 }
+
+// =============================================================================
+// In-service software update (ISSU): FailedISSU
+// =============================================================================
+
+static std::unique_ptr<NsmFirmwareSlot>
+    makeIssuSlot(const std::string& chassisName)
+{
+    const std::string chassisPath =
+        "/xyz/openbmc_project/inventory/system/chassis/" + chassisName;
+    std::vector<utils::Association> associations;
+    return std::make_unique<NsmFirmwareSlot>(bus, chassisPath, associations, 0,
+                                             SlotIntf::FirmwareType::AP,
+                                             chassisName);
+}
+
+static nsm_firmware_slot_info makeSlotInfo(const char* version,
+                                           uint8_t firmwareState)
+{
+    nsm_firmware_slot_info info = {};
+    info.slot_id = 0;
+    info.firmware_state = firmwareState;
+    std::strcpy(reinterpret_cast<char*>(info.firmware_version_string), version);
+    return info;
+}
+
+TEST(NsmFirmwareSlot, Update_FirmwareState10_MapsToFailedISSU)
+{
+    auto slot = makeIssuSlot("IssuFailedChassis");
+    nsm_firmware_erot_state_info_hdr_resp hdr = {};
+    hdr.active_slot = 0;
+
+    slot->update(makeSlotInfo("1.0.0", NSM_FIRMWARE_STATE_FAILED_ISSU), hdr);
+
+    EXPECT_EQ(slot->state(), State::FirmwareState::FailedISSU);
+    EXPECT_TRUE(slot->isActive());
+    EXPECT_EQ(slot->extendedVersion(), "1.0.0");
+}
+
+TEST(NsmFirmwareSlot, Update_FirmwareStateBeyondTable_MapsToUnknown)
+{
+    auto slot = makeIssuSlot("IssuUnknownChassis");
+    nsm_firmware_erot_state_info_hdr_resp hdr = {};
+    hdr.active_slot = 1;
+
+    slot->update(makeSlotInfo("1.0.0", 11), hdr);
+    EXPECT_EQ(slot->state(), State::FirmwareState::Unknown);
+
+    slot->update(makeSlotInfo("1.0.0", 0xFF), hdr);
+    EXPECT_EQ(slot->state(), State::FirmwareState::Unknown);
+}

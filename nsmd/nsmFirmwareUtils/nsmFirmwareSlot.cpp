@@ -42,6 +42,7 @@ NsmFirmwareSlot::NsmFirmwareSlot(
 {
     lg2::info("NsmFirmwareSlot - {CHASSIS} - {SLOT}", "CHASSIS", chassisPath,
               "SLOT", slotNum);
+    slotName = chassisName;
     std::vector<utils::Association> filteredAssociationsList;
     for (const auto& association : associations)
     {
@@ -115,7 +116,8 @@ void NsmFirmwareSlot::update(
         FirmwareState::FailedAuthentication, // 6
         FirmwareState::ImageCopyPending,     // 7
         FirmwareState::ImageCopyInProgress,  // 8
-        FirmwareState::ImageCopyFailed       // 9
+        FirmwareState::ImageCopyFailed,      // 9
+        FirmwareState::FailedISSU            // 10
     };
     FirmwareBuildType btype = info.build_type == 0
                                   ? FirmwareBuildType::Development
@@ -124,6 +126,13 @@ void NsmFirmwareSlot::update(
                                    (sizeof(stateTbl) / sizeof(stateTbl[0]))
                                ? stateTbl[info.firmware_state]
                                : FirmwareState::Unknown;
+    if (fstate == FirmwareState::FailedISSU &&
+        state() != FirmwareState::FailedISSU)
+    {
+        lg2::warning(
+            "NsmFirmwareSlot: live firmware activation failed on slot {SLOT} of {NAME} (firmware state 10, Failed ISSU)",
+            "SLOT", info.slot_id, "NAME", slotName);
+    }
     buildType(btype);
     state(fstate);
     slotId(info.slot_id);
