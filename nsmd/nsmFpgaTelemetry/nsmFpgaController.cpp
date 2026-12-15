@@ -269,10 +269,59 @@ requester::Coroutine
 
 void NsmFpgaController::settle()
 {
+    if (!run.fence)
+    {
+        return;
+    }
+    if (run.fault && open && nowUsec() - acquiredAtUsec < leaseUsec)
+    {
+        // The lease still holds, so the episode ends the session with RELEASE
+        faulted = true;
+        faultError = error;
+        return;
+    }
+    sessionLost(error, true);
+}
+
+requester::Coroutine
+    NsmFpgaController::releaseAfterFault(std::shared_ptr<NsmDevice> nsmDevice)
+{
+    if (nowUsec() - acquiredAtUsec >= leaseUsec)
+    {
+        // A lapsed lease rejects the RELEASE, so the bank is fenced
+        releasePending = false;
+        sessionLost(faultError + ", lease lapsed before release, bank fenced",
+                    true);
+        // coverity[missing_return]
+        co_return NSM_SW_ERROR;
+    }
+    if (co_await control(nsmDevice, NSM_FPGA_CTRL_RELEASE,
+                         session.data_sequence) == NSM_SW_SUCCESS)
+    {
+        lg2::warning("FPGA session released after a faulted operation: {WHY}",
+                     "WHY", faultError, "EID", nsmDevice->getEid());
+        releasePending = false;
+        open = false;
+        yieldUntilUsec = nowUsec() + yieldGapUsec;
+        // coverity[missing_return]
+        co_return NSM_SW_SUCCESS;
+    }
     if (run.fence)
     {
-        sessionLost(error, true);
+        releasePending = false;
+        sessionLost(faultError + ", release refused: " + error +
+                        ", bank fenced - recover required",
+                    true);
     }
+    else
+    {
+        // The grant still holds, so keep the session and retry the RELEASE
+        releasePending = true;
+        lg2::warning("FPGA release after a fault failed, retried: {ERROR}",
+                     "ERROR", error, "EID", nsmDevice->getEid());
+    }
+    // coverity[missing_return]
+    co_return NSM_SW_ERROR;
 }
 
 uint32_t NsmFpgaController::nextSession()
@@ -495,6 +544,12 @@ requester::Coroutine
         // coverity[missing_return]
         co_return NSM_SW_ERROR_NULL;
     }
+    if (faulted)
+    {
+        error = "skipped after a faulted operation";
+        // coverity[missing_return]
+        co_return NSM_SW_ERROR;
+    }
     if (roundEnded)
     {
         // The group's setup check ended the round; every item takes its state
@@ -528,7 +583,7 @@ requester::Coroutine
     currentItem = nullptr;
     settle();
     const bool anyRead = run.any_read;
-    if (run.wrote_any && rule->cleanup_count > 0 && open)
+    if (run.wrote_any && rule->cleanup_count > 0 && open && !faulted)
     {
         // Leave the station clean whatever happened; the first error stands
         const std::string firstError = error;
@@ -603,7 +658,7 @@ requester::Coroutine
             rc = co_await body();
         }
         if (group != nullptr && group->cleanup_count > 0 && setupStarted &&
-            open)
+            open && !faulted)
         {
             // Restore what the setup rows changed, whatever the items did
             const std::string firstError = error;
@@ -641,6 +696,15 @@ requester::Coroutine
     // Serialize with reads so a poll in flight finishes before the grant drops
     co_await ioLock.acquire(nsmDevice->getEid());
     busy = true;
+    if (releasePending)
+    {
+        // A faulted session stays open until its RELEASE lands or fences
+        const auto pendingRc = co_await releaseAfterFault(nsmDevice);
+        busy = false;
+        ioLock.release();
+        // coverity[missing_return]
+        co_return pendingRc;
+    }
     auto rc = co_await control(nsmDevice, NSM_FPGA_CTRL_RELEASE,
                                session.data_sequence);
     if (rc != NSM_SW_SUCCESS)
@@ -717,6 +781,23 @@ requester::Coroutine
     // another episode or the idle RELEASE is in flight waits here rather than
     // failing the round
     co_await ioLock.acquire(nsmDevice->getEid());
+    if (releasePending && !open)
+    {
+        // The session ended another way, its RELEASE is no longer owed
+        releasePending = false;
+    }
+    else if (releasePending)
+    {
+        // A faulted session is released before any new data operation
+        if (co_await releaseAfterFault(nsmDevice) != NSM_SW_SUCCESS &&
+            releasePending)
+        {
+            error = "release after a fault pending: " + error;
+            ioLock.release();
+            // coverity[missing_return]
+            co_return NSM_SW_ERROR;
+        }
+    }
     if (!open && nowUsec() < yieldUntilUsec)
     {
         // The bank was released for the host, leave it free for the gap
@@ -760,6 +841,7 @@ requester::Coroutine
         co_return NSM_SW_ERROR;
     }
     busy = true;
+    faulted = false;
     error.clear();
     int rc = NSM_SW_SUCCESS;
     if (!open)
@@ -790,6 +872,14 @@ requester::Coroutine
     }
     // The body is over, its deadline does not apply to the RELEASE
     episodeStartUsec = 0;
+    if (faulted)
+    {
+        // RELEASE now so the lease never lapses into a quarantine
+        faulted = false;
+        const std::string firstError = faultError;
+        co_await releaseAfterFault(nsmDevice);
+        error = firstError;
+    }
     if (open && nowUsec() - heldSinceUsec >= maxHoldUsec)
     {
         // Never hold the bank round after round, release it for the host

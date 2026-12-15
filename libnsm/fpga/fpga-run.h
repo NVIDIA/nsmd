@@ -125,6 +125,7 @@ struct nsm_fpga_run {
 	/* outcome */
 	char error[NSM_FPGA_RUN_ERROR_MAX];
 	bool fence;
+	bool fault; /* a data operation faulted, the grant still holds */
 	uint32_t wait_us;
 };
 

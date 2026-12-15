@@ -812,6 +812,9 @@ TEST(fpgaRun, faultForeignNoSessionAndLostSetFence)
 	fault.bank.faultCompletions = 1;
 	EXPECT_EQ(fault.rows(readCalibration, 1), NSM_FPGA_RUN_FAILED);
 	EXPECT_TRUE(fault.run.fence);
+	// only a fault leaves a grant the caller can still release
+	EXPECT_TRUE(fault.run.fault);
+	EXPECT_EQ(fault.session.data_sequence, fault.run.sequence);
 	EXPECT_NE(std::strstr(fault.run.error, "faulted"), nullptr);
 	Runner foreign;
 	foreign.session.grant.session = 9;

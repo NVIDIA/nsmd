@@ -496,7 +496,7 @@ TEST_F(NsmFpgaControllerTest, IllegalRowIsRefusedBeforeTheWire)
     EXPECT_TRUE(controller->sessionOpen());
 }
 
-TEST_F(NsmFpgaControllerTest, FaultedCompletionFencesWithoutRelease)
+TEST_F(NsmFpgaControllerTest, FaultedCompletionReleasesTheSession)
 {
     auto status = makeStatus(true);
     auto controller = std::make_shared<NsmFpgaController>(status);
@@ -504,8 +504,35 @@ TEST_F(NsmFpgaControllerTest, FaultedCompletionFencesWithoutRelease)
     auto device = makeDevice();
     uint32_t value = 0;
     auto coro = controller->read(device, calib(), value);
+    // The session ends with RELEASE, so the bank is left free and not fenced
     EXPECT_FALSE(controller->sessionOpen());
-    EXPECT_EQ(fpga.releases, 0u);
+    EXPECT_EQ(fpga.releases, 1u);
+    // The RELEASE names the faulted operation's data sequence
+    EXPECT_EQ(fpga.control[4], NSM_FPGA_CTRL_RELEASE);
+    EXPECT_EQ(fpga.control[28], 1);
+    EXPECT_EQ(fpga.control[24], 2);
+    EXPECT_THAT(controller->lastError(), Not(HasSubstr("fenced")));
+    EXPECT_THAT(controller->lastError(), HasSubstr("faulted"));
+    EXPECT_EQ(controller->fencedUntilUsec, 0u);
+    EXPECT_NE(controller->yieldUntilUsec, 0u);
+    // After the gap the next read acquires again
+    controller->yieldUntilUsec = 0;
+    auto again = controller->read(device, calib(), value);
+    EXPECT_EQ(fpga.acquires, 2u);
+    EXPECT_TRUE(controller->sessionOpen());
+}
+
+TEST_F(NsmFpgaControllerTest, FaultWithARefusedReleaseFences)
+{
+    auto status = makeStatus(true);
+    auto controller = std::make_shared<NsmFpgaController>(status);
+    fpga.faultCompletions = 1;
+    fpga.releaseResult = NSM_FPGA_CTRL_FENCED;
+    auto device = makeDevice();
+    uint32_t value = 0;
+    auto coro = controller->read(device, calib(), value);
+    EXPECT_FALSE(controller->sessionOpen());
+    EXPECT_EQ(fpga.releases, 1u);
     EXPECT_THAT(controller->lastError(), HasSubstr("faulted"));
     EXPECT_NE(controller->fencedUntilUsec, 0u);
     // Fenced: the next read backs off without touching the FPGA
@@ -513,6 +540,38 @@ TEST_F(NsmFpgaControllerTest, FaultedCompletionFencesWithoutRelease)
     auto fenced = controller->read(device, calib(), value);
     EXPECT_EQ(fpga.exchanges, before);
     EXPECT_EQ(fpga.acquires, 1u);
+}
+
+TEST_F(NsmFpgaControllerTest, FailedReleaseAfterAFaultIsRetried)
+{
+    auto status = makeStatus(true);
+    auto controller = std::make_shared<NsmFpgaController>(status);
+    fpga.faultCompletions = 1;
+    fpga.corruptReleases = 2;
+    auto device = makeDevice();
+    uint32_t value = 0;
+    auto coro = controller->read(device, calib(), value);
+    // A malformed receipt is not a refusal: the grant holds, no fence
+    EXPECT_TRUE(controller->sessionOpen());
+    EXPECT_EQ(controller->fencedUntilUsec, 0u);
+    EXPECT_EQ(fpga.releases, 1u);
+    // The next read retries the RELEASE before any data operation
+    const auto exchanges = fpga.exchanges;
+    auto again = controller->read(device, calib(), value);
+    EXPECT_EQ(fpga.releases, 2u);
+    EXPECT_EQ(fpga.control[24], 2);
+    EXPECT_EQ(fpga.exchanges, exchanges + 2);
+    EXPECT_TRUE(controller->sessionOpen());
+    EXPECT_THAT(controller->lastError(), HasSubstr("release"));
+    // The idle path keeps the session when its RELEASE fails again
+    fpga.corruptReleases = 1;
+    auto idle = controller->release(device);
+    EXPECT_EQ(fpga.releases, 3u);
+    EXPECT_TRUE(controller->sessionOpen());
+    // Once the FPGA answers, the retried RELEASE ends the session
+    auto done = controller->release(device);
+    EXPECT_EQ(fpga.releases, 4u);
+    EXPECT_FALSE(controller->sessionOpen());
 }
 
 TEST_F(NsmFpgaControllerTest, CleanupRowsRunOnlyAfterAWrite)
