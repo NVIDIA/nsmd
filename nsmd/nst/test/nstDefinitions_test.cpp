@@ -280,6 +280,45 @@ TEST_F(NstDefinitionsTest, SmaSensorsOutsideTheRuleAreNotStreamed)
         nullptr);
 }
 
+TEST_F(NstDefinitionsTest, BoardSmaStreamsItsDieTemperature)
+{
+    // Role 2: the SMA of an IO board or of bay C, on the BMC.
+    MockNsmDevice boardSma{5, 0, "NSM_DEVICE_INSTANCE_NUMBER", "0", 2};
+    EXPECT_EQ(nst::definitionFor(
+                  sensor("IO_Board_SMA_0_Temp_0", "NSM_Temp", 17), boardSma),
+              &tal::nst::io_board_sma::die_temperature);
+    EXPECT_EQ(nst::definitionFor(sensor("Bay_C_SMA_0_Temp_0", "NSM_Temp", 17),
+                                 boardSma),
+              &tal::nst::bay_c_sma::die_temperature);
+    // No other sensor of such a device is a catalog row, and neither
+    // is a role 2 device with another name.
+    EXPECT_EQ(nst::definitionFor(
+                  sensor("IO_Board_SMA_0_Temp_0", "NSM_Temp", 16), boardSma),
+              nullptr);
+    EXPECT_EQ(nst::definitionFor(
+                  sensor("IO_Board_SMA_0_Temp_0", "NSM_Temp", 18), boardSma),
+              nullptr);
+    EXPECT_EQ(nst::definitionFor(sensor("Other_SMA_0_Temp_0", "NSM_Temp", 17),
+                                 boardSma),
+              nullptr);
+}
+
+TEST_F(NstDefinitionsTest, BayCSmaIsKnownByItsOwnRole)
+{
+    MockNsmDevice bayC{5, 0, "NSM_DEVICE_INSTANCE_NUMBER", "0",
+                       NSM_MCTP_BRIDGE_DEV_ROLE_BAY_C_SMA};
+    // The role decides, whatever the entity-manager name is.
+    EXPECT_EQ(
+        nst::definitionFor(sensor("Bay_C_SMA_0_Temp_0", "NSM_Temp", 17), bayC),
+        &tal::nst::bay_c_sma::die_temperature);
+    EXPECT_EQ(
+        nst::definitionFor(sensor("Any_Name_Temp_0", "NSM_Temp", 17), bayC),
+        &tal::nst::bay_c_sma::die_temperature);
+    EXPECT_EQ(
+        nst::definitionFor(sensor("Bay_C_SMA_0_Temp_0", "NSM_Temp", 16), bayC),
+        nullptr);
+}
+
 TEST_F(NstDefinitionsTest, OtherDeviceTypesAreNotStreamed)
 {
     MockNsmDevice nvswitch{NSM_DEV_ID_SWITCH, 0, "NSM_DEVICE_INSTANCE_NUMBER",

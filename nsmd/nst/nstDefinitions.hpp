@@ -134,6 +134,12 @@ inline const tal::nst::Definition*
     return nullptr;
 }
 
+/** NSM device role of the SMA on an IO board; a platform that has no
+ *  role of its own for the bay C SMA gives it this role too. */
+constexpr uint8_t boardSmaDeviceRole = NSM_MCTP_BRIDGE_DEV_ROLE_CX_SMA;
+/** NSM device role of the bay C SMA where the platform names it. */
+constexpr uint8_t bayCSmaDeviceRole = NSM_MCTP_BRIDGE_DEV_ROLE_BAY_C_SMA;
+
 /**
  * The rule that names the catalog row for an nsmd numeric sensor. Inputs
  * are what the sensor was created from: the device's NSM identification, the
@@ -219,6 +225,34 @@ inline const tal::nst::Definition* definitionFor(const NumericSensorInfo& info,
     // SMA / management controllers (the MCTP bridge device type on VR-NVL)
     if (temp)
     {
+        // The SMAs on the IO boards and on bay C (managed by the BMC) are
+        // two device types in the catalog, each with one row: the SMA die
+        // temperature. The bay C SMA is known by its own NSM device role
+        // where the platform gives it one. Where both carry the IO board
+        // role the NSM fields are the same, so the entity-manager name
+        // decides (same stopgap as for the GPU SMA below).
+        if (device.getDeviceRole() == bayCSmaDeviceRole)
+        {
+            return info.sensorId == smaDieTemperatureSensorId
+                       ? &tal::nst::bay_c_sma::die_temperature
+                       : nullptr;
+        }
+        if (device.getDeviceRole() == boardSmaDeviceRole)
+        {
+            if (info.sensorId != smaDieTemperatureSensorId)
+            {
+                return nullptr;
+            }
+            if (info.name.find("IO_Board_SMA") != std::string::npos)
+            {
+                return &tal::nst::io_board_sma::die_temperature;
+            }
+            if (info.name.find("Bay_C_SMA") != std::string::npos)
+            {
+                return &tal::nst::bay_c_sma::die_temperature;
+            }
+            return nullptr;
+        }
         const bool gpuSma = info.name.find("GPU_SMA") != std::string::npos;
         switch (info.sensorId)
         {
