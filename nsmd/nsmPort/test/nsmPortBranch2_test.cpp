@@ -88,6 +88,8 @@ struct PortStateParam
 {
     uint8_t state;
     const char* name;
+    PortLinkStatus expectedLinkStatus;
+    bool expectedTrainingError;
 };
 
 class NsmPortStatusStateTest :
@@ -109,6 +111,10 @@ TEST_P(NsmPortStatusStateTest, PortState_SwitchCase)
                          objPath);
 
     auto param = GetParam();
+    // Pre-set opposite trainingError state to prove update() actively
+    // sets/clears the flag on every valid portState
+    portMetricsOem3Intf->trainingError(!param.expectedTrainingError);
+
     auto resp = buildPortStatusResp(param.state, NSM_PORTSTATUS_ENABLED);
 
     if (param.state == NSM_PORTSTATE_DOWN_LOCK)
@@ -128,22 +134,111 @@ TEST_P(NsmPortStatusStateTest, PortState_SwitchCase)
     }
 
     sensor.update(gpu);
+    EXPECT_EQ(sensor.portStateIntf->linkStatus(), param.expectedLinkStatus);
+    EXPECT_EQ(portMetricsOem3Intf->trainingError(),
+              param.expectedTrainingError);
 }
 
 INSTANTIATE_TEST_SUITE_P(
     AllPortStates, NsmPortStatusStateTest,
-    Values(PortStateParam{NSM_PORTSTATE_DOWN, "DOWN"},
-           PortStateParam{NSM_PORTSTATE_SLEEP, "SLEEP"},
-           PortStateParam{NSM_PORTSTATE_DOWN_LOCK, "DOWN_LOCK"},
-           PortStateParam{NSM_PORTSTATE_UP, "UP"},
-           PortStateParam{NSM_PORTSTATE_POLLING, "POLLING"},
-           PortStateParam{NSM_PORTSTATE_RESERVED, "RESERVED"},
-           PortStateParam{NSM_PORTSTATE_TRAINING, "TRAINING"},
-           PortStateParam{NSM_PORTSTATE_TRAINING_FAILURE, "TRAINING_FAILURE"},
+    Values(PortStateParam{NSM_PORTSTATE_DOWN, "DOWN", PortLinkStatus::LinkDown,
+                          false},
+           PortStateParam{NSM_PORTSTATE_SLEEP, "SLEEP",
+                          PortLinkStatus::LinkDown, false},
+           PortStateParam{NSM_PORTSTATE_DOWN_LOCK, "DOWN_LOCK",
+                          PortLinkStatus::LinkDown, false},
+           PortStateParam{NSM_PORTSTATE_UP, "UP", PortLinkStatus::LinkUp,
+                          false},
+           PortStateParam{NSM_PORTSTATE_POLLING, "POLLING",
+                          PortLinkStatus::Starting, false},
+           PortStateParam{NSM_PORTSTATE_RESERVED, "RESERVED",
+                          PortLinkStatus::NoLink, false},
+           PortStateParam{NSM_PORTSTATE_TRAINING, "TRAINING",
+                          PortLinkStatus::Training, false},
+           PortStateParam{NSM_PORTSTATE_TRAINING_FAILURE, "TRAINING_FAILURE",
+                          PortLinkStatus::LinkDown, true},
            PortStateParam{NSM_PORTSTATE_TRAINING_FAILURE_LOCKED,
-                          "TRAINING_FAILURE_LOCKED"},
-           PortStateParam{NSM_PORTSTATE_PHYSICAL_UP, "PHYSICAL_UP"},
-           PortStateParam{0xFF, "DEFAULT"}));
+                          "TRAINING_FAILURE_LOCKED", PortLinkStatus::LinkDown,
+                          true},
+           PortStateParam{NSM_PORTSTATE_PHYSICAL_UP, "PHYSICAL_UP",
+                          PortLinkStatus::Training, false},
+           PortStateParam{0xFF, "DEFAULT", PortLinkStatus::NoLink, false}));
+
+// ===========================================================================
+// NsmPortStatus::update - trainingError state transitions
+// ===========================================================================
+
+TEST_F(NsmPortBranch2Test, PortStatus_TrainingErrorClearsOnRecovery)
+{
+    auto& bus = utils::DBusHandler::getBus();
+    std::string portName = "PS_TE_Recover";
+    uint8_t portNum = 1;
+    std::string type = "PSType";
+    std::string objPath = "/xyz/openbmc_project/inventory/system/ps_te_recover";
+    auto portMetricsOem3Intf =
+        std::make_shared<PortMetricsOem3Intf>(bus, objPath.c_str());
+
+    NsmPortStatus sensor(bus, portName, portNum, type, portMetricsOem3Intf,
+                         objPath);
+
+    auto failResp = buildPortStatusResp(NSM_PORTSTATE_TRAINING_FAILURE,
+                                        NSM_PORTSTATUS_ENABLED);
+    auto lockedResp = buildPortStatusResp(NSM_PORTSTATE_TRAINING_FAILURE_LOCKED,
+                                          NSM_PORTSTATUS_ENABLED);
+    auto upResp = buildPortStatusResp(NSM_PORTSTATE_UP, NSM_PORTSTATUS_ENABLED);
+
+    EXPECT_CALL(*gpu, sensorIO(_, _, _, _, _))
+        .WillOnce(mockSensorIO(failResp))
+        .WillOnce(mockSensorIO(lockedResp))
+        .WillOnce(mockSensorIO(upResp));
+
+    sensor.update(gpu);
+    EXPECT_TRUE(portMetricsOem3Intf->trainingError());
+
+    // TRAINING_FAILURE_LOCKED keeps trainingError asserted
+    sensor.update(gpu);
+    EXPECT_TRUE(portMetricsOem3Intf->trainingError());
+
+    // Transition to UP clears trainingError
+    sensor.update(gpu);
+    EXPECT_FALSE(portMetricsOem3Intf->trainingError());
+}
+
+TEST_F(NsmPortBranch2Test, PortStatus_TrainingErrorPreservedOnErrors)
+{
+    auto& bus = utils::DBusHandler::getBus();
+    std::string portName = "PS_TE_IOFail";
+    uint8_t portNum = 1;
+    std::string type = "PSType";
+    std::string objPath = "/xyz/openbmc_project/inventory/system/ps_te_iofail";
+    auto portMetricsOem3Intf =
+        std::make_shared<PortMetricsOem3Intf>(bus, objPath.c_str());
+
+    NsmPortStatus sensor(bus, portName, portNum, type, portMetricsOem3Intf,
+                         objPath);
+
+    auto failResp = buildPortStatusResp(NSM_PORTSTATE_TRAINING_FAILURE,
+                                        NSM_PORTSTATUS_ENABLED);
+    std::vector<uint8_t> errCcResp(
+        sizeof(nsm_msg_hdr) + sizeof(nsm_common_non_success_resp), 0);
+    errCcResp[sizeof(nsm_msg_hdr) + 1] = NSM_ERROR;
+
+    EXPECT_CALL(*gpu, sensorIO(_, _, _, _, _))
+        .WillOnce(mockSensorIO(failResp))
+        .WillOnce(mockSensorIO(NSM_ERR_INVALID_DATA))
+        .WillOnce(mockSensorIO(errCcResp));
+
+    sensor.update(gpu);
+    EXPECT_TRUE(portMetricsOem3Intf->trainingError());
+
+    // Transport failure must not clear latched trainingError
+    sensor.update(gpu);
+    EXPECT_TRUE(portMetricsOem3Intf->trainingError());
+
+    // Non-success completion code must not clear latched trainingError
+    sensor.update(gpu);
+    EXPECT_TRUE(portMetricsOem3Intf->trainingError());
+}
 
 // ===========================================================================
 // NsmPortStatus::update - portStatus switch cases

@@ -244,6 +244,7 @@ requester::Coroutine NsmPortStatus::update(std::shared_ptr<NsmDevice> nsmDevice)
     }
     if (rc == NSM_SW_SUCCESS && cc == NSM_SUCCESS)
     {
+        bool trainingError = false;
         switch (portState)
         {
             case NSM_PORTSTATE_DOWN:
@@ -268,11 +269,9 @@ requester::Coroutine NsmPortStatus::update(std::shared_ptr<NsmDevice> nsmDevice)
                 portStateIntf->linkStatus(PortLinkStatus::Training);
                 break;
             case NSM_PORTSTATE_TRAINING_FAILURE:
-                portStateIntf->linkStatus(PortLinkStatus::LinkDown);
-                portMetricsOem3Intf->trainingError(true);
-                break;
             case NSM_PORTSTATE_TRAINING_FAILURE_LOCKED:
                 portStateIntf->linkStatus(PortLinkStatus::LinkDown);
+                trainingError = true;
                 break;
             case NSM_PORTSTATE_PHYSICAL_UP:
                 portStateIntf->linkStatus(PortLinkStatus::Training);
@@ -281,6 +280,7 @@ requester::Coroutine NsmPortStatus::update(std::shared_ptr<NsmDevice> nsmDevice)
                 portStateIntf->linkStatus(PortLinkStatus::NoLink);
                 break;
         }
+        portMetricsOem3Intf->trainingError(trainingError);
 
         switch (portStatus)
         {
