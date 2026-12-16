@@ -14,7 +14,9 @@
 #include "utils.hpp"
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
+#include <format>
 #include <functional>
 #include <map>
 #include <memory>
@@ -25,6 +27,32 @@ namespace nsm
 {
 
 using MmioRecord = std::array<uint8_t, NSM_FPGA_RECORD_SIZE>;
+
+// What a group setup read when it ended the group
+struct FpgaGroupEnd
+{
+    unsigned state;
+    unsigned health;
+    uint32_t word;
+    std::string buffer;
+    // The state and health decide the outcome, the bytes read are detail
+    bool sameOutcome(const FpgaGroupEnd& other) const
+    {
+        return state == other.state && health == other.health;
+    }
+};
+
+// The setup outcome of a run, with the first bytes of its group buffer in hex
+inline FpgaGroupEnd fpgaGroupEnd(const nsm_fpga_run& run)
+{
+    constexpr size_t loggedBytes = 16;
+    FpgaGroupEnd end{run.group_state, run.group_health, run.last_word, {}};
+    for (size_t i = 0; i < run.group_len && i < loggedBytes; ++i)
+    {
+        end.buffer += std::format("{:02x}", unsigned{run.group[i]});
+    }
+    return end;
+}
 
 // Session owner of one FPGA. It opens, renews and releases the session and
 // drives the libnsm row runner: ask for the next MMIO frame, send it, hand
@@ -206,6 +234,7 @@ class NsmFpgaController : public std::enable_shared_from_this<NsmFpgaController>
 
     // Logs once when the bank enters a state only an operator can clear
     void noteSession(enum nsm_fpga_session_state state);
+    void logGroupEnd(const std::string& group);
     std::string statusName() const;
     std::string statusPath() const;
 
@@ -253,6 +282,8 @@ class NsmFpgaController : public std::enable_shared_from_this<NsmFpgaController>
     std::weak_ptr<NsmDevice> sessionDevice;
     // Last failure logged per read target, cleared when it recovers
     std::map<std::string, std::string> lastLoggedErrors;
+    // Last logged setup outcome of each group that ended at its setup
+    std::map<std::string, FpgaGroupEnd> lastLoggedGroupEnds;
     std::string error;
     // The current group round was ended by its setup rows with this state
     bool roundEnded = false;

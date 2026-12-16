@@ -24,18 +24,24 @@ const XDP712_I_SNS_CFG 0xd5
 const XDP712_SENSE_RANGE 0xc0
 const XDP712_SENSE_25MV 0x40
 
-# pdb-selector registers: CLAIM_RESULT 0 unclaimed, 1 claimed, 2 failed until the FPGA is reconfigured, STATUS bit 4 ready
+# pdb-selector registers: CLAIM_RESULT 0 unclaimed, 1 claimed, 2 failed until the FPGA is reconfigured
 const PDB_SEL_STATUS 0x04
+const PDB_SEL_COMMAND 0x08
 const PDB_SEL_CLAIM_RESULT 0x0c
+# STATUS bit 0 supported, bit 3 bus idle, bit 4 ready
+const PDB_SEL_CLAIMABLE 0x09
 const PDB_SEL_READY 0x10
 const PDB_SEL_CLAIMED 1
+const PDB_SEL_CLAIM_MCU_HIGH 0x50444231
 
-# The PDB bus is touched only while the selector reports a successful claim
+# An unclaimed selector is claimed while the PDB bus is idle, a failed claim is never repeated
 group PDB
   setup
   read32 pdb_selector PDB_SEL_CLAIM_RESULT capture group
-  check pdb_selector group 0 & 0xff <= PDB_SEL_CLAIMED else end_group unavailable warning
-  check pdb_selector group 0 & 0xff == PDB_SEL_CLAIMED else end_group unavailable ok
+  read32 pdb_selector PDB_SEL_STATUS capture group if group 0 & 0xff == 0
+  write32 pdb_selector PDB_SEL_COMMAND PDB_SEL_CLAIM_MCU_HIGH if word & PDB_SEL_CLAIMABLE == PDB_SEL_CLAIMABLE
+  read32 pdb_selector PDB_SEL_CLAIM_RESULT expect & 0xff <= PDB_SEL_CLAIMED else end_group unavailable warning
+  read32 pdb_selector PDB_SEL_CLAIM_RESULT expect & 0xff == PDB_SEL_CLAIMED else end_group unavailable ok
   read32 pdb_selector PDB_SEL_STATUS expect & PDB_SEL_READY == PDB_SEL_READY else end_group unavailable warning
 end
 

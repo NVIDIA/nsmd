@@ -816,4 +816,53 @@ TEST_F(NsmFpgaControllerTest, DeadlineAfterTheLeaseLapsedFences)
     EXPECT_EQ(fpga.releases, 0u);
 }
 
+TEST(NsmFpgaGroupEndTest, CarriesTheStateHealthWordAndBuffer)
+{
+    nsm_fpga_run run{};
+    run.group_state = NSM_FPGA_STATE_UNAVAILABLE_OFFLINE;
+    run.group_health = NSM_FPGA_HEALTH_WARNING;
+    run.last_word = 0x00000002;
+    const uint8_t read[] = {0x00, 0x00, 0x00, 0x00, 0x09, 0x00, 0x00, 0x00};
+    std::copy(std::begin(read), std::end(read), run.group);
+    run.group_len = sizeof(read);
+    const auto end = fpgaGroupEnd(run);
+    EXPECT_EQ(end.state, unsigned{NSM_FPGA_STATE_UNAVAILABLE_OFFLINE});
+    EXPECT_EQ(end.health, unsigned{NSM_FPGA_HEALTH_WARNING});
+    EXPECT_EQ(end.word, 0x00000002u);
+    EXPECT_EQ(end.buffer, "0000000009000000");
+}
+
+TEST(NsmFpgaGroupEndTest, EmptyBufferGivesNoHex)
+{
+    nsm_fpga_run run{};
+    EXPECT_TRUE(fpgaGroupEnd(run).buffer.empty());
+}
+
+TEST(NsmFpgaGroupEndTest, BufferStopsAtSixteenBytes)
+{
+    nsm_fpga_run run{};
+    for (size_t i = 0; i < 20; ++i)
+    {
+        run.group[i] = static_cast<uint8_t>(i);
+    }
+    run.group_len = 20;
+    EXPECT_EQ(fpgaGroupEnd(run).buffer, "000102030405060708090a0b0c0d0e0f");
+}
+
+TEST(NsmFpgaGroupEndTest, SameOutcomeLooksAtStateAndHealthOnly)
+{
+    nsm_fpga_run run{};
+    run.group[0] = 1;
+    run.group_len = 4;
+    const auto first = fpgaGroupEnd(run);
+    run.last_word = 1;
+    run.group[0] = 2;
+    EXPECT_TRUE(first.sameOutcome(fpgaGroupEnd(run)));
+    run.group_health = NSM_FPGA_HEALTH_WARNING;
+    EXPECT_FALSE(first.sameOutcome(fpgaGroupEnd(run)));
+    run.group_health = first.health;
+    run.group_state = NSM_FPGA_STATE_UNAVAILABLE_OFFLINE;
+    EXPECT_FALSE(first.sameOutcome(fpgaGroupEnd(run)));
+}
+
 } // namespace

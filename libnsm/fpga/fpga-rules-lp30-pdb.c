@@ -676,8 +676,10 @@ static const struct nsm_fpga_rule rules_pdb[] = {
 
 static const struct nsm_fpga_command setup_PDB[] = {
     {.op = NSM_FPGA_OP_READ32, .station = 72, .capture = NSM_FPGA_BUF_GROUP, .u = {.csr = {0xc, 0}}},
-    {.op = NSM_FPGA_OP_CHECK, .station = 72, .expect = {.buffer = NSM_FPGA_BUF_GROUP, .op = NSM_FPGA_CMP_LE, .width = 1, .mask = 0xff, .value = 1}, .on_expect_fail = NSM_FPGA_END_GROUP, .group_state = NSM_FPGA_STATE_UNAVAILABLE_OFFLINE, .group_health = NSM_FPGA_HEALTH_WARNING},
-    {.op = NSM_FPGA_OP_CHECK, .station = 72, .expect = {.buffer = NSM_FPGA_BUF_GROUP, .width = 1, .mask = 0xff, .value = 1}, .on_expect_fail = NSM_FPGA_END_GROUP, .group_state = NSM_FPGA_STATE_UNAVAILABLE_OFFLINE, .group_health = NSM_FPGA_HEALTH_OK},
+    {.op = NSM_FPGA_OP_READ32, .station = 72, .capture = NSM_FPGA_BUF_GROUP, .u = {.csr = {4, 0}}, .run_if = {.buffer = NSM_FPGA_BUF_GROUP, .width = 1, .mask = 0xff, .value = 0}},
+    {.op = NSM_FPGA_OP_WRITE32, .station = 72, .u = {.csr = {8, 0x50444231}}, .run_if = {.buffer = NSM_FPGA_BUF_WORD, .mask = 9, .value = 9}},
+    {.op = NSM_FPGA_OP_READ32, .station = 72, .u = {.csr = {0xc, 0}}, .expect = {.op = NSM_FPGA_CMP_LE, .mask = 0xff, .value = 1}, .on_expect_fail = NSM_FPGA_END_GROUP, .group_state = NSM_FPGA_STATE_UNAVAILABLE_OFFLINE, .group_health = NSM_FPGA_HEALTH_WARNING},
+    {.op = NSM_FPGA_OP_READ32, .station = 72, .u = {.csr = {0xc, 0}}, .expect = {.mask = 0xff, .value = 1}, .on_expect_fail = NSM_FPGA_END_GROUP, .group_state = NSM_FPGA_STATE_UNAVAILABLE_OFFLINE, .group_health = NSM_FPGA_HEALTH_OK},
     {.op = NSM_FPGA_OP_READ32, .station = 72, .u = {.csr = {4, 0}}, .expect = {.mask = 0x10, .value = 0x10}, .on_expect_fail = NSM_FPGA_END_GROUP, .group_state = NSM_FPGA_STATE_UNAVAILABLE_OFFLINE, .group_health = NSM_FPGA_HEALTH_WARNING},
 };
 

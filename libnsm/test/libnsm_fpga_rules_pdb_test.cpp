@@ -16,28 +16,62 @@ TEST(fpgaRulesPdb, partHoldsElevenRulesPerRail)
 	EXPECT_EQ(nsm_fpga_part_pdb.group_count, 1u);
 }
 
-TEST(fpgaRulesPdb, groupRunsOnlyWhileTheSelectorReportsAClaim)
+TEST(fpgaRulesPdb, groupClaimsAnUnclaimedSelectorAfterTheHandover)
 {
 	const auto *p0 = nsm_fpga_map_p0();
 	ASSERT_EQ(nsm_fpga_part_pdb.group_count, 1u);
 	const auto &group = nsm_fpga_part_pdb.groups[0];
 	EXPECT_STREQ(group.name, "PDB");
-	ASSERT_EQ(group.setup_count, 4u);
+	ASSERT_EQ(group.setup_count, 6u);
 	for (size_t i = 0; i < group.setup_count; ++i) {
 		EXPECT_EQ(group.setup[i].station, 72);
 		EXPECT_EQ(group.setup[i].on_expect_fail,
-			  i == 0 ? 0 : NSM_FPGA_END_GROUP);
+			  i < 3 ? 0 : NSM_FPGA_END_GROUP);
 	}
-	/* CLAIM_RESULT at 0xc into the group buffer, STATUS at 0x4 */
+	/* CLAIM_RESULT at 0xc and STATUS at 0x4 into the group buffer */
 	EXPECT_EQ(group.setup[0].op, NSM_FPGA_OP_READ32);
 	EXPECT_EQ(group.setup[0].u.csr.address, 0x0cu);
 	EXPECT_EQ(group.setup[0].capture, NSM_FPGA_BUF_GROUP);
+	EXPECT_EQ(group.setup[1].op, NSM_FPGA_OP_READ32);
+	EXPECT_EQ(group.setup[1].u.csr.address, 0x04u);
+	EXPECT_EQ(group.setup[1].capture, NSM_FPGA_BUF_GROUP);
+	EXPECT_EQ(group.setup[2].op, NSM_FPGA_OP_WRITE32);
+	EXPECT_EQ(group.setup[2].u.csr.address, 0x08u);
+	EXPECT_EQ(group.setup[2].u.csr.value, 0x50444231u);
 	EXPECT_EQ(group.setup[3].op, NSM_FPGA_OP_READ32);
-	EXPECT_EQ(group.setup[3].u.csr.address, 0x04u);
+	EXPECT_EQ(group.setup[3].u.csr.address, 0x0cu);
+	EXPECT_EQ(group.setup[4].op, NSM_FPGA_OP_READ32);
+	EXPECT_EQ(group.setup[4].u.csr.address, 0x0cu);
+	EXPECT_EQ(group.setup[5].op, NSM_FPGA_OP_READ32);
+	EXPECT_EQ(group.setup[5].u.csr.address, 0x04u);
+	EXPECT_TRUE(nsm_fpga_word_legal(p0, 72, NSM_FPGA_OP_WRITE32, 0x08,
+					0x50444231, 0xf));
 	EXPECT_TRUE(
 	    nsm_fpga_word_legal(p0, 72, NSM_FPGA_OP_READ32, 0x0c, 0, 0xf));
 	EXPECT_FALSE(
 	    nsm_fpga_word_legal(p0, 72, NSM_FPGA_OP_READ32, 0x10, 0, 0xf));
+	/* the claim goes out only for result 0, supported and bus idle */
+	struct {
+		uint8_t claimResult;
+		uint32_t status;
+		bool claims;
+	} claimCases[] = {
+	    {0, 0x09, true},  {0, 0x0d, true},	{0, 0x01, false},
+	    {0, 0x08, false}, {1, 0x1f, false}, {2, 0x0d, false},
+	};
+	for (const auto &c : claimCases) {
+		const uint8_t buf[4] = {c.claimResult, 0, 0, 0};
+		const bool readsStatus = nsm_fpga_compare_holds(
+		    &group.setup[1].run_if, nullptr, 0, buf, sizeof(buf), 0);
+		EXPECT_EQ(readsStatus, c.claimResult == 0);
+		/* a skipped status read leaves the claim result as the word */
+		const uint32_t word = readsStatus ? c.status : c.claimResult;
+		EXPECT_EQ(nsm_fpga_compare_holds(&group.setup[2].run_if,
+						 nullptr, 0, buf, sizeof(buf),
+						 word),
+			  c.claims)
+		    << int(c.claimResult) << " " << c.status;
+	}
 	/* the row that ends the group and its health, -1 reads the rails */
 	struct {
 		uint8_t claimResult;
@@ -45,19 +79,19 @@ TEST(fpgaRulesPdb, groupRunsOnlyWhileTheSelectorReportsAClaim)
 		int endsAt;
 		uint8_t health;
 	} cases[] = {
-	    {0, 0x0f, 2, NSM_FPGA_HEALTH_OK},
-	    {2, 0x1f, 1, NSM_FPGA_HEALTH_WARNING},
-	    {1, 0x0f, 3, NSM_FPGA_HEALTH_WARNING},
+	    {0, 0x0f, 4, NSM_FPGA_HEALTH_OK},
+	    {2, 0x1f, 3, NSM_FPGA_HEALTH_WARNING},
+	    {1, 0x0f, 5, NSM_FPGA_HEALTH_WARNING},
 	    {1, 0x1f, -1, 0},
 	};
 	for (const auto &c : cases) {
-		const uint8_t buf[4] = {c.claimResult, 0, 0, 0};
 		int endsAt = -1;
-		for (size_t i = 1; i < group.setup_count && endsAt < 0; ++i) {
-			const uint32_t value = i == 3 ? c.status : 0;
+		for (size_t i = 3; i < group.setup_count && endsAt < 0; ++i) {
+			const uint32_t value =
+			    i == 5 ? c.status : c.claimResult;
 			if (!nsm_fpga_compare_holds(&group.setup[i].expect,
-						    nullptr, 0, buf,
-						    sizeof(buf), value)) {
+						    nullptr, 0, nullptr, 0,
+						    value)) {
 				endsAt = static_cast<int>(i);
 			}
 		}

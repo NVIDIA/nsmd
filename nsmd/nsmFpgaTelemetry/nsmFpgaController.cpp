@@ -104,6 +104,25 @@ std::string NsmFpgaController::statusPath() const
     return fpgaStatus ? fpgaStatus->getInventoryPath() : std::string();
 }
 
+void NsmFpgaController::logGroupEnd(const std::string& group)
+{
+    // Once per change of state or health, so a repeating end adds no lines
+    const auto end = fpgaGroupEnd(run);
+    const auto [it, added] = lastLoggedGroupEnds.try_emplace(group, end);
+    if (!added)
+    {
+        if (it->second.sameOutcome(end))
+        {
+            return;
+        }
+        it->second = end;
+    }
+    lg2::info(
+        "FPGA group {GROUP} ended at its setup: state {STATE} health {HEALTH} word {WORD} buffer {BUFFER}",
+        "GROUP", group, "STATE", end.state, "HEALTH", end.health, "WORD",
+        lg2::hex, end.word, "BUFFER", end.buffer);
+}
+
 void NsmFpgaController::noteSession(enum nsm_fpga_session_state state)
 {
     // Quarantined or uninitialized blocks every item until an operator acts
@@ -654,6 +673,7 @@ requester::Coroutine
                 roundState = run.group_state;
                 roundHealth = run.group_health;
                 rc = NSM_SW_SUCCESS;
+                logGroupEnd(group->name);
             }
         }
         if (rc == NSM_SW_SUCCESS)
