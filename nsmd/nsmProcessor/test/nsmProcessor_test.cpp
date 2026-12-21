@@ -5991,6 +5991,70 @@ TEST(NstRows, NvlinkPortsAreDevicesOfTheirOwn)
     batch.clear();
     SharedMemoryManager::nstBindings.clear();
 }
+
+// The PCIe port of a GPU is a device of its own in the stream. nsmd keys
+// its records on the processor object, which also carries rows of the GPU
+// itself, so the port table is bound to that object with an identity
+// suffix.
+TEST(NstRows, PciePortSharesTheProcessorObject)
+{
+    for (const auto& row : nst::pciePortRows)
+    {
+        EXPECT_EQ(row.definition->schemaId, tal::nst::pcie_port::schema_id);
+    }
+    const std::string path = "/xyz/openbmc_project/test/nst_pcie";
+    auto gpuPtr = discoveredDevice(NSM_DEV_ID_GPU);
+    auto& batch = SharedMemoryManager::telemetryData;
+    std::vector<uint8_t> raw;
+    SharedMemoryManager::nstBindings.clear();
+    nst::bindGpuRows(path, *gpuPtr, nst::gpuPcieLinkRows);
+    nst::bindGpuRows(path, *gpuPtr, nst::gpuSramEccRows);
+    nst::bindGpuRows(path, *gpuPtr, nst::pciePortRows, "_PCIe_0");
+
+    batch.clear();
+    SharedMemoryManager::cacheTALData(path, "xyz.openbmc_project.PCIe.PCIeECC",
+                                      "LanesInUse", raw, uint32_t{16});
+    SharedMemoryManager::cacheTALData(path, "xyz.openbmc_project.PCIe.PCIeECC",
+                                      "ceCount", raw, int64_t{3});
+    SharedMemoryManager::cacheTALData(path, "xyz.openbmc_project.PCIe.PCIeECC",
+                                      "ReplayCount", raw, int64_t{5});
+    // ceCount of the memory interface of the same object is the row of
+    // the SRAM of the GPU, not of the port.
+    SharedMemoryManager::cacheTALData(path,
+                                      "xyz.openbmc_project.Memory.MemoryECC",
+                                      "ceCount", raw, int64_t{12});
+    ASSERT_EQ(batch.size(), 4u);
+    EXPECT_EQ(batch[0].definition, &tal::nst::gpu::pcie_lanes_in_use);
+    EXPECT_EQ(batch[0].identity, "GPU_0");
+    EXPECT_EQ(batch[1].definition,
+              &tal::nst::pcie_port::correctable_error_count);
+    EXPECT_EQ(batch[1].identity, "GPU_0_PCIe_0");
+    EXPECT_EQ(batch[2].definition, &tal::nst::pcie_port::replay_count);
+    EXPECT_EQ(batch[2].identity, "GPU_0_PCIe_0");
+    EXPECT_EQ(batch[3].definition, &tal::nst::gpu::sram_ecc_correctable_count);
+    EXPECT_EQ(batch[3].identity, "GPU_0");
+    batch.clear();
+
+    // The unsupported request count is a row of the port too.
+    SharedMemoryManager::cacheTALData(path, "xyz.openbmc_project.PCIe.PCIeECC",
+                                      "UnsupportedRequestCount", raw,
+                                      double{3});
+    ASSERT_EQ(batch.size(), 1u);
+    EXPECT_EQ(batch[0].definition,
+              &tal::nst::pcie_port::unsupported_request_count);
+    EXPECT_EQ(batch[0].identity, "GPU_0_PCIe_0");
+    batch.clear();
+
+    // A property of the interface that the table does not name stays
+    // plain.
+    SharedMemoryManager::cacheTALData(path, "xyz.openbmc_project.PCIe.PCIeECC",
+                                      "PCIeType", raw, std::string{"Gen5"});
+    ASSERT_EQ(batch.size(), 1u);
+    EXPECT_EQ(batch[0].definition, nullptr);
+    EXPECT_TRUE(batch[0].identity.empty());
+    batch.clear();
+    SharedMemoryManager::nstBindings.clear();
+}
 #endif
 
 // ============================================================================

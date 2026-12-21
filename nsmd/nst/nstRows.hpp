@@ -64,6 +64,7 @@ enum class RowSet : uint8_t
     gpuDramRowRemap,
     gpuDramEcc,
     nvlinkPort,
+    pciePort,
 };
 
 #if defined(ENABLE_NST) && defined(NVIDIA_SHMEM)
@@ -329,6 +330,33 @@ inline constexpr std::array<Row, 31> nvlinkPortRows{{
      &tal::nst::nvlink_port::runtime_error},
 }};
 
+/** PCIe port of a GPU, a device of its own in the stream (schema
+ *  pcie_port, identity: the GPU's and "_PCIe_0"): the error and
+ *  recovery counts. nsmd keys these records on the processor object, so
+ *  the table is bound to that object with the port's identity suffix.
+ *  UnsupportedRequestCount is handed over as itself since the fix of
+ *  NsmPciGroup2 that precedes this table. */
+inline constexpr std::array<Row, 9> pciePortRows{{
+    {"xyz.openbmc_project.PCIe.PCIeECC", "ceCount",
+     &tal::nst::pcie_port::correctable_error_count},
+    {"xyz.openbmc_project.PCIe.PCIeECC", "nonfeCount",
+     &tal::nst::pcie_port::nonfatal_error_count},
+    {"xyz.openbmc_project.PCIe.PCIeECC", "feCount",
+     &tal::nst::pcie_port::fatal_error_count},
+    {"xyz.openbmc_project.PCIe.PCIeECC", "L0ToRecoveryCount",
+     &tal::nst::pcie_port::l0_to_recovery_count},
+    {"xyz.openbmc_project.PCIe.PCIeECC", "ReplayCount",
+     &tal::nst::pcie_port::replay_count},
+    {"xyz.openbmc_project.PCIe.PCIeECC", "ReplayRolloverCount",
+     &tal::nst::pcie_port::replay_rollover_count},
+    {"xyz.openbmc_project.PCIe.PCIeECC", "NAKSentCount",
+     &tal::nst::pcie_port::nak_sent_count},
+    {"xyz.openbmc_project.PCIe.PCIeECC", "NAKReceivedCount",
+     &tal::nst::pcie_port::nak_received_count},
+    {"xyz.openbmc_project.PCIe.PCIeECC", "UnsupportedRequestCount",
+     &tal::nst::pcie_port::unsupported_request_count},
+}};
+
 /** Bind a table of GPU rows to an object of a device; no-op for a device
  *  that is not a GPU. identitySuffix names a part of the GPU that is a
  *  device of its own in the stream (a port): "_" and the port name. */
@@ -384,6 +412,8 @@ constexpr std::span<const Row> rowsOf(RowSet set)
             return gpuDramEccRows;
         case RowSet::nvlinkPort:
             return nvlinkPortRows;
+        case RowSet::pciePort:
+            return pciePortRows;
     }
     return {};
 }

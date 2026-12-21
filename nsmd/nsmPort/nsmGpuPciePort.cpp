@@ -748,6 +748,11 @@ requester::Coroutine
     // this GPU, records of the processor object, carry their catalog rows
     // (nst/nstRows.hpp).
     nst::bindGpuRows(processorPath, *nsmDevice, nst::RowSet::gpuPcieLink);
+    // NST: the PCIe port is a device of its own in the stream. nsmd keys
+    // its error counts on the processor object too, so they are bound to
+    // the same object with the identity of the port (nst/nstRows.hpp).
+    nst::bindGpuRows(processorPath, *nsmDevice, nst::RowSet::pciePort,
+                     "_PCIe_0");
 
     co_return NSM_SUCCESS;
 }
