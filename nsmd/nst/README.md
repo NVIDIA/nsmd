@@ -204,6 +204,7 @@ rule table), 6 to 9 (knobs), 10 (detail), 11 (read-out).
 | GPU: the reported utilization, memory capacity in use and enforced power limit carry their rows; the value published at creation, the invalid-limit marker, the copy on another object and another device type carry none | `nsmCurrentUtilization.*NstRow*`, `nsmMemCapacityUtil.ReportedUtilizationIsTheNstRowOfTheGpu`, `NsmPowerCapFixture.EnforcedLimit*` |
 | GPU: the requested power limits, the remaining lifetime of the power smoothing circuitry and the floor percentage of the profile in effect take their bound rows | `NsmPowerCapFixture.RequestedLimitsAreNstRowsOfTheBoundGpu`, `nsmPowerSmoothing.LifetimeIsAnNstRowOfTheBoundGpu`, `NstRows.ProfileFloorPercentIsAnNstRowOfTheBoundGpu` |
 | GPU: the PCIe byte counters, the lanes of the PCIe link and the reset counts take their bound rows; a throttle duration has none | `NsmPciGroup5.ByteCountersAreNstRowsOfTheBoundGpu`, `NstRows.ResetCountsTakeTheirRows` |
+| GPU: a flag record (bool) takes its bound row, on or off; the driver flag is a record of the driver software object and a value of the GPU | `NstRows.FlagRecordsTakeTheirRows` |
 | `NsmPowerCap` without a device (default) feeds records with no NST facts, as before | existing `nsmProcessor/test/*` constructing `NsmPowerCap` with the old six arguments |
 | the read-out path is the NST root + `/devices/` + the URN with every character outside `[A-Za-z0-9]` as `_`; empty for an empty URN | `NstReadoutPath.UrnDashesBecomeUnderscoresUnderTheNstRoot` |
 | a read-out creates one object on that path with the six properties and one `InterfacesAdded`, no `PropertiesChanged`; the read-out identity keys the object and is not a property | `NstReadoutTest.DeviceAppearsOnTheNstPathWithItsSixProperties` |
@@ -387,6 +388,8 @@ read-out shows no period for these values and the catalog period stands.
 | `gpuPcieByteRows` | processor | `gpu::pcie_rx_bytes`, `gpu::pcie_tx_bytes` |
 | `gpuPcieLinkRows` | processor | `gpu::pcie_lanes_in_use`, `gpu::pcie_max_lanes` |
 | `gpuResetRows` | reset statistics | the seven `gpu::reset_*` counts |
+| `gpuMigModeRows`, `gpuEccFlagRows`, `gpuEgmModeRows`, `gpuCcModeRows`, `gpuClockRows`, `gpuPowerSmoothingFlagRows` | processor | the fourteen flags of the modes, their pending values, the clock speed lock, the SRAM ECC threshold and the power smoothing switches |
+| `gpuDriverRows` | driver software | `gpu::driver_functional`; "off" also while the driver state is not known |
 
 Three more GPU values carry their row where they are handed to nvidia-tal,
 once the GPU has reported them: the utilization (`NsmCurrentUtilization`,

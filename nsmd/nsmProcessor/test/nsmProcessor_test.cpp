@@ -5693,6 +5693,84 @@ TEST(NstRows, ResetCountsTakeTheirRows)
     batch.clear();
     SharedMemoryManager::nstBindings.clear();
 }
+
+// Flags: a bool record takes its row like any other value; the module
+// streams it as the catalog type boolean.
+TEST(NstRows, FlagRecordsTakeTheirRows)
+{
+    for (const auto& row : nst::gpuMigModeRows)
+    {
+        EXPECT_EQ(row.interface, std::string_view(MigModeIntf::interface));
+    }
+    for (const auto& row : nst::gpuEccFlagRows)
+    {
+        EXPECT_EQ(row.interface, std::string_view(EccModeIntf::interface));
+    }
+    for (const auto& row : nst::gpuEgmModeRows)
+    {
+        EXPECT_EQ(row.interface, std::string_view(EgmModeIntf::interface));
+    }
+    for (const auto& row : nst::gpuClockRows)
+    {
+        EXPECT_EQ(row.interface,
+                  std::string_view(CpuOperatingConfigIntf::interface));
+    }
+    for (const auto& row : nst::gpuPowerSmoothingFlagRows)
+    {
+        EXPECT_EQ(row.interface,
+                  std::string_view(PowerSmoothingIntf::interface));
+    }
+
+    const std::string path = "/xyz/openbmc_project/test/nst_flags";
+    auto gpuPtr = discoveredDevice(NSM_DEV_ID_GPU);
+    auto& batch = SharedMemoryManager::telemetryData;
+    std::vector<uint8_t> raw;
+    SharedMemoryManager::nstBindings.clear();
+    nst::bindGpuRows(path, *gpuPtr, nst::gpuCcModeRows);
+    nst::bindGpuRows(path, *gpuPtr, nst::gpuEccFlagRows);
+    nst::bindGpuRows(path, *gpuPtr, nst::gpuPowerSmoothingFlagRows);
+    // The driver flag is a record of the driver software object and a value
+    // of the GPU: no identity suffix.
+    const std::string driver = "/xyz/openbmc_project/test/nst_flags_driver";
+    nst::bindGpuRows(driver, *gpuPtr, nst::gpuDriverRows);
+
+    batch.clear();
+    SharedMemoryManager::cacheTALData(
+        driver, "xyz.openbmc_project.State.Decorator.OperationalStatus",
+        "Functional", raw, true);
+    ASSERT_EQ(batch.size(), 1u);
+    EXPECT_EQ(batch[0].definition, &tal::nst::gpu::driver_functional);
+    EXPECT_TRUE(std::get<bool>(batch[0].value));
+    EXPECT_EQ(batch[0].identity, "GPU_0");
+
+    batch.clear();
+    SharedMemoryManager::cacheTALData(path, "com.nvidia.CCMode",
+                                      "CCModeEnabled", raw, true);
+    SharedMemoryManager::cacheTALData(path, "com.nvidia.CCMode",
+                                      "PendingCCModeState", raw, false);
+    SharedMemoryManager::cacheTALData(path,
+                                      "xyz.openbmc_project.Memory.MemoryECC",
+                                      "isThresholdExceeded", raw, true);
+    SharedMemoryManager::cacheTALData(
+        path, "com.nvidia.PowerSmoothing.PowerSmoothing",
+        "PowerSmoothingEnabled", raw, true);
+    // A power smoothing record without a row in the table stays plain.
+    SharedMemoryManager::cacheTALData(
+        path, "com.nvidia.PowerSmoothing.PowerSmoothing",
+        "FloorWindowMultiplier", raw, 1.0);
+    ASSERT_EQ(batch.size(), 5u);
+    EXPECT_EQ(batch[0].definition, &tal::nst::gpu::cc_mode_enabled);
+    EXPECT_TRUE(std::get<bool>(batch[0].value));
+    EXPECT_EQ(batch[0].identity, "GPU_0");
+    // "off" is a value: it carries the row too.
+    EXPECT_EQ(batch[1].definition, &tal::nst::gpu::cc_mode_pending);
+    EXPECT_FALSE(std::get<bool>(batch[1].value));
+    EXPECT_EQ(batch[2].definition, &tal::nst::gpu::sram_ecc_threshold_exceeded);
+    EXPECT_EQ(batch[3].definition, &tal::nst::gpu::ps_enabled);
+    EXPECT_EQ(batch[4].definition, nullptr);
+    batch.clear();
+    SharedMemoryManager::nstBindings.clear();
+}
 #endif
 
 // ============================================================================

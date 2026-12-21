@@ -7,6 +7,7 @@
 #endif
 #include "features/associations.hpp"
 #include "nsmFwSwInventoryFeatures.hpp"
+#include "nst/nstRows.hpp"
 #include "requester/mctp_endpoint_discovery.hpp"
 
 #include <phosphor-logging/lg2.hpp>
@@ -485,6 +486,12 @@ requester::Coroutine
     dev.device->addGpuDriverSensor(sensor);
     dev.device->addSensor(sensor, false);
     sensor->nsmDeviceFound = dev.device;
+    // NST: whether the driver is loaded is a value of the GPU. From here on
+    // the record of the driver software object carries its catalog row
+    // (nst/nstRows.hpp) and the identity of the GPU. The path is the one
+    // the sensor composed for its object.
+    nst::bindGpuRows(std::string(sotwareInventoryBasePath) + "/" + name,
+                     *dev.device, nst::RowSet::gpuDriver);
     co_return NSM_SUCCESS;
 }
 

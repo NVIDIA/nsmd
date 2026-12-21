@@ -99,6 +99,9 @@ void createMIGMode(std::shared_ptr<NsmDevice> nsmDevice, sdbusplus::bus_t& bus,
 
     nsmDevice->addSensor(sensor, priority, isLongRunning);
     nsmDevice->addSetSensor(setMigModeEnabled);
+    // NST: from here on the MIG mode flag of this GPU carries its catalog
+    // row (nst/nstRows.hpp).
+    nst::bindGpuRows(inventoryObjPath, *nsmDevice, nst::RowSet::gpuMigMode);
 
     AsyncOperationManager::getInstance()
         ->getDispatcher(inventoryObjPath)
@@ -165,6 +168,9 @@ void createECCMode(std::shared_ptr<NsmDevice> nsmDevice, sdbusplus::bus_t& bus,
 
     nsmDevice->addSensor(eccErrorCntSensor, priority);
     nsmDevice->addSetSensor(setEccModeEnabled);
+    // NST: from here on the ECC flags of this GPU carry their catalog rows
+    // (nst/nstRows.hpp).
+    nst::bindGpuRows(inventoryObjPath, *nsmDevice, nst::RowSet::gpuEccFlag);
 
     AsyncOperationManager::getInstance()
         ->getDispatcher(inventoryObjPath)
@@ -246,6 +252,9 @@ void createCpuOperatingConfig(std::shared_ptr<NsmDevice> nsmDevice,
 
     nsmDevice->addStaticSensor(minGraphicsClockFreq);
     nsmDevice->addStaticSensor(maxGraphicsClockFreq);
+    // NST: from here on the clock speed lock of this GPU carries its
+    // catalog row (nst/nstRows.hpp).
+    nst::bindGpuRows(inventoryObjPath, *nsmDevice, nst::RowSet::gpuClock);
 
     AsyncOperationManager::getInstance()
         ->getDispatcher(inventoryObjPath)
@@ -309,6 +318,9 @@ void createEGMMode(std::shared_ptr<NsmDevice> nsmDevice, sdbusplus::bus_t& bus,
                                                inventoryObjPath);
 
     nsmDevice->addSensor(sensor, priority);
+    // NST: from here on the EGM mode flags of this GPU carry their catalog
+    // rows (nst/nstRows.hpp).
+    nst::bindGpuRows(inventoryObjPath, *nsmDevice, nst::RowSet::gpuEgmMode);
 
     AsyncOperationManager::getInstance()
         ->getDispatcher(inventoryObjPath)
@@ -494,6 +506,9 @@ void createPowerSmoothing(std::shared_ptr<NsmDevice> nsmDevice,
                      nst::RowSet::gpuPowerSmoothing);
     nst::bindGpuRows(inventoryObjPath, *nsmDevice,
                      nst::RowSet::gpuPowerSmoothingProfile);
+    // NST: and so do the power smoothing switches.
+    nst::bindGpuRows(inventoryObjPath, *nsmDevice,
+                     nst::RowSet::gpuPowerSmoothingFlag);
 }
 
 void createMNNVLTopology(std::shared_ptr<NsmDevice> nsmDevice,
@@ -3883,6 +3898,9 @@ requester::Coroutine createProcessorFeature(SensorManager& manager,
         name, type, confidentialComputeIntf, inventoryObjPath);
     nsmDevice->addSensor(confidentialComputeSensor,
                          CONFIDENTIAL_COMPUTE_MODE_PRIORITY);
+    // NST: from here on the confidential compute flags of this GPU carry
+    // their catalog rows (nst/nstRows.hpp).
+    nst::bindGpuRows(inventoryObjPath, *nsmDevice, nst::RowSet::gpuCcMode);
     nsm::AsyncSetOperationHandler setconfidentialComputeHandler = std::bind(
         &NsmConfidentialCompute::patchCCMode, confidentialComputeSensor,
         std::placeholders::_1, std::placeholders::_2, std::placeholders::_3);

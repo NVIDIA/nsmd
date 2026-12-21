@@ -49,6 +49,13 @@ enum class RowSet : uint8_t
     gpuPowerCap,
     gpuPowerSmoothing,
     gpuPowerSmoothingProfile,
+    gpuMigMode,
+    gpuEccFlag,
+    gpuEgmMode,
+    gpuCcMode,
+    gpuClock,
+    gpuPowerSmoothingFlag,
+    gpuDriver,
     gpuPcieByte,
     gpuReset,
     gpuPcieLink,
@@ -89,6 +96,65 @@ inline constexpr std::array<Row, 1> gpuPowerSmoothingRows{{
 inline constexpr std::array<Row, 1> gpuPowerSmoothingProfileRows{{
     {"com.nvidia.PowerSmoothing.CurrentPowerProfile", "TMPFloorPercent",
      &tal::nst::gpu::ps_current_tmp_floor_percent, noValueUint32},
+}};
+
+/** GPU processor object, flags (on or off; a bool record is streamed as
+ *  the catalog type boolean): the MIG mode. */
+inline constexpr std::array<Row, 1> gpuMigModeRows{{
+    {"com.nvidia.MigMode", "MIGModeEnabled", &tal::nst::gpu::mig_mode_enabled},
+}};
+
+/** GPU processor object, flags: the ECC mode, its pending value and the
+ *  SRAM ECC error threshold. */
+inline constexpr std::array<Row, 3> gpuEccFlagRows{{
+    {"xyz.openbmc_project.Memory.MemoryECC", "ECCModeEnabled",
+     &tal::nst::gpu::ecc_mode_enabled},
+    {"xyz.openbmc_project.Memory.MemoryECC", "PendingECCState",
+     &tal::nst::gpu::ecc_mode_pending},
+    {"xyz.openbmc_project.Memory.MemoryECC", "isThresholdExceeded",
+     &tal::nst::gpu::sram_ecc_threshold_exceeded},
+}};
+
+/** GPU processor object, flags: the EGM mode and its pending value. */
+inline constexpr std::array<Row, 2> gpuEgmModeRows{{
+    {"com.nvidia.EgmMode", "EGMModeEnabled", &tal::nst::gpu::egm_mode_enabled},
+    {"com.nvidia.EgmMode", "PendingEGMModeState",
+     &tal::nst::gpu::egm_mode_pending},
+}};
+
+/** GPU processor object, flags: the confidential compute mode, the
+ *  developer mode and their pending values. */
+inline constexpr std::array<Row, 4> gpuCcModeRows{{
+    {"com.nvidia.CCMode", "CCModeEnabled", &tal::nst::gpu::cc_mode_enabled},
+    {"com.nvidia.CCMode", "PendingCCModeState",
+     &tal::nst::gpu::cc_mode_pending},
+    {"com.nvidia.CCMode", "CCDevModeEnabled",
+     &tal::nst::gpu::cc_dev_mode_enabled},
+    {"com.nvidia.CCMode", "PendingCCDevModeState",
+     &tal::nst::gpu::cc_dev_mode_pending},
+}};
+
+/** GPU processor object, flags: the clock speed lock. */
+inline constexpr std::array<Row, 1> gpuClockRows{{
+    {"xyz.openbmc_project.Inventory.Item.Cpu.OperatingConfig", "SpeedLocked",
+     &tal::nst::gpu::clock_speed_locked},
+}};
+
+/** GPU power smoothing object, flags: the feature switches. */
+inline constexpr std::array<Row, 3> gpuPowerSmoothingFlagRows{{
+    {"com.nvidia.PowerSmoothing.PowerSmoothing", "PowerSmoothingEnabled",
+     &tal::nst::gpu::ps_enabled},
+    {"com.nvidia.PowerSmoothing.PowerSmoothing", "ImmediateRampDownEnabled",
+     &tal::nst::gpu::ps_immediate_ramp_down_enabled},
+    {"com.nvidia.PowerSmoothing.PowerSmoothing",
+     "DelayedPowerSmoothingSupported", &tal::nst::gpu::ps_delayed_supported},
+}};
+
+/** Driver software object of a GPU, a value of the GPU: whether the driver
+ *  is loaded. nsmd publishes "off" also while the state is not known. */
+inline constexpr std::array<Row, 1> gpuDriverRows{{
+    {"xyz.openbmc_project.State.Decorator.OperationalStatus", "Functional",
+     &tal::nst::gpu::driver_functional},
 }};
 
 /** GPU processor performance object: the PCIe bytes received and
@@ -157,6 +223,20 @@ constexpr std::span<const Row> rowsOf(RowSet set)
             return gpuPowerSmoothingRows;
         case RowSet::gpuPowerSmoothingProfile:
             return gpuPowerSmoothingProfileRows;
+        case RowSet::gpuMigMode:
+            return gpuMigModeRows;
+        case RowSet::gpuEccFlag:
+            return gpuEccFlagRows;
+        case RowSet::gpuEgmMode:
+            return gpuEgmModeRows;
+        case RowSet::gpuCcMode:
+            return gpuCcModeRows;
+        case RowSet::gpuClock:
+            return gpuClockRows;
+        case RowSet::gpuPowerSmoothingFlag:
+            return gpuPowerSmoothingFlagRows;
+        case RowSet::gpuDriver:
+            return gpuDriverRows;
         case RowSet::gpuPcieByte:
             return gpuPcieByteRows;
         case RowSet::gpuReset:
