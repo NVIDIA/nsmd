@@ -171,6 +171,9 @@ void createECCMode(std::shared_ptr<NsmDevice> nsmDevice, sdbusplus::bus_t& bus,
     // NST: from here on the ECC flags of this GPU carry their catalog rows
     // (nst/nstRows.hpp).
     nst::bindGpuRows(inventoryObjPath, *nsmDevice, nst::RowSet::gpuEccFlag);
+    // NST: from here on the SRAM ECC error counts of this GPU carry their
+    // catalog rows (nst/nstRows.hpp).
+    nst::bindGpuRows(inventoryObjPath, *nsmDevice, nst::RowSet::gpuSramEcc);
 
     AsyncOperationManager::getInstance()
         ->getDispatcher(inventoryObjPath)

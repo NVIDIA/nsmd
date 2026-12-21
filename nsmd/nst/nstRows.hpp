@@ -59,6 +59,9 @@ enum class RowSet : uint8_t
     gpuPcieByte,
     gpuReset,
     gpuPcieLink,
+    gpuSramEcc,
+    gpuDramRowRemap,
+    gpuDramEcc,
 };
 
 #if defined(ENABLE_NST) && defined(NVIDIA_SHMEM)
@@ -71,6 +74,8 @@ using Row = nsm_shmem_utils::NstRow;
  *  a record holds. */
 inline constexpr double noValueUint32 =
     static_cast<double>(std::numeric_limits<uint32_t>::max());
+inline constexpr double noValueInt64 =
+    static_cast<double>(std::numeric_limits<int64_t>::max());
 
 /** GPU power cap object (Redfish PowerLimitWatts): the limits last
  *  requested, watts, NaN when none. The enforced limit is named in
@@ -198,6 +203,38 @@ inline constexpr std::array<Row, 2> gpuPcieLinkRows{{
      &tal::nst::gpu::pcie_max_lanes},
 }};
 
+/** GPU processor object: the SRAM ECC error counts, which hold the largest
+ *  64-bit number until they are read. */
+inline constexpr std::array<Row, 2> gpuSramEccRows{{
+    {"xyz.openbmc_project.Memory.MemoryECC", "ceCount",
+     &tal::nst::gpu::sram_ecc_correctable_count, noValueInt64},
+    {"xyz.openbmc_project.Memory.MemoryECC", "ueCount",
+     &tal::nst::gpu::sram_ecc_uncorrectable_count, noValueInt64},
+}};
+
+/** Memory (DRAM) object of a GPU. Its values are values of the GPU: the
+ *  tables are bound to the DRAM object with the GPU as the device, without
+ *  an identity suffix. Each value holds the largest number of its type
+ *  until it is read.
+ *
+ *  The row remapping counts. The five
+ *  remapping availability bank counts have no row: they are numbers of
+ *  banks, not counts of events, and the catalog has no type for them. */
+inline constexpr std::array<Row, 2> gpuDramRowRemapRows{{
+    {"com.nvidia.MemoryRowRemapping", "ceRowRemappingCount",
+     &tal::nst::gpu::dram_row_remap_correctable_count, noValueUint32},
+    {"com.nvidia.MemoryRowRemapping", "ueRowRemappingCount",
+     &tal::nst::gpu::dram_row_remap_uncorrectable_count, noValueUint32},
+}};
+
+/** Memory (DRAM) object of a GPU: the ECC error counts. */
+inline constexpr std::array<Row, 2> gpuDramEccRows{{
+    {"xyz.openbmc_project.Memory.MemoryECC", "ceCount",
+     &tal::nst::gpu::dram_ecc_correctable_count, noValueInt64},
+    {"xyz.openbmc_project.Memory.MemoryECC", "ueCount",
+     &tal::nst::gpu::dram_ecc_uncorrectable_count, noValueInt64},
+}};
+
 /** Bind a table of GPU rows to an object of a device; no-op for a device
  *  that is not a GPU. identitySuffix names a part of the GPU that is a
  *  device of its own in the stream (a port): "_" and the port name. */
@@ -243,6 +280,12 @@ constexpr std::span<const Row> rowsOf(RowSet set)
             return gpuResetRows;
         case RowSet::gpuPcieLink:
             return gpuPcieLinkRows;
+        case RowSet::gpuSramEcc:
+            return gpuSramEccRows;
+        case RowSet::gpuDramRowRemap:
+            return gpuDramRowRemapRows;
+        case RowSet::gpuDramEcc:
+            return gpuDramEccRows;
     }
     return {};
 }

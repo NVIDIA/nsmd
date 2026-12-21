@@ -19,6 +19,7 @@
 #ifdef ENABLE_NST
 #include "nst/nstDefinitions.hpp"
 #endif
+#include "nst/nstRows.hpp"
 
 #include <phosphor-logging/lg2.hpp>
 #include <xyz/openbmc_project/Inventory/Decorator/LocationContext/server.hpp>
@@ -875,6 +876,11 @@ void createMemoryRowRemapping(std::shared_ptr<NsmDevice> nsmDevice,
     nsmDevice->addSensor(sensorRowRemapState, priority);
     nsmDevice->addSensor(sensorRowRemappingCounts, priority);
     nsmDevice->addSensor(remappingAvailabilitySensor, priority);
+    // NST: the values of the memory object of a GPU are values of the GPU.
+    // From here on the row remapping counts of the memory of this GPU carry
+    // their catalog rows (nst/nstRows.hpp) and the identity of the GPU.
+    nst::bindGpuRows(inventoryObjPath, *nsmDevice,
+                     nst::RowSet::gpuDramRowRemap);
 }
 
 void createMemoryECCMode(std::shared_ptr<NsmDevice> nsmDevice,
@@ -889,6 +895,9 @@ void createMemoryECCMode(std::shared_ptr<NsmDevice> nsmDevice,
         name, type, eccModeIntf, inventoryObjPath);
 
     nsmDevice->addSensor(sensor, priority);
+    // NST: from here on the ECC error counts of the memory of this GPU
+    // carry their catalog rows (nst/nstRows.hpp).
+    nst::bindGpuRows(inventoryObjPath, *nsmDevice, nst::RowSet::gpuDramEcc);
 }
 
 void createMemoryMemCapacityUtil(std::shared_ptr<NsmDevice> nsmDevice,

@@ -5771,6 +5771,109 @@ TEST(NstRows, FlagRecordsTakeTheirRows)
     batch.clear();
     SharedMemoryManager::nstBindings.clear();
 }
+
+// The memory (DRAM) object of a GPU carries values of the GPU: its tables
+// are bound without an identity suffix. A value that holds the largest
+// number of its type has not been read and carries no row.
+TEST(NstRows, MemoryRecordsOfAGpuTakeTheirRows)
+{
+    const std::string remap = "com.nvidia.MemoryRowRemapping";
+    const std::string ecc = "xyz.openbmc_project.Memory.MemoryECC";
+    const std::string path = "/xyz/openbmc_project/test/nst_dram";
+    auto gpuPtr = discoveredDevice(NSM_DEV_ID_GPU);
+    auto& batch = SharedMemoryManager::telemetryData;
+    std::vector<uint8_t> raw;
+    SharedMemoryManager::nstBindings.clear();
+    nst::bindGpuRows(path, *gpuPtr, nst::gpuDramRowRemapRows);
+    nst::bindGpuRows(path, *gpuPtr, nst::gpuDramEccRows);
+
+    batch.clear();
+    SharedMemoryManager::cacheTALData(path, remap, "ceRowRemappingCount", raw,
+                                      uint32_t{2});
+    SharedMemoryManager::cacheTALData(path, remap, "ueRowRemappingCount", raw,
+                                      uint32_t{0});
+    SharedMemoryManager::cacheTALData(path, ecc, "ceCount", raw, int64_t{7});
+    SharedMemoryManager::cacheTALData(path, ecc, "ueCount", raw, int64_t{1});
+    ASSERT_EQ(batch.size(), 4u);
+    EXPECT_EQ(batch[0].definition,
+              &tal::nst::gpu::dram_row_remap_correctable_count);
+    EXPECT_EQ(batch[0].identity, "GPU_0");
+    // Zero is a count: it carries the row too.
+    EXPECT_EQ(batch[1].definition,
+              &tal::nst::gpu::dram_row_remap_uncorrectable_count);
+    EXPECT_EQ(batch[2].definition, &tal::nst::gpu::dram_ecc_correctable_count);
+    EXPECT_EQ(std::get<int64_t>(batch[2].value), 7);
+    EXPECT_EQ(batch[3].definition,
+              &tal::nst::gpu::dram_ecc_uncorrectable_count);
+    EXPECT_EQ(batch[3].identity, "GPU_0");
+
+    batch.clear();
+    SharedMemoryManager::cacheTALData(path, remap, "ceRowRemappingCount", raw,
+                                      std::numeric_limits<uint32_t>::max(), "",
+                                      1);
+    SharedMemoryManager::cacheTALData(
+        path, ecc, "ueCount", raw, std::numeric_limits<int64_t>::max(), "", 1);
+    // The remapping availability bank counts are not catalog rows.
+    SharedMemoryManager::cacheTALData(
+        path, remap, "MaxRemappingAvailablityBankCount", raw, uint16_t{11520});
+    ASSERT_EQ(batch.size(), 3u);
+    for (const auto& record : batch)
+    {
+        EXPECT_EQ(record.definition, nullptr);
+        EXPECT_TRUE(record.identity.empty());
+    }
+    batch.clear();
+    SharedMemoryManager::nstBindings.clear();
+}
+
+// The SRAM ECC error counts are records of the processor object.
+TEST(nsmEccErrorCounts, CountsAreNstRowsOfTheBoundGpu)
+{
+    auto eccIntf = std::make_shared<EccModeIntf>(bus, inventoryObjPath.c_str());
+    nsm::NsmEccErrorCounts sensor(sensorName, sensorType, eccIntf,
+                                  inventoryObjPath);
+    auto gpuPtr = discoveredDevice(NSM_DEV_ID_GPU);
+    auto& batch = SharedMemoryManager::telemetryData;
+    std::vector<uint8_t> raw;
+    SharedMemoryManager::nstBindings.clear();
+    nst::bindGpuRows(inventoryObjPath, *gpuPtr, nst::gpuSramEccRows);
+
+    struct nsm_ECC_error_counts errorCounts{};
+    errorCounts.sram_corrected = 12;
+    errorCounts.sram_uncorrected_secded = 3;
+    errorCounts.sram_uncorrected_parity = 4;
+    batch.clear();
+    sensor.updateReading(errorCounts);
+    const auto* corrected = recordOf("ceCount");
+    ASSERT_NE(corrected, nullptr);
+    EXPECT_EQ(std::get<int64_t>(corrected->value), 12);
+    EXPECT_EQ(corrected->definition,
+              &tal::nst::gpu::sram_ecc_correctable_count);
+    EXPECT_EQ(corrected->identity, "GPU_0");
+    const auto* uncorrected = recordOf("ueCount");
+    ASSERT_NE(uncorrected, nullptr);
+    EXPECT_EQ(std::get<int64_t>(uncorrected->value), 7);
+    EXPECT_EQ(uncorrected->definition,
+              &tal::nst::gpu::sram_ecc_uncorrectable_count);
+
+    // Not read: the marker carries no row.
+    batch.clear();
+    sensor.publishTelemetryUnavailable();
+    corrected = recordOf("ceCount");
+    ASSERT_NE(corrected, nullptr);
+    EXPECT_EQ(corrected->definition, nullptr);
+
+    // ceCount of the PCIe interface of the same object is not the row of
+    // the SRAM.
+    batch.clear();
+    SharedMemoryManager::cacheTALData(inventoryObjPath,
+                                      "xyz.openbmc_project.PCIe.PCIeECC",
+                                      "ceCount", raw, 5.0);
+    ASSERT_EQ(batch.size(), 1u);
+    EXPECT_NE(batch[0].definition, &tal::nst::gpu::sram_ecc_correctable_count);
+    batch.clear();
+    SharedMemoryManager::nstBindings.clear();
+}
 #endif
 
 // ============================================================================
