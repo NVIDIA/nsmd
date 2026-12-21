@@ -5918,6 +5918,53 @@ TEST(NsmAccumGpuUtilTime, DurationsCarryTheirRowsOnTheOneRecord)
     SharedMemoryManager::nstBindings.clear();
 }
 
+TEST(nsmPowerSmoothing, SettingsAreNstRowsOfTheBoundGpu)
+{
+    auto featIntf = std::make_shared<OemPowerSmoothingFeatIntf>(
+        bus, inventoryObjPath, nullptr);
+    NsmPowerSmoothing controlSensor(sensorName, sensorType, inventoryObjPath,
+                                    featIntf, nullptr);
+    auto gpuPtr = discoveredDevice(NSM_DEV_ID_GPU);
+    auto& batch = SharedMemoryManager::telemetryData;
+    SharedMemoryManager::nstBindings.clear();
+    nst::bindGpuRows(inventoryObjPath, *gpuPtr,
+                     nst::gpuPowerSmoothingSettingRows);
+
+    struct nsm_pwr_smoothing_featureinfo_data feat{};
+    feat.currentTmpSetting = 5000;      // 5 W
+    feat.currentTmpFloorSetting = 3000; // 3 W
+    batch.clear();
+    controlSensor.updateReading(&feat);
+    const auto* setting = recordOf("CurrentTempSetting");
+    ASSERT_NE(setting, nullptr);
+    EXPECT_DOUBLE_EQ(std::get<double>(setting->value), 5.0);
+    EXPECT_EQ(setting->definition, &tal::nst::gpu::ps_current_tmp_setting);
+    EXPECT_EQ(setting->identity, "GPU_0");
+    const auto* tmpFloor = recordOf("CurrentTempFloorSetting");
+    ASSERT_NE(tmpFloor, nullptr);
+    EXPECT_DOUBLE_EQ(std::get<double>(tmpFloor->value), 3.0);
+    EXPECT_EQ(tmpFloor->definition,
+              &tal::nst::gpu::ps_current_tmp_floor_setting);
+    // A power smoothing record without a row in the table stays plain.
+    const auto* multiplier = recordOf("FloorWindowMultiplier");
+    ASSERT_NE(multiplier, nullptr);
+    EXPECT_EQ(multiplier->definition, nullptr);
+
+    // The invalid marker is not a value in watts: no row.
+    feat.currentTmpSetting = INVALID_POWER_LIMIT;
+    feat.currentTmpFloorSetting = INVALID_POWER_LIMIT;
+    batch.clear();
+    controlSensor.updateReading(&feat);
+    setting = recordOf("CurrentTempSetting");
+    ASSERT_NE(setting, nullptr);
+    EXPECT_EQ(setting->definition, nullptr);
+    tmpFloor = recordOf("CurrentTempFloorSetting");
+    ASSERT_NE(tmpFloor, nullptr);
+    EXPECT_EQ(tmpFloor->definition, nullptr);
+    batch.clear();
+    SharedMemoryManager::nstBindings.clear();
+}
+
 // An NVLink port of a GPU is a device of its own in the stream: its table
 // is bound to the port object with the port name as the identity suffix.
 TEST(NstRows, NvlinkPortsAreDevicesOfTheirOwn)

@@ -40,6 +40,10 @@ NsmPeakPower::NsmPeakPower(sdbusplus::bus_t& bus, const std::string& name,
     NsmNumericSensor(
         name, type, sensorId,
         std::make_shared<NsmNumericSensorValueAggregate>(
+#ifdef NVIDIA_SHMEM
+            std::make_unique<NsmNumericSensorShmemPeakValue>(
+                "/xyz/openbmc_project/sensors/power/"s + name),
+#endif
             std::make_unique<NsmNumericSensorDbusPeakValueTimestamp>(
                 bus, ("/xyz/openbmc_project/sensors/power/"s + name).c_str()))),
     averagingInterval(averagingInterval)

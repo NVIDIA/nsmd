@@ -512,6 +512,9 @@ void createPowerSmoothing(std::shared_ptr<NsmDevice> nsmDevice,
     // NST: and so do the power smoothing switches.
     nst::bindGpuRows(inventoryObjPath, *nsmDevice,
                      nst::RowSet::gpuPowerSmoothingFlag);
+    // NST: and so do the total module power setting and its floor.
+    nst::bindGpuRows(inventoryObjPath, *nsmDevice,
+                     nst::RowSet::gpuPowerSmoothingSetting);
 }
 
 void createMNNVLTopology(std::shared_ptr<NsmDevice> nsmDevice,

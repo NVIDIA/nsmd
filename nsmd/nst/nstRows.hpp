@@ -55,6 +55,7 @@ enum class RowSet : uint8_t
     gpuCcMode,
     gpuClock,
     gpuPowerSmoothingFlag,
+    gpuPowerSmoothingSetting,
     gpuDriver,
     gpuPcieByte,
     gpuReset,
@@ -72,6 +73,9 @@ enum class RowSet : uint8_t
 using Row = nsm_shmem_utils::NstRow;
 /** One bound row to switch on or off (enableRows). */
 using RowEnable = nsm_shmem_utils::NstRowEnable;
+
+/** The marker nsmd publishes for an invalid 32-bit power value. */
+inline constexpr double invalidPowerLimit = 4294967295.0;
 
 /** The markers nsmd publishes for a value it has not read, or that the
  *  device reports as invalid: the largest number of the type of the
@@ -106,6 +110,15 @@ inline constexpr std::array<Row, 1> gpuPowerSmoothingRows{{
 inline constexpr std::array<Row, 1> gpuPowerSmoothingProfileRows{{
     {"com.nvidia.PowerSmoothing.CurrentPowerProfile", "TMPFloorPercent",
      &tal::nst::gpu::ps_current_tmp_floor_percent, noValueUint32},
+}};
+
+/** GPU power smoothing object: the total module power setting and its
+ *  floor, watts. */
+inline constexpr std::array<Row, 2> gpuPowerSmoothingSettingRows{{
+    {"com.nvidia.PowerSmoothing.PowerSmoothing", "CurrentTempSetting",
+     &tal::nst::gpu::ps_current_tmp_setting, invalidPowerLimit},
+    {"com.nvidia.PowerSmoothing.PowerSmoothing", "CurrentTempFloorSetting",
+     &tal::nst::gpu::ps_current_tmp_floor_setting, invalidPowerLimit},
 }};
 
 /** GPU processor object, flags (on or off; a bool record is streamed as
@@ -394,6 +407,8 @@ constexpr std::span<const Row> rowsOf(RowSet set)
             return gpuClockRows;
         case RowSet::gpuPowerSmoothingFlag:
             return gpuPowerSmoothingFlagRows;
+        case RowSet::gpuPowerSmoothingSetting:
+            return gpuPowerSmoothingSettingRows;
         case RowSet::gpuDriver:
             return gpuDriverRows;
         case RowSet::gpuPcieByte:

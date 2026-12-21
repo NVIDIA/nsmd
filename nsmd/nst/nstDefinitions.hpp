@@ -163,6 +163,7 @@ inline const tal::nst::Definition* definitionFor(const NumericSensorInfo& info,
     const bool power = info.type == "NSM_Power";
     const bool energy = info.type == "NSM_Energy";
     const bool voltage = info.type == "NSM_Voltage";
+    const bool peakPower = info.type == "NSM_Power_PeakValue";
 
     if (deviceType == NSM_DEV_ID_GPU)
     {
@@ -181,6 +182,10 @@ inline const tal::nst::Definition* definitionFor(const NumericSensorInfo& info,
         if (power && info.sensorId == 1)
         {
             return &tal::nst::gpu::dram_power;
+        }
+        if (peakPower && info.sensorId == 0)
+        {
+            return &tal::nst::gpu::peak_power;
         }
         if (energy && info.sensorId == 0)
         {

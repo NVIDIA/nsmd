@@ -207,6 +207,8 @@ rule table), 6 to 9 (knobs), 10 (detail), 11 (read-out).
 | GPU: a flag record (bool) takes its bound row, on or off; the driver flag is a record of the driver software object and a value of the GPU | `NstRows.FlagRecordsTakeTheirRows` |
 | GPU: the row remapping and ECC error counts of the memory object and the SRAM ECC error counts take their bound rows; the largest number of the type (not read) and the bank counts carry none | `NstRows.MemoryRecordsOfAGpuTakeTheirRows`, `nsmEccErrorCounts.CountsAreNstRowsOfTheBoundGpu` |
 | GPU: each accumulated utilization time is one record, in nanoseconds as on D-Bus, with its row; no second record | `NsmAccumGpuUtilTime.DurationsCarryTheirRowsOnTheOneRecord` |
+| GPU: NSM_Power_PeakValue id 0 maps to peak_power; the peak value is handed over only with a row and a reading | `NstDefinitionsTest.GpuPeakPowerRow`, `NstDefinitionsTest.PeakValueIsFedOnlyWithARowAndAReading` |
+| GPU: the total module power setting of power smoothing and its floor take their bound rows; the invalid marker carries none | `nsmPowerSmoothing.SettingsAreNstRowsOfTheBoundGpu` |
 | NVLink port: each port object is a device of its own (`GPU_0_NVLink_7`); the counters, the VL15 bytes and the error flags take their rows; a counter the port does not mark as supported carries none | `NstRows.NvlinkPortsAreDevicesOfTheirOwn`, `NsmPortBranch2Test.PortMetrics_NstRowsFollowTheSupportedMask` |
 | PCIe port: its error counts are records of the processor object and carry the identity of the port (`GPU_0_PCIe_0`); the lanes and the SRAM counts of the same object stay values of the GPU | `NstRows.PciePortSharesTheProcessorObject` |
 | `NsmPowerCap` without a device (default) feeds records with no NST facts, as before | existing `nsmProcessor/test/*` constructing `NsmPowerCap` with the old six arguments |
@@ -335,6 +337,7 @@ name (stopgap, see Known gaps):
 | SMA | NSM_Temp | 16 | `processor_module::external_sma_temperature` |
 | SMA | NSM_Temp | 18 | `processor_module::gpu_vr_temperature` |
 | GPU | NSM_Voltage | 0 | `gpu::voltage` |
+| GPU | NSM_Power_PeakValue | 0 | `gpu::peak_power` |
 | GPU SMA (device role 1) | NSM_Temp | 168 | `gpu_sma::hscc_temperature` |
 | GPU SMA | NSM_Temp | 192 | `gpu_sma::hsc_temperature` |
 | GPU SMA | NSM_Power | 128 | `gpu_sma::hsc_power` |
@@ -397,6 +400,7 @@ read-out shows no period for these values and the catalog period stands.
 | `gpuSramEccRows` | processor | `gpu::sram_ecc_correctable_count`, `gpu::sram_ecc_uncorrectable_count` |
 | `gpuDramRowRemapRows`, `gpuDramEccRows` | memory (DRAM) | the two `gpu::dram_row_remap_*` and the two `gpu::dram_ecc_*` counts |
 | `gpuUtilizationDurationRows` | processor | `gpu::accumulated_gpu_context_util_duration`, `gpu::accumulated_sm_util_duration`; the records stay in nanoseconds and nvidia-tal converts them to the seconds of the rows (its `common/dbus_units.json`) |
+| `gpuPowerSmoothingSettingRows` | processor | `gpu::ps_current_tmp_setting`, `gpu::ps_current_tmp_floor_setting` |
 | `nvlinkPortRows` | each NVLink port | the 31 rows of the schema `nvlink_port`, identity suffix `_` and the port name (`GPU_0_NVLink_7`); the rows of the counters follow the supported mask of each response (`enableNstRows`) |
 | `pciePortRows` | processor | the 9 rows of the schema `pcie_port`, identity suffix `_PCIe_0`: nsmd keys the error counts of the port on the processor object |
 
@@ -410,6 +414,12 @@ marker has no row).
 
 All of them are read in the round-robin group; nothing changes in how
 often a value is read.
+
+Three values had no record before and get one, which shared memory gets
+too: the peak power (`NsmNumericSensorShmemPeakValue`, key `PeakValue` on
+the sensor object, cached only with a row and a reading) and the two power
+smoothing settings above (added to the records `NsmPowerSmoothing` hands
+over).
 
 GPU power limits are not numeric sensors. The streamed rows are the GPU
 **base** power limit, the control behind Redfish

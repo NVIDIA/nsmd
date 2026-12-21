@@ -246,11 +246,11 @@ if nst_opt.allowed()
             nst_missing = 'the installed nvidia-tal is older than catalog revision 2026.12.21b: it does not convert a D-Bus property to the unit of its catalog row (tal::nst::DbusUnit), which the GPU clock frequencies need'
         elif not cpp.compiles(
             '''#include <nst/definitions.hpp>
-            const tal::nst::Definition* probe = &tal::nst::pcie_port::unsupported_request_count;''',
-            name: 'nvidia-tal catalog has the rows of revision 2026.12.22e',
+            const tal::nst::Definition* probe = &tal::nst::gpu::peak_power;''',
+            name: 'nvidia-tal catalog has the rows of revision 2026.12.22f',
             dependencies: nvidia_tal_nst,
         )
-            nst_missing = 'the catalog of the installed nvidia-tal is older than revision 2026.12.22e: it lacks the PCIe port rows nsmd names (tal::nst::pcie_port::unsupported_request_count)'
+            nst_missing = 'the catalog of the installed nvidia-tal is older than revision 2026.12.22f: it lacks the GPU peak power row nsmd names (tal::nst::gpu::peak_power)'
         endif
     endif
     if nst_missing == '' and phosphor_dbus_interfaces.type_name() != 'internal'

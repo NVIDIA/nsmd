@@ -18,8 +18,13 @@
 using namespace ::testing;
 
 #include "nst/nstDefinitions.hpp"
+#ifdef NVIDIA_SHMEM
+#include "nsmCommon/sharedMemCommon.hpp"
+#endif
 
 #include <nst/definitions.hpp>
+
+#include <limits>
 
 using namespace nsm;
 
@@ -71,6 +76,17 @@ TEST_F(NstDefinitionsTest, GpuRowsByTypeAndId)
     EXPECT_EQ(
         nst::definitionFor(sensor("GPU_0_Voltage_0", "NSM_Voltage", 0), gpu),
         &tal::nst::gpu::voltage);
+}
+
+TEST_F(NstDefinitionsTest, GpuPeakPowerRow)
+{
+    // The peak value sensor of a power sensor has its own type.
+    EXPECT_EQ(nst::definitionFor(
+                  sensor("GPU_0_Power_0", "NSM_Power_PeakValue", 0), gpu),
+              &tal::nst::gpu::peak_power);
+    EXPECT_EQ(nst::definitionFor(
+                  sensor("GPU_0_Power_1", "NSM_Power_PeakValue", 1), gpu),
+              nullptr);
 }
 
 TEST_F(NstDefinitionsTest, GpuSensorsOutsideTheRuleAreNotStreamed)
@@ -318,6 +334,39 @@ TEST_F(NstDefinitionsTest, BayCSmaIsKnownByItsOwnRole)
         nst::definitionFor(sensor("Bay_C_SMA_0_Temp_0", "NSM_Temp", 16), bayC),
         nullptr);
 }
+
+#ifdef NVIDIA_SHMEM
+TEST_F(NstDefinitionsTest, PeakValueIsFedOnlyWithARowAndAReading)
+{
+    const std::string objPath = "/xyz/openbmc_project/sensors/power/GPU_0_Pk";
+    auto& batch = nsm_shmem_utils::SharedMemoryManager::telemetryData;
+    batch.clear();
+    MockNsmDevice discovered{NSM_DEV_ID_GPU, 0, "MCTP_UUID",
+                             "11111111-1111-1111-1111-111111111111", 0};
+
+    // No row: nothing is handed to nvidia-tal.
+    NsmNumericSensorShmemPeakValue plain{objPath};
+    plain.updateReading(410.5);
+    EXPECT_TRUE(batch.empty());
+
+    NsmNumericSensorShmemPeakValue peak{objPath};
+    peak.setNstFacts(&tal::nst::gpu::peak_power, &discovered);
+    // Not a reading.
+    peak.updateReading(std::numeric_limits<double>::quiet_NaN());
+    EXPECT_TRUE(batch.empty());
+
+    peak.updateReading(410.5);
+    ASSERT_EQ(batch.size(), 1u);
+    EXPECT_EQ(batch[0].devicePath, objPath);
+    EXPECT_EQ(batch[0].interface, std::string(PeakValueIntf::interface));
+    EXPECT_EQ(batch[0].propName, "PeakValue");
+    EXPECT_EQ(std::get<double>(batch[0].value), 410.5);
+    EXPECT_EQ(batch[0].rc, 0);
+    EXPECT_EQ(batch[0].definition, &tal::nst::gpu::peak_power);
+    EXPECT_EQ(batch[0].identity, "GPU_0");
+    batch.clear();
+}
+#endif
 
 TEST_F(NstDefinitionsTest, OtherDeviceTypesAreNotStreamed)
 {

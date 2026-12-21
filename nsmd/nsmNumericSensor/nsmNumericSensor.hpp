@@ -386,6 +386,31 @@ class NsmNumericSensorShmem : public NsmNumericSensorValue
     uint32_t periodMs = 0;
 };
 
+/** @class NsmNumericSensorShmemPeakValue
+ *
+ *  Hands the peak value of a numeric sensor to nvidia-tal, for NST only:
+ *  a record is cached when the sensor has a catalog row and the value is a
+ *  reading. The record is keyed on the PeakValue property of the sensor
+ *  object. Without a row nothing is cached.
+ */
+class NsmNumericSensorShmemPeakValue : public NsmNumericSensorValue
+{
+  public:
+    explicit NsmNumericSensorShmemPeakValue(const std::string& objPath);
+    void updateReading(double value, uint64_t timestamp = 0) final;
+    void setNstFacts(const tal::nst::Definition* definition,
+                     const NsmDevice* device) final
+    {
+        this->definition = definition;
+        this->device = device;
+    }
+
+  private:
+    const std::string objPath;
+    const tal::nst::Definition* definition = nullptr;
+    const NsmDevice* device = nullptr;
+};
+
 /** @class NsmNumericSensorCompositeChildValue
  *
  *  Class for composite value observers of Numeric sensor reading and timestamp.

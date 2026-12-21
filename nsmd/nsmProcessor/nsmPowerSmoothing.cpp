@@ -52,6 +52,10 @@ void NsmPowerSmoothing::updateMetricOnSharedMemory()
             {"DelayedPowerSmoothingSupported",
              pwrSmoothingIntf
                  ->PowerSmoothingIntf::delayedPowerSmoothingSupported()},
+            {"CurrentTempSetting",
+             pwrSmoothingIntf->PowerSmoothingIntf::currentTempSetting()},
+            {"CurrentTempFloorSetting",
+             pwrSmoothingIntf->PowerSmoothingIntf::currentTempFloorSetting()},
             {"FloorWindowMultiplier",
              pwrSmoothingIntf->PowerSmoothingIntf::floorWindowMultiplier()},
             {"MinPrimaryFloorActivationOffset",

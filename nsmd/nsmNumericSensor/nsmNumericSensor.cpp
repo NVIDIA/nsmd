@@ -371,6 +371,26 @@ void NsmNumericSensorShmem::updateReading(double value, uint64_t /*timestamp*/)
         association, rc, definition,
         device ? device->nstIdentity() : std::string_view{}, periodMs);
 }
+
+NsmNumericSensorShmemPeakValue::NsmNumericSensorShmemPeakValue(
+    const std::string& objPath) : objPath(objPath)
+{}
+
+void NsmNumericSensorShmemPeakValue::updateReading(double value,
+                                                   uint64_t /*timestamp*/)
+{
+    // The peak value is handed over for NST only: without a catalog row, or
+    // without a reading, no record is cached.
+    if (!definition || !device || std::isnan(value))
+    {
+        return;
+    }
+    nv::sensor_aggregation::DbusVariantType valueVariant{value};
+    std::vector<uint8_t> smbusData = {};
+    nsm_shmem_utils::SharedMemoryManager::cacheTALData(
+        objPath, PeakValueIntf::interface, "PeakValue", smbusData, valueVariant,
+        "", 0, definition, device->nstIdentity());
+}
 #endif
 
 NsmNumericSensorCompositeChildValue::NsmNumericSensorCompositeChildValue(
