@@ -48,6 +48,17 @@ struct NstRow
     std::string_view property;
     const tal::nst::Definition* definition;
     double invalid = std::numeric_limits<double>::quiet_NaN();
+    // Runtime state of a bound row (enableNstRows): false while the device
+    // does not report the value, then its records carry no row.
+    bool enabled = true;
+};
+
+/** One bound row to switch on or off, see enableNstRows. */
+struct NstRowEnable
+{
+    std::string_view interface;
+    std::string_view property;
+    bool enabled;
 };
 
 class SharedMemoryManager
@@ -115,6 +126,21 @@ class SharedMemoryManager
                             const nsm::NsmDevice* device,
                             std::span<const NstRow> rows,
                             std::string_view identitySuffix = {});
+
+    /**
+     * @brief Switch bound NST rows of one object on or off
+     *
+     * For values a device may or may not report (a supported mask in the
+     * response): a row that is off is not attached, so the value nsmd
+     * publishes for a value the device does not report is not streamed.
+     * D-Bus and shared memory are not affected. A row is on until it is
+     * switched off; a row that is not bound is ignored.
+     *
+     * @param objPath object path the rows are bound to
+     * @param rows interface, property and the new state of each row
+     */
+    static void enableNstRows(const std::string& objPath,
+                              std::span<const NstRowEnable> rows);
 
     /*
      * @brief update telemtry on shmem/smbus

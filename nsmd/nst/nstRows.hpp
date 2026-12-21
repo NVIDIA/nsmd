@@ -38,7 +38,7 @@
  *
  * A call site needs no build switch and names a table by RowSet: in a
  * build without NST or without shared memory (ENABLE_NST, NVIDIA_SHMEM)
- * the tables do not exist and bindGpuRows does nothing.
+ * the tables do not exist and bindGpuRows and enableRows do nothing.
  */
 namespace nsm::nst
 {
@@ -63,11 +63,14 @@ enum class RowSet : uint8_t
     gpuSramEcc,
     gpuDramRowRemap,
     gpuDramEcc,
+    nvlinkPort,
 };
 
 #if defined(ENABLE_NST) && defined(NVIDIA_SHMEM)
 
 using Row = nsm_shmem_utils::NstRow;
+/** One bound row to switch on or off (enableRows). */
+using RowEnable = nsm_shmem_utils::NstRowEnable;
 
 /** The markers nsmd publishes for a value it has not read, or that the
  *  device reports as invalid: the largest number of the type of the
@@ -249,6 +252,83 @@ inline constexpr std::array<Row, 2> gpuDramEccRows{{
      &tal::nst::gpu::dram_ecc_uncorrectable_count, noValueInt64},
 }};
 
+/** NVLink port of a GPU, a device of its own in the stream (schema
+ *  nvlink_port, identity: the GPU's and "_" and the port name): the
+ *  link-down and recovery counts, the bytes received and transmitted, the
+ *  lanes in use and the packet and error counters. Bound per port object
+ *  in createNVLinkFeature. RXWidth is a copy of TXWidth in nsmd and has no
+ *  row. The rows of the counters follow the supported mask of each
+ *  response (NsmPortMetrics): a counter the port does not report carries
+ *  no row. Without a row: TXWait (a 64-bit count of ticks, the catalog has
+ *  no type for it), and RXNoProtocolBytes and TXNoProtocolBytes (nsmd
+ *  writes the data rate of the port to both). */
+inline constexpr std::array<Row, 31> nvlinkPortRows{{
+    {"xyz.openbmc_project.Metrics.IBPort", "LinkDownCount",
+     &tal::nst::nvlink_port::link_down_count},
+    {"xyz.openbmc_project.Metrics.IBPort", "LinkErrorRecoveryCounter",
+     &tal::nst::nvlink_port::link_error_recovery_count},
+    {"xyz.openbmc_project.Metrics.IBPort", "UnintentionalLinkDownCount",
+     &tal::nst::nvlink_port::unintentional_link_down_count},
+    {"xyz.openbmc_project.Metrics.IBPort", "IntentionalLinkDownCount",
+     &tal::nst::nvlink_port::intentional_link_down_count},
+    {"xyz.openbmc_project.Metrics.PortMetricsOem2", "RXBytes",
+     &tal::nst::nvlink_port::rx_bytes},
+    {"xyz.openbmc_project.Metrics.PortMetricsOem2", "TXBytes",
+     &tal::nst::nvlink_port::tx_bytes},
+    {"xyz.openbmc_project.Metrics.PortMetricsOem3", "TXWidth",
+     &tal::nst::nvlink_port::lanes_in_use},
+    // packet and error counters, 64-bit on the device
+    {"xyz.openbmc_project.Metrics.IBPort", "EffectiveError",
+     &tal::nst::nvlink_port::effective_error},
+    {"xyz.openbmc_project.Metrics.IBPort", "IBG2RXPkts",
+     &tal::nst::nvlink_port::ibg2_rx_packets},
+    {"xyz.openbmc_project.Metrics.IBPort", "IBG2TXPkts",
+     &tal::nst::nvlink_port::ibg2_tx_packets},
+    {"xyz.openbmc_project.Metrics.IBPort", "MalformedPkts",
+     &tal::nst::nvlink_port::malformed_packets},
+    {"xyz.openbmc_project.Metrics.IBPort", "MTUDiscard",
+     &tal::nst::nvlink_port::mtu_discard},
+    {"xyz.openbmc_project.Metrics.IBPort", "QP1DroppedPkts",
+     &tal::nst::nvlink_port::qp1_dropped_packets},
+    {"xyz.openbmc_project.Metrics.IBPort", "RXErrors",
+     &tal::nst::nvlink_port::rx_errors},
+    {"xyz.openbmc_project.Metrics.PortPacketCounters", "RXMulticastPkts",
+     &tal::nst::nvlink_port::rx_multicast_packets},
+    {"xyz.openbmc_project.Metrics.IBPort", "RXPkts",
+     &tal::nst::nvlink_port::rx_packets},
+    {"xyz.openbmc_project.Metrics.IBPort", "RXRemotePhysicalErrorPkts",
+     &tal::nst::nvlink_port::rx_remote_physical_error_packets},
+    {"xyz.openbmc_project.Metrics.IBPort", "RXSwitchRelayErrorPkts",
+     &tal::nst::nvlink_port::rx_switch_relay_error_packets},
+    {"xyz.openbmc_project.Metrics.PortPacketCounters", "RXUnicastPkts",
+     &tal::nst::nvlink_port::rx_unicast_packets},
+    {"xyz.openbmc_project.Metrics.IBPort", "SymbolErrors",
+     &tal::nst::nvlink_port::symbol_errors},
+    {"xyz.openbmc_project.Metrics.IBPort", "TotalRawError",
+     &tal::nst::nvlink_port::total_raw_error},
+    {"xyz.openbmc_project.Metrics.PortPacketCounters", "TXBroadcastPkts",
+     &tal::nst::nvlink_port::tx_broadcast_packets},
+    {"xyz.openbmc_project.Metrics.IBPort", "TXDiscardPkts",
+     &tal::nst::nvlink_port::tx_discard_packets},
+    {"xyz.openbmc_project.Metrics.PortPacketCounters", "TXMulticastPkts",
+     &tal::nst::nvlink_port::tx_multicast_packets},
+    {"xyz.openbmc_project.Metrics.IBPort", "TXPkts",
+     &tal::nst::nvlink_port::tx_packets},
+    {"xyz.openbmc_project.Metrics.PortPacketCounters", "TXUnicastPkts",
+     &tal::nst::nvlink_port::tx_unicast_packets},
+    {"xyz.openbmc_project.Metrics.IBPort", "VL15DroppedPkts",
+     &tal::nst::nvlink_port::vl15_dropped_packets},
+    {"xyz.openbmc_project.Metrics.IBPort", "VL15TXPkts",
+     &tal::nst::nvlink_port::vl15_tx_packets},
+    {"xyz.openbmc_project.Metrics.IBPort", "VL15TXData",
+     &tal::nst::nvlink_port::vl15_tx_bytes},
+    // flags
+    {"xyz.openbmc_project.Metrics.PortMetricsOem3", "TrainingError",
+     &tal::nst::nvlink_port::training_error},
+    {"xyz.openbmc_project.Metrics.PortMetricsOem3", "RuntimeError",
+     &tal::nst::nvlink_port::runtime_error},
+}};
+
 /** Bind a table of GPU rows to an object of a device; no-op for a device
  *  that is not a GPU. identitySuffix names a part of the GPU that is a
  *  device of its own in the stream (a port): "_" and the port name. */
@@ -302,6 +382,8 @@ constexpr std::span<const Row> rowsOf(RowSet set)
             return gpuDramRowRemapRows;
         case RowSet::gpuDramEcc:
             return gpuDramEccRows;
+        case RowSet::nvlinkPort:
+            return nvlinkPortRows;
     }
     return {};
 }
@@ -313,11 +395,31 @@ inline void bindGpuRows(const std::string& objPath, NsmDevice& device,
     bindGpuRows(objPath, device, rowsOf(set), identitySuffix);
 }
 
+/** Switch bound rows of one object on or off, for values a device may or
+ *  may not report (SharedMemoryManager::enableNstRows). */
+inline void enableRows(const std::string& objPath,
+                       std::span<const RowEnable> rows)
+{
+    nsm_shmem_utils::SharedMemoryManager::enableNstRows(objPath, rows);
+}
+
 #else // no NST or no shared memory: nothing is bound
+
+/** One bound row to switch on or off (enableRows). */
+struct RowEnable
+{
+    std::string_view interface;
+    std::string_view property;
+    bool enabled;
+};
 
 inline void bindGpuRows(const std::string& /*objPath*/, NsmDevice& /*device*/,
                         RowSet /*set*/,
                         std::string_view /*identitySuffix*/ = {})
+{}
+
+inline void enableRows(const std::string& /*objPath*/,
+                       std::span<const RowEnable> /*rows*/)
 {}
 
 #endif

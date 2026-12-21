@@ -5917,6 +5917,80 @@ TEST(NsmAccumGpuUtilTime, DurationsCarryTheirRowsOnTheOneRecord)
     batch.clear();
     SharedMemoryManager::nstBindings.clear();
 }
+
+// An NVLink port of a GPU is a device of its own in the stream: its table
+// is bound to the port object with the port name as the identity suffix.
+TEST(NstRows, NvlinkPortsAreDevicesOfTheirOwn)
+{
+    for (const auto& row : nst::nvlinkPortRows)
+    {
+        EXPECT_EQ(row.definition->schemaId, tal::nst::nvlink_port::schema_id);
+    }
+    const std::string path = "/xyz/openbmc_project/test/nst_nvlink";
+    auto gpuPtr = discoveredDevice(NSM_DEV_ID_GPU);
+    auto& batch = SharedMemoryManager::telemetryData;
+    std::vector<uint8_t> raw;
+    SharedMemoryManager::nstBindings.clear();
+    batch.clear();
+
+    // Two ports of one GPU on their own objects are two devices.
+    const std::string port7 = path + "/Ports/NVLink_7";
+    const std::string port8 = path + "/Ports/NVLink_8";
+    nst::bindGpuRows(port7, *gpuPtr, nst::nvlinkPortRows, "_NVLink_7");
+    nst::bindGpuRows(port8, *gpuPtr, nst::nvlinkPortRows, "_NVLink_8");
+    SharedMemoryManager::cacheTALData(port7,
+                                      "xyz.openbmc_project.Metrics.IBPort",
+                                      "LinkDownCount", raw, uint64_t{2});
+    SharedMemoryManager::cacheTALData(
+        port8, "xyz.openbmc_project.Metrics.PortMetricsOem2", "RXBytes", raw,
+        uint64_t{4096});
+    ASSERT_EQ(batch.size(), 2u);
+    EXPECT_EQ(batch[0].definition, &tal::nst::nvlink_port::link_down_count);
+    EXPECT_EQ(batch[0].identity, "GPU_0_NVLink_7");
+    EXPECT_EQ(batch[1].definition, &tal::nst::nvlink_port::rx_bytes);
+    EXPECT_EQ(batch[1].identity, "GPU_0_NVLink_8");
+    batch.clear();
+
+    // A packet and an error counter beyond 32 bits keep their value and
+    // take their rows.
+    SharedMemoryManager::cacheTALData(port7,
+                                      "xyz.openbmc_project.Metrics.IBPort",
+                                      "RXPkts", raw, uint64_t{5000000000});
+    SharedMemoryManager::cacheTALData(
+        port7, "xyz.openbmc_project.Metrics.PortPacketCounters",
+        "TXUnicastPkts", raw, uint64_t{7});
+    SharedMemoryManager::cacheTALData(port7,
+                                      "xyz.openbmc_project.Metrics.IBPort",
+                                      "SymbolErrors", raw, uint64_t{9});
+    ASSERT_EQ(batch.size(), 3u);
+    EXPECT_EQ(batch[0].definition, &tal::nst::nvlink_port::rx_packets);
+    EXPECT_EQ(std::get<uint64_t>(batch[0].value), 5000000000u);
+    EXPECT_EQ(batch[1].definition, &tal::nst::nvlink_port::tx_unicast_packets);
+    EXPECT_EQ(batch[2].definition, &tal::nst::nvlink_port::symbol_errors);
+    EXPECT_EQ(batch[2].identity, "GPU_0_NVLink_7");
+    batch.clear();
+
+    // The bytes transmitted on VL15 and the error flags take their rows.
+    // The bytes without protocol overhead are not catalog rows: nsmd
+    // publishes the data rate of the port under both properties.
+    SharedMemoryManager::cacheTALData(port7,
+                                      "xyz.openbmc_project.Metrics.IBPort",
+                                      "VL15TXData", raw, uint64_t{640});
+    SharedMemoryManager::cacheTALData(
+        port7, "xyz.openbmc_project.Metrics.PortMetricsOem3", "TrainingError",
+        raw, false);
+    SharedMemoryManager::cacheTALData(
+        port7, "xyz.openbmc_project.Metrics.PortMetricsOem3",
+        "TXNoProtocolBytes", raw, uint64_t{400000000});
+    ASSERT_EQ(batch.size(), 3u);
+    EXPECT_EQ(batch[0].definition, &tal::nst::nvlink_port::vl15_tx_bytes);
+    EXPECT_EQ(batch[0].identity, "GPU_0_NVLink_7");
+    EXPECT_EQ(batch[1].definition, &tal::nst::nvlink_port::training_error);
+    EXPECT_EQ(batch[1].identity, "GPU_0_NVLink_7");
+    EXPECT_EQ(batch[2].definition, nullptr);
+    batch.clear();
+    SharedMemoryManager::nstBindings.clear();
+}
 #endif
 
 // ============================================================================

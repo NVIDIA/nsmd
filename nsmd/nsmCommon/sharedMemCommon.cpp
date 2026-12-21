@@ -93,6 +93,35 @@ void SharedMemoryManager::bindNstRows(const std::string& objPath,
     }
 }
 
+void SharedMemoryManager::enableNstRows(const std::string& objPath,
+                                        std::span<const NstRowEnable> rows)
+{
+    if (nstBindings.empty())
+    {
+        return;
+    }
+    const auto bound = nstBindings.find(objPath);
+    if (bound == nstBindings.end())
+    {
+        return;
+    }
+    for (auto& binding : bound->second)
+    {
+        for (auto& row : binding.rows)
+        {
+            for (const auto& change : rows)
+            {
+                if (row.interface == change.interface &&
+                    row.property == change.property)
+                {
+                    row.enabled = change.enabled;
+                    break;
+                }
+            }
+        }
+    }
+}
+
 const NstRow* SharedMemoryManager::findNstRow(
     const std::string& objPath, std::string_view ifaceName,
     std::string_view propName,
@@ -116,6 +145,10 @@ const NstRow* SharedMemoryManager::findNstRow(
             if (row.interface != ifaceName || row.property != propName)
             {
                 continue;
+            }
+            if (!row.enabled)
+            {
+                return nullptr; // the device does not report this value
             }
             number = std::visit([](const auto& held) -> double {
                 using T = std::decay_t<decltype(held)>;

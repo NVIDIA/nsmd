@@ -38,6 +38,9 @@ using namespace ::testing;
 
 #include "nsmPort.hpp"
 #include "test/commonMock.hpp"
+#if defined(ENABLE_NST) && defined(NVIDIA_SHMEM)
+#include "nst/nstRows.hpp"
+#endif
 
 using namespace nsm;
 
@@ -1883,3 +1886,100 @@ TEST_F(NsmPortBranch2Test, PortStatus_Update_DecodeFail)
     EXPECT_CALL(*gpu, sensorIO(_, _, _, _, _)).WillOnce(mockSensorIO(resp));
     sensor.update(gpu);
 }
+
+#if defined(ENABLE_NST) && defined(NVIDIA_SHMEM)
+// NST: the rows of the port counters follow the supported mask of the
+// response. A counter the port reports carries its row; one it does not
+// report is still handed to nvidia-tal (shared memory is unchanged) but
+// without a row, so its default value is not streamed. A counter that
+// becomes supported gets its row back.
+TEST_F(NsmPortBranch2Test, PortMetrics_NstRowsFollowTheSupportedMask)
+{
+    using nsm_shmem_utils::SharedMemoryManager;
+    auto& bus = utils::DBusHandler::getBus();
+    std::string pName = "NVLink_0";
+    uint8_t portNum = 1;
+    std::string type = "NSM_NVLink";
+    uint8_t deviceType = NSM_DEV_ID_GPU;
+    std::string parentObjPath =
+        "/xyz/openbmc_project/inventory/system/pm_nst_parent";
+    std::string inventoryObjPath =
+        "/xyz/openbmc_project/inventory/system/pm_nst_parent/Ports/NVLink_0";
+    std::vector<utils::Association> associations;
+    auto iBPortIntf = std::make_shared<IBPortIntf>(bus,
+                                                   inventoryObjPath.c_str());
+    auto portMetricsOem2Intf =
+        std::make_shared<PortMetricsOem2Intf>(bus, inventoryObjPath.c_str());
+    auto portPacketCountersIntf =
+        std::make_shared<PortPacketCountersIntf>(bus, inventoryObjPath.c_str());
+    NsmPortMetrics sensor(bus, pName, portNum, type, deviceType, associations,
+                          parentObjPath, inventoryObjPath, iBPortIntf,
+                          portMetricsOem2Intf, portPacketCountersIntf);
+
+    auto discovered = std::make_shared<MockNsmDevice>(
+        NSM_DEV_ID_GPU, 0, "MCTP_UUID", "11111111-1111-1111-1111-111111111111",
+        0);
+    auto& batch = SharedMemoryManager::telemetryData;
+    SharedMemoryManager::nstBindings.clear();
+    nsm::nst::bindGpuRows(inventoryObjPath, *discovered,
+                          nsm::nst::nvlinkPortRows, "_NVLink_0");
+
+    const auto definitionOf =
+        [&batch](const std::string& prop) -> const tal::nst::Definition* {
+        for (const auto& record : batch)
+        {
+            if (record.propName == prop)
+            {
+                return record.definition;
+            }
+        }
+        ADD_FAILURE() << "no record for " << prop;
+        return nullptr;
+    };
+    const auto respond = [&sensor](nsm_port_counter_data& data) {
+        std::vector<uint8_t> response(sizeof(nsm_msg_hdr) +
+                                          sizeof(nsm_common_resp) +
+                                          PORT_COUNTER_TELEMETRY_MAX_DATA_SIZE,
+                                      0);
+        auto msg = reinterpret_cast<nsm_msg*>(response.data());
+        ASSERT_EQ(encode_get_port_telemetry_counter_resp(0, NSM_SUCCESS,
+                                                         ERR_NULL, &data, msg),
+                  NSM_SW_SUCCESS);
+        ASSERT_EQ(sensor.handleResponseMsg(msg, response.size()), NSM_SUCCESS);
+    };
+
+    // The port reports the link-down count and the bytes received only.
+    struct nsm_port_counter_data data = {};
+    data.supported_counter.link_downed_counter = 1;
+    data.supported_counter.port_rcv_data = 1;
+    data.link_downed_counter = 3;
+    data.port_rcv_data = 4096;
+    batch.clear();
+    respond(data);
+    EXPECT_EQ(definitionOf("LinkDownCount"),
+              &tal::nst::nvlink_port::link_down_count);
+    EXPECT_EQ(definitionOf("RXBytes"), &tal::nst::nvlink_port::rx_bytes);
+    EXPECT_EQ(definitionOf("TXBytes"), nullptr);
+    EXPECT_EQ(definitionOf("LinkErrorRecoveryCounter"), nullptr);
+    EXPECT_EQ(definitionOf("IntentionalLinkDownCount"), nullptr);
+    EXPECT_EQ(definitionOf("VL15TXData"), nullptr);
+
+    // Now it reports all of them.
+    memset(&data.supported_counter, 0xFF, sizeof(data.supported_counter));
+    batch.clear();
+    respond(data);
+    EXPECT_EQ(definitionOf("LinkDownCount"),
+              &tal::nst::nvlink_port::link_down_count);
+    EXPECT_EQ(definitionOf("TXBytes"), &tal::nst::nvlink_port::tx_bytes);
+    EXPECT_EQ(definitionOf("LinkErrorRecoveryCounter"),
+              &tal::nst::nvlink_port::link_error_recovery_count);
+    EXPECT_EQ(definitionOf("RXPkts"), &tal::nst::nvlink_port::rx_packets);
+    EXPECT_EQ(definitionOf("VL15TXData"),
+              &tal::nst::nvlink_port::vl15_tx_bytes);
+    // The transmit wait count is supported here but is not a catalog row.
+    EXPECT_EQ(definitionOf("TXWait"), nullptr);
+
+    batch.clear();
+    SharedMemoryManager::nstBindings.clear();
+}
+#endif

@@ -207,6 +207,7 @@ rule table), 6 to 9 (knobs), 10 (detail), 11 (read-out).
 | GPU: a flag record (bool) takes its bound row, on or off; the driver flag is a record of the driver software object and a value of the GPU | `NstRows.FlagRecordsTakeTheirRows` |
 | GPU: the row remapping and ECC error counts of the memory object and the SRAM ECC error counts take their bound rows; the largest number of the type (not read) and the bank counts carry none | `NstRows.MemoryRecordsOfAGpuTakeTheirRows`, `nsmEccErrorCounts.CountsAreNstRowsOfTheBoundGpu` |
 | GPU: each accumulated utilization time is one record, in nanoseconds as on D-Bus, with its row; no second record | `NsmAccumGpuUtilTime.DurationsCarryTheirRowsOnTheOneRecord` |
+| NVLink port: each port object is a device of its own (`GPU_0_NVLink_7`); the counters, the VL15 bytes and the error flags take their rows; a counter the port does not mark as supported carries none | `NstRows.NvlinkPortsAreDevicesOfTheirOwn`, `NsmPortBranch2Test.PortMetrics_NstRowsFollowTheSupportedMask` |
 | `NsmPowerCap` without a device (default) feeds records with no NST facts, as before | existing `nsmProcessor/test/*` constructing `NsmPowerCap` with the old six arguments |
 | the read-out path is the NST root + `/devices/` + the URN with every character outside `[A-Za-z0-9]` as `_`; empty for an empty URN | `NstReadoutPath.UrnDashesBecomeUnderscoresUnderTheNstRoot` |
 | a read-out creates one object on that path with the six properties and one `InterfacesAdded`, no `PropertiesChanged`; the read-out identity keys the object and is not a property | `NstReadoutTest.DeviceAppearsOnTheNstPathWithItsSixProperties` |
@@ -395,6 +396,7 @@ read-out shows no period for these values and the catalog period stands.
 | `gpuSramEccRows` | processor | `gpu::sram_ecc_correctable_count`, `gpu::sram_ecc_uncorrectable_count` |
 | `gpuDramRowRemapRows`, `gpuDramEccRows` | memory (DRAM) | the two `gpu::dram_row_remap_*` and the two `gpu::dram_ecc_*` counts |
 | `gpuUtilizationDurationRows` | processor | `gpu::accumulated_gpu_context_util_duration`, `gpu::accumulated_sm_util_duration`; the records stay in nanoseconds and nvidia-tal converts them to the seconds of the rows (its `common/dbus_units.json`) |
+| `nvlinkPortRows` | each NVLink port | the 31 rows of the schema `nvlink_port`, identity suffix `_` and the port name (`GPU_0_NVLink_7`); the rows of the counters follow the supported mask of each response (`enableNstRows`) |
 
 Three more GPU values carry their row where they are handed to nvidia-tal,
 once the GPU has reported them: the utilization (`NsmCurrentUtilization`,

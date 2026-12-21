@@ -16,6 +16,7 @@
 #endif
 #include "nsmPortFeatures.hpp"
 #include "nsmTopology.hpp"
+#include "nst/nstRows.hpp"
 #include "sensorManager.hpp"
 
 #include <phosphor-logging/lg2.hpp>
@@ -26,6 +27,7 @@
 #include <xyz/openbmc_project/Inventory/Decorator/LocationReference/server.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <limits>
 #include <map>
@@ -1996,6 +1998,59 @@ std::optional<std::vector<uint8_t>>
     return request;
 }
 
+/** NST: a counter the port does not mark as supported keeps the value nsmd
+ *  publishes for it, zero, which is not a reading. The catalog rows of the
+ *  counters of this port object follow the supported mask of the response:
+ *  the row of an unsupported counter is switched off and its record is
+ *  handed over without a row. D-Bus and shared memory are unchanged. */
+static void nstEnableSupportedCounters(const std::string& objPath,
+                                       nsm_supported_port_counter supported)
+{
+    const std::string_view ibPort = IBPortIntf::interface;
+    const std::string_view oem2 = PortMetricsOem2Intf::interface;
+    const std::string_view packets = PortPacketCountersIntf::interface;
+    const std::array<nst::RowEnable, 32> rows{{
+        {ibPort, "RXPkts", supported.port_rcv_pkts != 0},
+        {ibPort, "MalformedPkts", supported.port_malformed_pkts != 0},
+        {ibPort, "VL15DroppedPkts", supported.vl15_dropped != 0},
+        {ibPort, "RXErrors", supported.port_rcv_errors != 0},
+        {ibPort, "TXPkts", supported.port_xmit_pkts != 0},
+        {ibPort, "VL15TXPkts", supported.port_xmit_pkts_vl15 != 0},
+        {ibPort, "VL15TXData", supported.port_xmit_data_vl15 != 0},
+        {ibPort, "TXDiscardPkts", supported.port_xmit_discard != 0},
+        {ibPort, "MTUDiscard", supported.port_neighbor_mtu_discards != 0},
+        {ibPort, "IBG2RXPkts", supported.port_rcv_ibg2_pkts != 0},
+        {ibPort, "IBG2TXPkts", supported.port_xmit_ibg2_pkts != 0},
+        {ibPort, "BitErrorRate", supported.symbol_ber != 0},
+        {ibPort, "LinkErrorRecoveryCounter",
+         supported.link_error_recovery_counter != 0},
+        {ibPort, "LinkDownCount", supported.link_downed_counter != 0},
+        {ibPort, "RXRemotePhysicalErrorPkts",
+         supported.port_rcv_remote_physical_errors != 0},
+        {ibPort, "RXSwitchRelayErrorPkts",
+         supported.port_rcv_switch_relay_errors != 0},
+        {ibPort, "QP1DroppedPkts", supported.QP1_dropped != 0},
+        {ibPort, "TXWait", supported.xmit_wait != 0},
+        {ibPort, "EffectiveBER", supported.effective_ber != 0},
+        {ibPort, "TotalRawError", supported.total_raw_error != 0},
+        {ibPort, "EffectiveError", supported.effective_error != 0},
+        {ibPort, "SymbolErrors", supported.symbol_error != 0},
+        {ibPort, "TotalRawBER", supported.total_raw_ber != 0},
+        {ibPort, "UnintentionalLinkDownCount",
+         supported.unintentional_link_down_count != 0},
+        {ibPort, "IntentionalLinkDownCount",
+         supported.intentional_link_down_count != 0},
+        {oem2, "RXBytes", supported.port_rcv_data != 0},
+        {oem2, "TXBytes", supported.port_xmit_data != 0},
+        {packets, "RXMulticastPkts", supported.port_multicast_rcv_pkts != 0},
+        {packets, "RXUnicastPkts", supported.port_unicast_rcv_pkts != 0},
+        {packets, "TXUnicastPkts", supported.port_unicast_xmit_pkts != 0},
+        {packets, "TXMulticastPkts", supported.port_multicast_xmit_pkts != 0},
+        {packets, "TXBroadcastPkts", supported.port_bcast_xmit_pkts != 0},
+    }};
+    nst::enableRows(objPath, rows);
+}
+
 uint8_t NsmPortMetrics::handleResponseMsg(const struct nsm_msg* responseMsg,
                                           size_t responseLen)
 {
@@ -2013,6 +2068,7 @@ uint8_t NsmPortMetrics::handleResponseMsg(const struct nsm_msg* responseMsg,
     if (rc == NSM_SW_SUCCESS && cc == NSM_SUCCESS)
     {
         updateCounterValues(&data);
+        nstEnableSupportedCounters(objPath, data.supported_counter);
         updateMetricOnSharedMemory();
     }
     return cc ? cc : rc;
@@ -3277,6 +3333,16 @@ requester::Coroutine createNVLinkFeature(SensorManager& manager,
 #endif
 
         manager.deviceToPortMap[nsmDevice][logicalPortNum] = portName;
+
+        // NST: an NVLink port of a GPU is a device of its own in the
+        // stream. From here on the records of this port object carry
+        // their catalog rows (nst/nstRows.hpp) and the identity of the
+        // port: the GPU's, an underscore and the port name.
+        // The path is composed again here: the histogram objects created
+        // above take objPath by reference and extend it to their own path.
+        const std::string portObjPath = parentObjPath + "/Ports/" + portName;
+        nst::bindGpuRows(portObjPath, *nsmDevice, nst::RowSet::nvlinkPort,
+                         "_" + portName);
 
         // The loop has no suspension point of its own; yield per port to
         // keep the event loop responsive.
