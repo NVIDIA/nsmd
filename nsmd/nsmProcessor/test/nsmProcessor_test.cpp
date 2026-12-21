@@ -5874,6 +5874,49 @@ TEST(nsmEccErrorCounts, CountsAreNstRowsOfTheBoundGpu)
     batch.clear();
     SharedMemoryManager::nstBindings.clear();
 }
+
+// The accumulated utilization times: one record each, in nanoseconds as on
+// D-Bus, with the row; nvidia-tal converts it to seconds for the stream.
+// There is no second record.
+TEST(NsmAccumGpuUtilTime, DurationsCarryTheirRowsOnTheOneRecord)
+{
+    auto processorPerformanceIntf = std::make_shared<ProcessorPerformanceIntf>(
+        bus, inventoryObjPath.c_str());
+    nsm::NsmAccumGpuUtilTime timeSensor(
+        sensorName, sensorType, processorPerformanceIntf, inventoryObjPath);
+    for (const auto& row : nst::gpuUtilizationDurationRows)
+    {
+        EXPECT_EQ(row.interface,
+                  std::string_view(ProcessorPerformanceIntf::interface));
+    }
+    auto gpuPtr = discoveredDevice(NSM_DEV_ID_GPU);
+    auto& batch = SharedMemoryManager::telemetryData;
+    SharedMemoryManager::nstBindings.clear();
+    nst::bindGpuRows(inventoryObjPath, *gpuPtr,
+                     nst::gpuUtilizationDurationRows);
+
+    // 1500 ms and 2500 ms.
+    batch.clear();
+    timeSensor.updateReading(1500, 2500);
+    const auto* context = recordOf("AccumulatedGPUContextUtilizationDuration");
+    ASSERT_NE(context, nullptr);
+    EXPECT_EQ(std::get<uint64_t>(context->value), 1500000000u);
+    EXPECT_EQ(context->definition,
+              &tal::nst::gpu::accumulated_gpu_context_util_duration);
+    EXPECT_EQ(context->identity, "GPU_0");
+    const auto* sm = recordOf("AccumulatedSMUtilizationDuration");
+    ASSERT_NE(sm, nullptr);
+    EXPECT_EQ(std::get<uint64_t>(sm->value), 2500000000u);
+    EXPECT_EQ(sm->definition, &tal::nst::gpu::accumulated_sm_util_duration);
+    size_t withRow = 0;
+    for (const auto& record : batch)
+    {
+        withRow += record.definition != nullptr ? 1 : 0;
+    }
+    EXPECT_EQ(withRow, 2u);
+    batch.clear();
+    SharedMemoryManager::nstBindings.clear();
+}
 #endif
 
 // ============================================================================

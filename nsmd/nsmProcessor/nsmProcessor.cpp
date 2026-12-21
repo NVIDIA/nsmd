@@ -635,6 +635,11 @@ void createProcessorPerformance(std::shared_ptr<NsmDevice> nsmDevice,
     // NST: from here on the PCIe byte counters of this GPU carry their
     // catalog rows (nst/nstRows.hpp).
     nst::bindGpuRows(inventoryObjPath, *nsmDevice, nst::RowSet::gpuPcieByte);
+    // NST: from here on the accumulated utilization times of this GPU carry
+    // their catalog rows (nst/nstRows.hpp). The records stay in
+    // nanoseconds; nvidia-tal converts them to the seconds of the rows.
+    nst::bindGpuRows(inventoryObjPath, *nsmDevice,
+                     nst::RowSet::gpuUtilizationDuration);
 }
 
 void createPowerCap(std::shared_ptr<NsmDevice> nsmDevice, sdbusplus::bus_t& bus,

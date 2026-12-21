@@ -59,6 +59,7 @@ enum class RowSet : uint8_t
     gpuPcieByte,
     gpuReset,
     gpuPcieLink,
+    gpuUtilizationDuration,
     gpuSramEcc,
     gpuDramRowRemap,
     gpuDramEcc,
@@ -203,6 +204,19 @@ inline constexpr std::array<Row, 2> gpuPcieLinkRows{{
      &tal::nst::gpu::pcie_max_lanes},
 }};
 
+/** GPU processor performance object: the accumulated utilization times.
+ *  nsmd publishes them in nanoseconds and the catalog rows are in seconds;
+ *  nvidia-tal knows the unit of the two properties and converts the value
+ *  for the stream. */
+inline constexpr std::array<Row, 2> gpuUtilizationDurationRows{{
+    {"xyz.openbmc_project.State.ProcessorPerformance",
+     "AccumulatedGPUContextUtilizationDuration",
+     &tal::nst::gpu::accumulated_gpu_context_util_duration},
+    {"xyz.openbmc_project.State.ProcessorPerformance",
+     "AccumulatedSMUtilizationDuration",
+     &tal::nst::gpu::accumulated_sm_util_duration},
+}};
+
 /** GPU processor object: the SRAM ECC error counts, which hold the largest
  *  64-bit number until they are read. */
 inline constexpr std::array<Row, 2> gpuSramEccRows{{
@@ -280,6 +294,8 @@ constexpr std::span<const Row> rowsOf(RowSet set)
             return gpuResetRows;
         case RowSet::gpuPcieLink:
             return gpuPcieLinkRows;
+        case RowSet::gpuUtilizationDuration:
+            return gpuUtilizationDurationRows;
         case RowSet::gpuSramEcc:
             return gpuSramEccRows;
         case RowSet::gpuDramRowRemap:
