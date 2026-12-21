@@ -216,7 +216,7 @@ void createCpuOperatingConfig(std::shared_ptr<NsmDevice> nsmDevice,
         std::make_shared<SMUtilizationIntf>(bus, inventoryObjPath.c_str());
 
     auto clockFreqSensor = std::make_shared<NsmCurrClockFreq>(
-        name, type, cpuOperatingConfigIntf, inventoryObjPath);
+        name, type, cpuOperatingConfigIntf, inventoryObjPath, nsmDevice.get());
     auto clockLimitSensor = std::make_shared<NsmClockLimitGraphics>(
         name, type, cpuOperatingConfigIntf, inventoryObjPath);
     auto minGraphicsClockFreq = std::make_shared<NsmMinGraphicsClockLimit>(
@@ -1869,8 +1869,10 @@ uint8_t
 NsmCurrClockFreq::NsmCurrClockFreq(
     const std::string& name, const std::string& type,
     std::shared_ptr<CpuOperatingConfigIntf> cpuConfigIntf,
-    std::string& inventoryObjPath) :
-    NsmSensor(name, type), inventoryObjPath(inventoryObjPath)
+    std::string& inventoryObjPath, NsmDevice* device) :
+    NsmSensor(name, type), inventoryObjPath(inventoryObjPath),
+    nstDevice(device && device->getDeviceType() == NSM_DEV_ID_GPU ? device
+                                                                  : nullptr)
 
 {
     lg2::info("NsmCurrClockFreq: create sensor:{NAME}", "NAME", name.c_str());
@@ -1896,10 +1898,23 @@ void NsmCurrClockFreq::updateMetricOnSharedMemory()
     uint8_t rc = (speed == Sentinel<uint32_t>::notAvailable)
                      ? TELEMETRY_NOT_AVAILABLE
                      : TELEMETRY_AVAILABLE;
+    const tal::nst::Definition* row = nullptr;
+    std::string_view identity;
+#ifdef ENABLE_NST
+    // NST streaming: the record carries the catalog row and the GPU the
+    // frequency belongs to. OperatingSpeed is megahertz and the row
+    // gpu::operating_speed is hertz; nvidia-tal knows the unit of the
+    // property and converts the value for the stream. One record for
+    // shared memory and the stream; no row for a device that is not a GPU.
+    if (nstDevice)
+    {
+        row = &tal::nst::gpu::operating_speed;
+        identity = nstDevice->nstIdentity();
+    }
+#endif
     nsm_shmem_utils::SharedMemoryManager::cacheTALData(
         inventoryObjPath, ifaceName, propName, smbusData, operatingSpeedVal, "",
-        rc);
-
+        rc, row, identity);
 #endif
 }
 

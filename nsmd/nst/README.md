@@ -191,6 +191,13 @@ rule table), 6 to 9 (knobs), 10 (detail), 11 (read-out).
 | GPU: unmapped type or unmapped id is not streamed | `NstDefinitionsTest.GpuSensorsOutsideTheRuleAreNotStreamed` |
 | SMA (device type 5): NSM_Temp id 17 is gpu_sma::die_temperature when the name contains "GPU_SMA", else processor_module::sma_die_temperature; id 16 external_sma_temperature; id 18 gpu_vr_temperature | `NstDefinitionsTest.SmaRowsBySensorIdAndBoardName` |
 | SMA: other ids and other types are not streamed | `NstDefinitionsTest.SmaSensorsOutsideTheRuleAreNotStreamed` |
+| GPU: NSM_Voltage id 0 maps to voltage | `NstDefinitionsTest.GpuRowsByTypeAndId` |
+| GPU SMA (device role 1): the eight hot-swap controller sensors map to their gpu_sma rows by type and id; an adjacent id or the same id under another type is not streamed | `NstDefinitionsTest.GpuSmaHotSwapControllerRowsByRoleTypeAndId` |
+| the hot-swap controller sensors of a board in another role (a baseboard SMA, an IO board SMA) have the same names and ids and are not streamed | `NstDefinitionsTest.HotSwapControllerOfAnotherBoardIsNotAGpuSmaRow` |
+| processor module SMA (device role 3): NSM_Temp id 19, 216, 217 map to busbar_temperature, cpu_die_temperature, cpu_soc_temperature; not in another role | `NstDefinitionsTest.ProcessorModuleRowsOfTheSmaRoleBySensorId` |
+| the composite total GPU power is processor_module::total_gpu_power for the device kind `hmc_hpm_sma` only | `NstDefinitionsTest.TotalGpuPowerIsTheCompositeOfTheModuleSma` |
+| the added rows keep their catalog offsets | `NstDefinitionsTest.AddedRowsKeepTheirCatalogOffsets` |
+| the one record of a GPU clock frequency carries its row and the GPU, in megahertz as on D-Bus; no second record; no device or another device type: no row | `NsmCurrClockFreq.Nst*`, `NsmMemCurrClockFreq.Nst*` |
 | other device types (NVSwitch, ...) are not streamed | `NstDefinitionsTest.OtherDeviceTypesAreNotStreamed` |
 | `NsmPowerCap` without a device (default) feeds records with no NST facts, as before | existing `nsmProcessor/test/*` constructing `NsmPowerCap` with the old six arguments |
 | the read-out path is the NST root + `/devices/` + the URN with every character outside `[A-Za-z0-9]` as `_`; empty for an empty URN | `NstReadoutPath.UrnDashesBecomeUnderscoresUnderTheNstRoot` |
@@ -302,7 +309,7 @@ is stored by `NsmNumericSensorShmem` (`nsmNumericSensor.hpp:341-346`,
 (`nsmNumericSensor.cpp:338-344`). The identity is taken from
 `device->nstIdentity()` per call (`nsmDevice.hpp`, next to `getUuid()`).
 
-The rule (`nstDefinitions.hpp:46-97`), inputs: `NsmDevice::getDeviceType()`,
+The rule (`definitionFor` in `nstDefinitions.hpp`), inputs: `NsmDevice::getDeviceType()`,
 `NumericSensorInfo::type` and `::sensorId`, and for SMAs the entity-manager
 name (stopgap, see Known gaps):
 
@@ -317,6 +324,37 @@ name (stopgap, see Known gaps):
 | SMA | NSM_Temp | 17, otherwise | `processor_module::sma_die_temperature` |
 | SMA | NSM_Temp | 16 | `processor_module::external_sma_temperature` |
 | SMA | NSM_Temp | 18 | `processor_module::gpu_vr_temperature` |
+| GPU | NSM_Voltage | 0 | `gpu::voltage` |
+| GPU SMA (device role 1) | NSM_Temp | 168 | `gpu_sma::hscc_temperature` |
+| GPU SMA | NSM_Temp | 192 | `gpu_sma::hsc_temperature` |
+| GPU SMA | NSM_Power | 128 | `gpu_sma::hsc_power` |
+| GPU SMA | NSM_Power | 192 | `gpu_sma::hscc_power` |
+| GPU SMA | NSM_Voltage | 128 | `gpu_sma::hsc_output_voltage` |
+| GPU SMA | NSM_Voltage | 192 | `gpu_sma::hsc_input_voltage` |
+| GPU SMA | NSM_Voltage | 208 | `gpu_sma::hscc_output_voltage` |
+| GPU SMA | NSM_Voltage | 224 | `gpu_sma::hscc_input_voltage` |
+| processor module SMA (device role 3) | NSM_Temp | 19 | `processor_module::busbar_temperature` |
+| processor module SMA | NSM_Temp | 216 | `processor_module::cpu_die_temperature` |
+| processor module SMA | NSM_Temp | 217 | `processor_module::cpu_soc_temperature` |
+
+The rows of the hot-swap controller (HSC) and its companion (HSCC), of the
+bus bar and of the CPU temperatures are bound to the NSM device role
+(`NsmDevice::getDeviceRole()`), not to the name: a baseboard SMA has
+hot-swap controller sensors with the same names and sensor ids.
+
+Three values are not numeric sensors of the factory and get their row where
+they are handed to nvidia-tal:
+
+| value | where | constant | how |
+|---|---|---|---|
+| total GPU power (composite: the sum of the GPU power readings) | `nsmNumericSensorComposite.cpp`, `definitionForComposite` | `processor_module::total_gpu_power` | the composite's own record carries the row and the SMA it was created for; only for the device kind `hmc_hpm_sma`. It is recomputed at each GPU power reading. |
+| GPU graphics clock frequency | `NsmCurrClockFreq::updateMetricOnSharedMemory` | `gpu::operating_speed` | the row and the GPU ride on the existing `OperatingSpeed` record, one call for shared memory and the stream. The property is megahertz and the row is hertz: nvidia-tal knows the unit of the property (its `common/dbus_units.json`) and converts the value for the stream (catalog revision 2026.12.21b). Only for a GPU. |
+| GPU memory clock frequency | `NsmMemCurrClockFreq::updateMetricOnSharedMemory` | `gpu::dram_operating_speed` | the same on the `MemoryConfiguredSpeedInMhz` record |
+
+None of these rows changes how often a value is read. The temperatures and
+powers above are in the group read every polling cycle (150 ms); the
+voltages and the two clock frequencies are in the round-robin group (30 s
+by default, `rr-refresh-limit`), and the catalog periods say so.
 
 GPU power limits are not numeric sensors. The streamed rows are the GPU
 **base** power limit, the control behind Redfish
@@ -667,9 +705,17 @@ Adding a knob:
 
 - **SMA board schema by name (stopgap).** `gpu_sma` versus
   `processor_module` is decided by whether the entity-manager name contains
-  `GPU_SMA` (`nstDefinitions.hpp:41-44`, `:81-87`), because the NSM fields
+  `GPU_SMA` (`definitionFor`, the die temperature row), because the NSM fields
   do not tell the two boards apart on VR-NVL. To be replaced when the
   entity-manager definition carries the catalog device type.
+- **Total GPU power arrives at every GPU power reading.** The sum is
+  recomputed and handed over whenever one GPU reports, so the stream
+  carries as many values per polling cycle as there are GPUs (four on
+  VR-NVL), each a complete sum; the catalog period (150ms) is the polling
+  cycle and is informative.
+- **Total GPU power on one processor module.** The sum covers every GPU
+  nsmd manages and is streamed as a row of the processor module whose SMA
+  serves the zone chassis; the catalog has no tray-level device.
 - **Two nsmd unit tests are still to be written** (covered today on the
   bench: STR-14, STR-17, IDN-01; consumer side in nvidia-tal). They
   are not in this series because an unexecuted test must not enter CI; the

@@ -238,6 +238,12 @@ if nst_opt.allowed()
             dependencies: nvidia_tal_nst,
         )
             nst_missing = 'the installed nvidia-tal has no device read-out API (tal::TelemetryAggregator::onNstDeviceChanged); tal.hpp is older'
+        elif not cpp.has_type(
+            'tal::nst::DbusUnit',
+            prefix: '#include <nst/types.hpp>',
+            dependencies: nvidia_tal_nst,
+        )
+            nst_missing = 'the installed nvidia-tal is older than catalog revision 2026.12.21b: it does not convert a D-Bus property to the unit of its catalog row (tal::nst::DbusUnit), which the GPU clock frequencies need'
         endif
     endif
     if nst_missing == '' and phosphor_dbus_interfaces.type_name() != 'internal'

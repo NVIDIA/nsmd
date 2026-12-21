@@ -203,7 +203,8 @@ class NsmMemCurrClockFreq : public NsmSensor
   public:
     NsmMemCurrClockFreq(const std::string& name, const std::string& type,
                         std::shared_ptr<DimmIntf> dimmIntf,
-                        std::string inventoryObjPath);
+                        std::string inventoryObjPath,
+                        NsmDevice* device = nullptr);
     NsmMemCurrClockFreq() = default;
 
     std::optional<std::vector<uint8_t>>
@@ -217,6 +218,10 @@ class NsmMemCurrClockFreq : public NsmSensor
 
     std::shared_ptr<DimmIntf> dimmIntf;
     std::string inventoryObjPath;
+    // NST streaming: the GPU the frequency belongs to, which owns this
+    // sensor and so outlives it; nullptr (no device given, or not a GPU):
+    // the frequency is not streamed.
+    const NsmDevice* nstDevice = nullptr;
 };
 
 class NsmMemCapacity : public NsmMemoryCapacity

@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include "common/globals.hpp"
 #include "nsmDevice.hpp"
 #include "nsmNumericSensor/nsmNumericSensorFactory.hpp"
 
@@ -12,6 +13,7 @@
 #include <tal.hpp>
 
 #include <string>
+#include <string_view>
 
 /**
  * NST streaming in nsmd (producer contract v3).
@@ -37,6 +39,83 @@ namespace nsm::nst
 constexpr uint8_t smaExternalTemperatureSensorId = 16;
 constexpr uint8_t smaDieTemperatureSensorId = 17;
 constexpr uint8_t smaGpuVrTemperatureSensorId = 18;
+/** More NSM_Temp sensor ids of that SMA: the bus bar thermistor, and the
+ *  CPU die and CPU SoC temperature as the SMA reads them. */
+constexpr uint8_t smaBusBarTemperatureSensorId = 19;
+constexpr uint8_t smaCpuDieTemperatureSensorId = 216;
+constexpr uint8_t smaCpuSocTemperatureSensorId = 217;
+
+/** Sensor ids of the hot-swap controller (HSC) of a GPU module and of its
+ *  companion (HSCC), read through the GPU SMA: NSM_Temp, NSM_Power and
+ *  NSM_Voltage each number their sensors on their own. */
+constexpr uint8_t gpuSmaHsccTemperatureSensorId = 168;
+constexpr uint8_t gpuSmaHscTemperatureSensorId = 192;
+constexpr uint8_t gpuSmaHscPowerSensorId = 128;
+constexpr uint8_t gpuSmaHsccPowerSensorId = 192;
+constexpr uint8_t gpuSmaHscOutputVoltageSensorId = 128;
+constexpr uint8_t gpuSmaHscInputVoltageSensorId = 192;
+constexpr uint8_t gpuSmaHsccOutputVoltageSensorId = 208;
+constexpr uint8_t gpuSmaHsccInputVoltageSensorId = 224;
+
+/** NSM device role of the GPU SMA, and of the SMA of a processor module.
+ *  The rows added with the HSC and the bus bar are bound to the role: other
+ *  boards behind an MCTP bridge use the same sensor ids for other parts (a
+ *  baseboard SMA has HSC sensors with these ids and names). */
+constexpr uint8_t gpuSmaDeviceRole = NSM_MCTP_BRIDGE_DEV_ROLE_SXM_SMA;
+constexpr uint8_t processorModuleSmaDeviceRole =
+    NSM_MCTP_BRIDGE_DEV_ROLE_HPM_SMA;
+
+/** The device kind (entity-manager "Kind") of the SMA of a processor module
+ *  managed by the HMC, the one device that owns the total GPU power. */
+constexpr std::string_view processorModuleSmaKind = "hmc_hpm_sma";
+
+/** The row of a hot-swap controller sensor of the GPU SMA, by NSM sensor
+ *  type and sensor id; nullptr: not streamed. */
+inline const tal::nst::Definition*
+    gpuSmaHotSwapDefinitionFor(const NumericSensorInfo& info)
+{
+    if (info.type == "NSM_Temp")
+    {
+        switch (info.sensorId)
+        {
+            case gpuSmaHsccTemperatureSensorId:
+                return &tal::nst::gpu_sma::hscc_temperature;
+            case gpuSmaHscTemperatureSensorId:
+                return &tal::nst::gpu_sma::hsc_temperature;
+            default:
+                return nullptr;
+        }
+    }
+    if (info.type == "NSM_Power")
+    {
+        switch (info.sensorId)
+        {
+            case gpuSmaHscPowerSensorId:
+                return &tal::nst::gpu_sma::hsc_power;
+            case gpuSmaHsccPowerSensorId:
+                return &tal::nst::gpu_sma::hscc_power;
+            default:
+                return nullptr;
+        }
+    }
+    if (info.type == "NSM_Voltage")
+    {
+        switch (info.sensorId)
+        {
+            case gpuSmaHscOutputVoltageSensorId:
+                return &tal::nst::gpu_sma::hsc_output_voltage;
+            case gpuSmaHscInputVoltageSensorId:
+                return &tal::nst::gpu_sma::hsc_input_voltage;
+            case gpuSmaHsccOutputVoltageSensorId:
+                return &tal::nst::gpu_sma::hscc_output_voltage;
+            case gpuSmaHsccInputVoltageSensorId:
+                return &tal::nst::gpu_sma::hscc_input_voltage;
+            default:
+                return nullptr;
+        }
+    }
+    return nullptr;
+}
 
 /**
  * The rule that names the catalog row for an nsmd numeric sensor. Inputs
@@ -49,7 +128,9 @@ constexpr uint8_t smaGpuVrTemperatureSensorId = 18;
  * STOPGAP parts (clean-up X6 / laundry): the two SMA-attached board schemas
  * cannot be told apart from the NSM fields alone on this platform, so the
  * entity-manager name decides between "gpu_sma" and "processor_module" until
- * the entity-manager definition carries the catalog device type.
+ * the entity-manager definition carries the catalog device type. The rows
+ * of the hot-swap controller, the bus bar and the CPU temperatures the SMA
+ * reads do not use the name: they are bound to the NSM device role.
  */
 inline const tal::nst::Definition* definitionFor(const NumericSensorInfo& info,
                                                  NsmDevice& device)
@@ -58,6 +139,7 @@ inline const tal::nst::Definition* definitionFor(const NumericSensorInfo& info,
     const bool temp = info.type == "NSM_Temp";
     const bool power = info.type == "NSM_Power";
     const bool energy = info.type == "NSM_Energy";
+    const bool voltage = info.type == "NSM_Voltage";
 
     if (deviceType == NSM_DEV_ID_GPU)
     {
@@ -81,10 +163,44 @@ inline const tal::nst::Definition* definitionFor(const NumericSensorInfo& info,
         {
             return &tal::nst::gpu::energy;
         }
+        if (voltage && info.sensorId == 0)
+        {
+            return &tal::nst::gpu::voltage;
+        }
         return nullptr;
     }
+    if (deviceType != NSM_DEV_ID_MCTP_BRIDGE)
+    {
+        return nullptr;
+    }
+    const uint8_t deviceRole = device.getDeviceRole();
+    // The hot-swap controller of a GPU module and its companion, read
+    // through the GPU SMA.
+    if (deviceRole == gpuSmaDeviceRole)
+    {
+        if (const auto* hotSwap = gpuSmaHotSwapDefinitionFor(info))
+        {
+            return hotSwap;
+        }
+    }
+    // The bus bar thermistor and the CPU temperatures the SMA of a
+    // processor module reads. No other board of that role has these ids.
+    if (deviceRole == processorModuleSmaDeviceRole && temp)
+    {
+        switch (info.sensorId)
+        {
+            case smaBusBarTemperatureSensorId:
+                return &tal::nst::processor_module::busbar_temperature;
+            case smaCpuDieTemperatureSensorId:
+                return &tal::nst::processor_module::cpu_die_temperature;
+            case smaCpuSocTemperatureSensorId:
+                return &tal::nst::processor_module::cpu_soc_temperature;
+            default:
+                break;
+        }
+    }
     // SMA / management controllers (the MCTP bridge device type on VR-NVL)
-    if (deviceType == NSM_DEV_ID_MCTP_BRIDGE && temp)
+    if (temp)
     {
         const bool gpuSma = info.name.find("GPU_SMA") != std::string::npos;
         switch (info.sensorId)
@@ -100,6 +216,26 @@ inline const tal::nst::Definition* definitionFor(const NumericSensorInfo& info,
             default:
                 return nullptr;
         }
+    }
+    return nullptr;
+}
+
+/**
+ * The rule that names the catalog row for an nsmd composite sensor: a value
+ * nsmd derives from other sensors and that never passes definitionFor(). The
+ * one row is the total GPU power (the sum of the GPU power readings), owned
+ * by the SMA of a processor module managed by the HMC. Inputs are the name
+ * of the composite and the device kind it is created for. A baseboard SMA
+ * has a composite of the same name and is not a processor module: the kind
+ * tells them apart. Returns nullptr when the composite is not streamed.
+ */
+inline const tal::nst::Definition*
+    definitionForComposite(std::string_view name, std::string_view deviceKind)
+{
+    if (deviceKind == processorModuleSmaKind &&
+        name == totalGpuPowerSensorPath.filename().string())
+    {
+        return &tal::nst::processor_module::total_gpu_power;
     }
     return nullptr;
 }

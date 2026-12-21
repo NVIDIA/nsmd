@@ -16,6 +16,9 @@
 #include "nsmInterface.hpp"
 #include "nsmMemoryFeatures.hpp"
 #include "nsmObjectFactory.hpp"
+#ifdef ENABLE_NST
+#include <nst/definitions.hpp>
+#endif
 
 #include <phosphor-logging/lg2.hpp>
 #include <xyz/openbmc_project/Inventory/Decorator/LocationContext/server.hpp>
@@ -670,9 +673,12 @@ requester::Coroutine
 NsmMemCurrClockFreq::NsmMemCurrClockFreq(const std::string& name,
                                          const std::string& type,
                                          std::shared_ptr<DimmIntf> dimmIntf,
-                                         std::string inventoryObjPath) :
+                                         std::string inventoryObjPath,
+                                         NsmDevice* device) :
     NsmSensor(name, type), dimmIntf(dimmIntf),
-    inventoryObjPath(inventoryObjPath)
+    inventoryObjPath(inventoryObjPath),
+    nstDevice(device && device->getDeviceType() == NSM_DEV_ID_GPU ? device
+                                                                  : nullptr)
 
 {
     lg2::info("NsmMemCurrClockFreq: create sensor:{NAME}", "NAME",
@@ -691,8 +697,23 @@ void NsmMemCurrClockFreq::updateMetricOnSharedMemory()
     uint8_t rc = (speed == Sentinel<uint16_t>::notAvailable)
                      ? TELEMETRY_NOT_AVAILABLE
                      : TELEMETRY_AVAILABLE;
+    const tal::nst::Definition* row = nullptr;
+    std::string_view identity;
+#ifdef ENABLE_NST
+    // NST streaming: the record carries the catalog row and the GPU the
+    // frequency belongs to. MemoryConfiguredSpeedInMhz is megahertz and the
+    // row gpu::dram_operating_speed is hertz; nvidia-tal knows the unit of
+    // the property and converts the value for the stream. One record for
+    // shared memory and the stream; no row for a device that is not a GPU.
+    if (nstDevice)
+    {
+        row = &tal::nst::gpu::dram_operating_speed;
+        identity = nstDevice->nstIdentity();
+    }
+#endif
     nsm_shmem_utils::SharedMemoryManager::cacheTALData(
-        inventoryObjPath, ifaceName, propName, smbusData, valueVariant, "", rc);
+        inventoryObjPath, ifaceName, propName, smbusData, valueVariant, "", rc,
+        row, identity);
 #endif
 }
 
@@ -821,7 +842,7 @@ void createNSMMemory(std::shared_ptr<NsmDevice> nsmDevice,
     nsmDevice->addStaticSensor(maxMemoryClockSensor);
 
     auto currClockFreqSensor = std::make_shared<NsmMemCurrClockFreq>(
-        name, type, dimmIntf, inventoryObjPath);
+        name, type, dimmIntf, inventoryObjPath, nsmDevice.get());
 
     nsmDevice->addSensor(currClockFreqSensor, priority);
     auto memCapacitySensor = std::make_shared<NsmMemCapacity>(name, type,

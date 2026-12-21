@@ -41,6 +41,11 @@ using namespace ::testing;
 #include "features/feature.hpp"
 
 #include <algorithm>
+#if defined(ENABLE_NST) && defined(NVIDIA_SHMEM)
+#include "common/telemetryTombstone.hpp"
+
+#include <nst/definitions.hpp>
+#endif
 
 using namespace nsm;
 
@@ -502,6 +507,90 @@ TEST(NsmCurrClockFreq, GoodHandleResp)
 
     EXPECT_EQ(rc, NSM_SW_SUCCESS);
 }
+
+#if defined(ENABLE_NST) && defined(NVIDIA_SHMEM)
+/** A Get Current Clock Frequency response that reports megahertz. */
+static uint8_t reportClockFrequency(nsm::NsmCurrClockFreq& sensor,
+                                    uint32_t megahertz)
+{
+    std::vector<uint8_t> response(
+        sizeof(nsm_msg_hdr) + sizeof(nsm_get_curr_clock_freq_resp), 0);
+    auto responseMsg = reinterpret_cast<nsm_msg*>(response.data());
+    EXPECT_EQ(encode_get_curr_clock_freq_resp(0, NSM_SUCCESS, ERR_NULL,
+                                              &megahertz, responseMsg),
+              NSM_SW_SUCCESS);
+    return sensor.handleResponseMsg(responseMsg, response.size());
+}
+
+// NST streaming: the one record of a GPU's clock frequency carries the
+// catalog row operating_speed and the GPU, in megahertz as on D-Bus;
+// nvidia-tal converts it to hertz for the stream. There is no second
+// record. Without a device, or for a device that is not a GPU, the record
+// has no row.
+TEST(NsmCurrClockFreq, NstFrequencyOfAGpuCarriesItsRowOnTheOneRecord)
+{
+    auto intf =
+        std::make_shared<CpuOperatingConfigIntf>(bus, inventoryObjPath.c_str());
+    MockNsmDevice gpuDevice(NSM_DEV_ID_GPU, 0, "MCTP_UUID",
+                            "992b3ec1-e468-f145-8686-409009062aa8", 0);
+    auto& batch = nsm_shmem_utils::SharedMemoryManager::telemetryData;
+    batch.clear();
+    nsm::NsmCurrClockFreq sensor(sensorName, sensorType, intf, inventoryObjPath,
+                                 &gpuDevice);
+    // Never read: the "no data" marker; nvidia-tal streams no value for it.
+    ASSERT_EQ(batch.size(), 1u);
+    EXPECT_EQ(batch[0].propName, "OperatingSpeed");
+    EXPECT_EQ(batch[0].rc, TELEMETRY_NOT_AVAILABLE);
+    batch.clear();
+
+    EXPECT_EQ(reportClockFrequency(sensor, 3000), NSM_SW_SUCCESS);
+    ASSERT_EQ(batch.size(), 1u);
+    EXPECT_EQ(batch[0].devicePath, inventoryObjPath);
+    EXPECT_EQ(batch[0].propName, "OperatingSpeed");
+    EXPECT_EQ(std::get<uint32_t>(batch[0].value), 3000u);
+    EXPECT_EQ(batch[0].rc, TELEMETRY_AVAILABLE);
+    EXPECT_EQ(batch[0].definition, &tal::nst::gpu::operating_speed);
+    EXPECT_EQ(batch[0].identity, "GPU_0");
+    batch.clear();
+
+    // The device stops reporting: the marker again, on the same key.
+    sensor.updateReading(Sentinel<uint32_t>::notAvailable);
+    ASSERT_EQ(batch.size(), 1u);
+    EXPECT_EQ(batch[0].propName, "OperatingSpeed");
+    EXPECT_EQ(batch[0].rc, TELEMETRY_NOT_AVAILABLE);
+    batch.clear();
+}
+
+TEST(NsmCurrClockFreq, NstFrequencyWithoutAGpuHasNoRow)
+{
+    auto intf =
+        std::make_shared<CpuOperatingConfigIntf>(bus, inventoryObjPath.c_str());
+    auto& batch = nsm_shmem_utils::SharedMemoryManager::telemetryData;
+    {
+        // No device: every caller that does not pass one.
+        nsm::NsmCurrClockFreq sensor(sensorName, sensorType, intf,
+                                     inventoryObjPath);
+        batch.clear();
+        EXPECT_EQ(reportClockFrequency(sensor, 3000), NSM_SW_SUCCESS);
+        ASSERT_EQ(batch.size(), 1u);
+        EXPECT_EQ(batch[0].propName, "OperatingSpeed");
+        EXPECT_EQ(batch[0].definition, nullptr);
+    }
+    {
+        // A device of another type has no such catalog row.
+        MockNsmDevice cpuDevice(NSM_DEV_ID_CPU, 0, "MCTP_UUID",
+                                "33333333-3333-3333-3333-333333333333", 0);
+        nsm::NsmCurrClockFreq sensor(sensorName, sensorType, intf,
+                                     inventoryObjPath, &cpuDevice);
+        batch.clear();
+        EXPECT_EQ(reportClockFrequency(sensor, 3000), NSM_SW_SUCCESS);
+        ASSERT_EQ(batch.size(), 1u);
+        EXPECT_EQ(batch[0].propName, "OperatingSpeed");
+        EXPECT_EQ(batch[0].definition, nullptr);
+    }
+    batch.clear();
+}
+#endif
 
 TEST(NsmCurrClockFreq, BadHandleResp)
 {

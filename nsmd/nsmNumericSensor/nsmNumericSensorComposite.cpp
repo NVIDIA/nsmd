@@ -18,6 +18,9 @@
 #include "nsmNumericSensorComposite.hpp"
 
 #include "nsmNumericSensorFeatures.hpp"
+#ifdef ENABLE_NST
+#include "nst/nstDefinitions.hpp"
+#endif
 #include "nsmPower.hpp"
 #include "sensorManager.hpp"
 
@@ -145,6 +148,13 @@ requester::Coroutine
     auto shmemSensor = std::make_unique<NsmNumericSensorShmem>(
         name, sensorType, chassis,
         std::make_unique<SMBPBIPowerSMBusSensorBytesConverter>());
+#ifdef ENABLE_NST
+    // NST streaming: a composite is not made by the numeric sensor factory,
+    // so the object that hands its value to nvidia-tal learns its catalog
+    // row and device here (no row: the value is not streamed).
+    shmemSensor->setNstFacts(nst::definitionForComposite(name, dev.kind),
+                             dev.device.get());
+#endif
 #endif
     const std::string type = "NSM_NumericCompositeSensor";
     auto sensor = std::make_shared<NsmNumericSensorComposite>(
