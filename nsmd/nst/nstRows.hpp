@@ -49,6 +49,9 @@ enum class RowSet : uint8_t
     gpuPowerCap,
     gpuPowerSmoothing,
     gpuPowerSmoothingProfile,
+    gpuPcieByte,
+    gpuReset,
+    gpuPcieLink,
 };
 
 #if defined(ENABLE_NST) && defined(NVIDIA_SHMEM)
@@ -88,6 +91,47 @@ inline constexpr std::array<Row, 1> gpuPowerSmoothingProfileRows{{
      &tal::nst::gpu::ps_current_tmp_floor_percent, noValueUint32},
 }};
 
+/** GPU processor performance object: the PCIe bytes received and
+ *  transmitted. The four throttle durations of this object have no row:
+ *  nsmd publishes them whatever the supported mask of the response says,
+ *  so a counter the GPU does not support would be streamed as zero. */
+inline constexpr std::array<Row, 2> gpuPcieByteRows{{
+    {"xyz.openbmc_project.State.ProcessorPerformance", "PCIeRXBytes",
+     &tal::nst::gpu::pcie_rx_bytes},
+    {"xyz.openbmc_project.State.ProcessorPerformance", "PCIeTXBytes",
+     &tal::nst::gpu::pcie_tx_bytes},
+}};
+
+/** GPU reset statistics object: the reset counts, NaN until reported. */
+inline constexpr std::array<Row, 7> gpuResetRows{{
+    {"com.nvidia.ResetCounters.ResetCounterMetrics", "PF_FLR_ResetEntryCount",
+     &tal::nst::gpu::reset_pf_flr_entry_count},
+    {"com.nvidia.ResetCounters.ResetCounterMetrics", "PF_FLR_ResetExitCount",
+     &tal::nst::gpu::reset_pf_flr_exit_count},
+    {"com.nvidia.ResetCounters.ResetCounterMetrics",
+     "ConventionalResetEntryCount",
+     &tal::nst::gpu::reset_conventional_entry_count},
+    {"com.nvidia.ResetCounters.ResetCounterMetrics",
+     "ConventionalResetExitCount",
+     &tal::nst::gpu::reset_conventional_exit_count},
+    {"com.nvidia.ResetCounters.ResetCounterMetrics",
+     "FundamentalResetEntryCount",
+     &tal::nst::gpu::reset_fundamental_entry_count},
+    {"com.nvidia.ResetCounters.ResetCounterMetrics",
+     "FundamentalResetExitCount", &tal::nst::gpu::reset_fundamental_exit_count},
+    {"com.nvidia.ResetCounters.ResetCounterMetrics", "IRoTResetExitCount",
+     &tal::nst::gpu::reset_irot_exit_count},
+}};
+
+/** GPU processor object, PCIe link: the lanes in use and the lanes the
+ *  link supports at most. */
+inline constexpr std::array<Row, 2> gpuPcieLinkRows{{
+    {"xyz.openbmc_project.PCIe.PCIeECC", "LanesInUse",
+     &tal::nst::gpu::pcie_lanes_in_use},
+    {"xyz.openbmc_project.PCIe.PCIeECC", "MaxLanes",
+     &tal::nst::gpu::pcie_max_lanes},
+}};
+
 /** Bind a table of GPU rows to an object of a device; no-op for a device
  *  that is not a GPU. identitySuffix names a part of the GPU that is a
  *  device of its own in the stream (a port): "_" and the port name. */
@@ -113,6 +157,12 @@ constexpr std::span<const Row> rowsOf(RowSet set)
             return gpuPowerSmoothingRows;
         case RowSet::gpuPowerSmoothingProfile:
             return gpuPowerSmoothingProfileRows;
+        case RowSet::gpuPcieByte:
+            return gpuPcieByteRows;
+        case RowSet::gpuReset:
+            return gpuResetRows;
+        case RowSet::gpuPcieLink:
+            return gpuPcieLinkRows;
     }
     return {};
 }

@@ -614,6 +614,9 @@ void createProcessorPerformance(std::shared_ptr<NsmDevice> nsmDevice,
     nsmDevice->addSensor(pciRxTxSensor, priority);
     nsmDevice->addSensor(throttleReasonSensor, priority);
     nsmDevice->addSensor(throttleDurationSensor, priority, isLongRunning);
+    // NST: from here on the PCIe byte counters of this GPU carry their
+    // catalog rows (nst/nstRows.hpp).
+    nst::bindGpuRows(inventoryObjPath, *nsmDevice, nst::RowSet::gpuPcieByte);
 }
 
 void createPowerCap(std::shared_ptr<NsmDevice> nsmDevice, sdbusplus::bus_t& bus,
@@ -3954,6 +3957,9 @@ requester::Coroutine createProcessorFeature(SensorManager& manager,
         std::move(resetMetricsAssociationDef));
     nsmDevice->addDeviceSensors(resetStatisticsSensor);
     nsmDevice->addSensor(resetStatisticsSensor, resetMetricsPriority);
+    // NST: the reset counts of this GPU carry their catalog rows
+    // (nst/nstRows.hpp).
+    nst::bindGpuRows(resetPath, *nsmDevice, nst::RowSet::gpuReset);
 #endif
 
     co_return NSM_SUCCESS;

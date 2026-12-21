@@ -203,6 +203,7 @@ rule table), 6 to 9 (knobs), 10 (detail), 11 (read-out).
 | a part of a device bound with an identity suffix is a device of its own: its records carry the identity of the device and the suffix, one text per part; no identity while the device has none | `NstRows.PartOfADeviceCarriesItsOwnIdentity` |
 | GPU: the reported utilization, memory capacity in use and enforced power limit carry their rows; the value published at creation, the invalid-limit marker, the copy on another object and another device type carry none | `nsmCurrentUtilization.*NstRow*`, `nsmMemCapacityUtil.ReportedUtilizationIsTheNstRowOfTheGpu`, `NsmPowerCapFixture.EnforcedLimit*` |
 | GPU: the requested power limits, the remaining lifetime of the power smoothing circuitry and the floor percentage of the profile in effect take their bound rows | `NsmPowerCapFixture.RequestedLimitsAreNstRowsOfTheBoundGpu`, `nsmPowerSmoothing.LifetimeIsAnNstRowOfTheBoundGpu`, `NstRows.ProfileFloorPercentIsAnNstRowOfTheBoundGpu` |
+| GPU: the PCIe byte counters, the lanes of the PCIe link and the reset counts take their bound rows; a throttle duration has none | `NsmPciGroup5.ByteCountersAreNstRowsOfTheBoundGpu`, `NstRows.ResetCountsTakeTheirRows` |
 | `NsmPowerCap` without a device (default) feeds records with no NST facts, as before | existing `nsmProcessor/test/*` constructing `NsmPowerCap` with the old six arguments |
 | the read-out path is the NST root + `/devices/` + the URN with every character outside `[A-Za-z0-9]` as `_`; empty for an empty URN | `NstReadoutPath.UrnDashesBecomeUnderscoresUnderTheNstRoot` |
 | a read-out creates one object on that path with the six properties and one `InterfacesAdded`, no `PropertiesChanged`; the read-out identity keys the object and is not a property | `NstReadoutTest.DeviceAppearsOnTheNstPathWithItsSixProperties` |
@@ -383,6 +384,9 @@ read-out shows no period for these values and the catalog period stands.
 | `gpuPowerCapRows` | processor | `gpu::power_cap_requested_persistent`, `gpu::power_cap_requested_oneshot` (NaN when none) |
 | `gpuPowerSmoothingRows` | processor | `gpu::ps_lifetime_remaining` |
 | `gpuPowerSmoothingProfileRows` | processor | `gpu::ps_current_tmp_floor_percent` |
+| `gpuPcieByteRows` | processor | `gpu::pcie_rx_bytes`, `gpu::pcie_tx_bytes` |
+| `gpuPcieLinkRows` | processor | `gpu::pcie_lanes_in_use`, `gpu::pcie_max_lanes` |
+| `gpuResetRows` | reset statistics | the seven `gpu::reset_*` counts |
 
 Three more GPU values carry their row where they are handed to nvidia-tal,
 once the GPU has reported them: the utilization (`NsmCurrentUtilization`,

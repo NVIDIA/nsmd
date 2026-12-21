@@ -5611,6 +5611,88 @@ TEST(NstRows, ProfileFloorPercentIsAnNstRowOfTheBoundGpu)
     batch.clear();
     SharedMemoryManager::nstBindings.clear();
 }
+
+TEST(NsmPciGroup5, ByteCountersAreNstRowsOfTheBoundGpu)
+{
+    auto processorPerformanceIntf = std::make_shared<ProcessorPerformanceIntf>(
+        bus, inventoryObjPath.c_str());
+    uint8_t deviceId = 0;
+    nsm::NsmPciGroup5 bytesSensor(sensorName, sensorType,
+                                  processorPerformanceIntf, deviceId,
+                                  inventoryObjPath);
+    for (const auto& row : nst::gpuPcieByteRows)
+    {
+        EXPECT_EQ(row.interface,
+                  std::string_view(ProcessorPerformanceIntf::interface));
+    }
+    auto gpuPtr = discoveredDevice(NSM_DEV_ID_GPU);
+    auto& batch = SharedMemoryManager::telemetryData;
+    std::vector<uint8_t> raw;
+    SharedMemoryManager::nstBindings.clear();
+    nst::bindGpuRows(inventoryObjPath, *gpuPtr, nst::gpuPcieByteRows);
+    nst::bindGpuRows(inventoryObjPath, *gpuPtr, nst::gpuPcieLinkRows);
+
+    nsm_query_scalar_group_telemetry_group_5 data{};
+    data.PCIeRXDwords = 10;
+    data.PCIeTXDwords = 20;
+    batch.clear();
+    bytesSensor.updateReading(data);
+    const auto* received = recordOf("PCIeRXBytes");
+    ASSERT_NE(received, nullptr);
+    EXPECT_EQ(std::get<uint64_t>(received->value),
+              processorPerformanceIntf->pcIeRXBytes());
+    EXPECT_EQ(received->definition, &tal::nst::gpu::pcie_rx_bytes);
+    EXPECT_EQ(received->identity, "GPU_0");
+    const auto* transmitted = recordOf("PCIeTXBytes");
+    ASSERT_NE(transmitted, nullptr);
+    EXPECT_EQ(transmitted->definition, &tal::nst::gpu::pcie_tx_bytes);
+
+    // The lanes of the PCIe link are records of the processor object; the
+    // throttle durations of the processor are not catalog rows.
+    batch.clear();
+    SharedMemoryManager::cacheTALData(inventoryObjPath,
+                                      "xyz.openbmc_project.PCIe.PCIeECC",
+                                      "LanesInUse", raw, uint32_t{8});
+    SharedMemoryManager::cacheTALData(inventoryObjPath,
+                                      "xyz.openbmc_project.PCIe.PCIeECC",
+                                      "MaxLanes", raw, uint32_t{16});
+    SharedMemoryManager::cacheTALData(
+        inventoryObjPath, "xyz.openbmc_project.State.ProcessorPerformance",
+        "PowerLimitThrottleDuration", raw, uint64_t{0});
+    ASSERT_EQ(batch.size(), 3u);
+    EXPECT_EQ(batch[0].definition, &tal::nst::gpu::pcie_lanes_in_use);
+    EXPECT_EQ(batch[0].identity, "GPU_0");
+    EXPECT_EQ(batch[1].definition, &tal::nst::gpu::pcie_max_lanes);
+    EXPECT_EQ(batch[1].identity, "GPU_0");
+    EXPECT_EQ(batch[2].definition, nullptr);
+    batch.clear();
+    SharedMemoryManager::nstBindings.clear();
+}
+
+// The reset counts are records of the reset statistics object.
+TEST(NstRows, ResetCountsTakeTheirRows)
+{
+    const std::string path = "/xyz/openbmc_project/test/nst_reset";
+    const std::string iface = "com.nvidia.ResetCounters.ResetCounterMetrics";
+    auto gpuPtr = discoveredDevice(NSM_DEV_ID_GPU);
+    auto& batch = SharedMemoryManager::telemetryData;
+    std::vector<uint8_t> raw;
+    SharedMemoryManager::nstBindings.clear();
+    nst::bindGpuRows(path, *gpuPtr, nst::gpuResetRows);
+
+    batch.clear();
+    SharedMemoryManager::cacheTALData(path, iface, "PF_FLR_ResetEntryCount",
+                                      raw, 2.0);
+    SharedMemoryManager::cacheTALData(path, iface, "IRoTResetExitCount", raw,
+                                      0.0);
+    ASSERT_EQ(batch.size(), 2u);
+    EXPECT_EQ(batch[0].definition, &tal::nst::gpu::reset_pf_flr_entry_count);
+    EXPECT_EQ(batch[0].identity, "GPU_0");
+    // Zero is a count: it carries the row too.
+    EXPECT_EQ(batch[1].definition, &tal::nst::gpu::reset_irot_exit_count);
+    batch.clear();
+    SharedMemoryManager::nstBindings.clear();
+}
 #endif
 
 // ============================================================================

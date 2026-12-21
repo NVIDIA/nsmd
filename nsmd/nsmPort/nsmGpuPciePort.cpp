@@ -37,6 +37,7 @@
 #ifdef NVIDIA_SHMEM
 #include "sharedMemCommon.hpp"
 #endif
+#include "nst/nstRows.hpp"
 
 #include <cstdint>
 #include <unordered_map>
@@ -743,6 +744,10 @@ requester::Coroutine
     clearPCIeIntf->addClearCoutnerSensor(3, sensorGroup3);
     clearPCIeIntf->addClearCoutnerSensor(4, sensorGroup4);
     lg2::info("Type NSM_GPU_PCIe_0 all sensors created");
+    // NST: the lanes in use and the lanes supported of the PCIe link of
+    // this GPU, records of the processor object, carry their catalog rows
+    // (nst/nstRows.hpp).
+    nst::bindGpuRows(processorPath, *nsmDevice, nst::RowSet::gpuPcieLink);
 
     co_return NSM_SUCCESS;
 }
