@@ -250,15 +250,14 @@ requester::Coroutine
         for (const auto& [index, properties] :
              elementInterfaces(object, interface + ".Zones"))
         {
-            ZoneData zone{
-                std::to_string(index),
-                property<std::string>(*properties, "Type",
-                                      NsmTopology::defaultZoneType),
-                property<bool>(*properties, "RoutingEnabled", true),
-                property<std::vector<std::string>>(*properties, "Endpoints",
-                                                   {}),
-                property<std::vector<std::string>>(*properties, "Entities",
-                                                   {})};
+            ZoneData zone{std::to_string(index),
+                          property<std::string>(*properties, "Type",
+                                                NsmTopology::defaultZoneType),
+                          property<bool>(*properties, "RoutingEnabled", true),
+                          property<std::vector<std::string>>(*properties,
+                                                             "Endpoints", {}),
+                          property<std::vector<std::string>>(*properties,
+                                                             "Entities", {})};
             if (zone.endpoints.size() != zone.entities.size())
             {
                 lg2::error(

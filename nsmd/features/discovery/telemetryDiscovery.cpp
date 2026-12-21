@@ -19,10 +19,8 @@
 
 #include "libnsm/base.h"
 
-#include "dBusAsyncUtils.hpp"
 #include "features/overrides/overrideDecode.hpp"
 #include "features/paramTemplates.hpp"
-#include "utils.hpp"
 
 #include <phosphor-logging/lg2.hpp>
 #include <sdbusplus/message/native_types.hpp>
@@ -35,8 +33,6 @@ namespace nsm::features
 
 namespace
 {
-
-constexpr auto probeInterface = "xyz.openbmc_project.Configuration.Probe";
 
 std::optional<std::string> getString(const dbus::PropertyMap& props,
                                      const std::string& key)
@@ -79,30 +75,14 @@ REGISTER_EM_WATCH({}, {telemetryInterface, telemetryOverridesInterface})
 
 } // namespace
 
-TelemetryDiscovery::TelemetryDiscovery(
-    const common::Event& event,
-    std::function<void(DiscoveredDevice)> onDevice) :
-    onDevice(std::move(onDevice))
+TelemetryDiscovery::Scan TelemetryDiscovery::newDevices()
 {
-    deferScan = std::make_unique<sdeventplus::source::Defer>(
-        event, [this](sdeventplus::source::EventBase&) { scan(); });
-    added = EmWatcher::instance().onAdded(
-        {{}, {telemetryInterface}},
-        [this](const std::string& path, const std::string&) {
-        enqueue(path);
-    });
-}
-
-void TelemetryDiscovery::forget(const std::string& telemetryPath)
-{
-    seen.erase(telemetryPath);
-}
-
-void TelemetryDiscovery::scan()
-{
-    // Collected first: enqueue may read into the cache.
+    // The record list is collected before anything is reported, and the
+    // Names are marked handled here, before any device creation starts
+    Scan scan;
+    auto& watcher = EmWatcher::instance();
     std::vector<std::string> records;
-    auto [begin, end] = EmWatcher::instance().range(EmWatcher::inventoryRoot);
+    auto [begin, end] = watcher.range(EmWatcher::inventoryRoot);
     for (auto it = begin; it != end; ++it)
     {
         if (it->second.interfaces.contains(telemetryInterface))
@@ -110,62 +90,29 @@ void TelemetryDiscovery::scan()
             records.push_back(it->first);
         }
     }
-    lg2::info("NSM_Telemetry cached records: {COUNT}", "COUNT",
-              records.size());
+    scan.total = static_cast<unsigned>(records.size());
     for (const auto& record : records)
     {
-        enqueue(record);
-    }
-}
-
-void TelemetryDiscovery::enqueue(const std::string& telemetryPath)
-{
-    // The scan and the watcher can both report a record, and a record
-    // changed after its device was created is not applied.
-    if (!seen.insert(telemetryPath).second)
-    {
-        lg2::info("NSM_Telemetry {PATH} already handled, ignored", "PATH",
-                  telemetryPath);
-        return;
-    }
-    pending.push(telemetryPath);
-    requester::Coroutine::assign(taskHandle,
-                                 [this]() { return processQueue(); });
-}
-
-requester::Coroutine TelemetryDiscovery::processQueue()
-{
-    while (!pending.empty())
-    {
-        auto telemetryPath = std::move(pending.front());
-        pending.pop();
         DiscoveredDevice device;
-        uint8_t rc = co_await readDevice(telemetryPath, device);
-        if (rc != NSM_SW_SUCCESS)
+        if (readDevice(record, device) != NSM_SW_SUCCESS)
         {
-            // The cache ignores a republished record: no retry until nsmd
-            // restarts.
-            lg2::error(
-                "NSM_Telemetry {PATH}: not read, device skipped until nsmd restarts",
-                "PATH", telemetryPath);
-            seen.erase(telemetryPath);
+            ++scan.failed;
             continue;
         }
-        if (onDevice)
+        if (!handled.insert(device.name).second)
         {
-            onDevice(std::move(device));
+            ++scan.handled;
+            continue;
         }
+        scan.devices.push_back(std::move(device));
     }
-    // coverity[missing_return]
-    co_return NSM_SW_SUCCESS;
+    return scan;
 }
 
-requester::Coroutine TelemetryDiscovery::readDevice(std::string telemetryPath,
-                                                    DiscoveredDevice& out)
+uint8_t TelemetryDiscovery::readDevice(const std::string& telemetryPath,
+                                       DiscoveredDevice& out)
 {
     out.telemetryPath = telemetryPath;
-    const std::string entityPath =
-        sdbusplus::object_path(telemetryPath).parent_path().str;
 
     auto& watcher = EmWatcher::instance();
     const auto* cachedRecord = watcher.find(telemetryPath, telemetryInterface);
@@ -173,34 +120,34 @@ requester::Coroutine TelemetryDiscovery::readDevice(std::string telemetryPath,
     {
         lg2::error("NSM_Telemetry {PATH}: record not in the EM cache", "PATH",
                    telemetryPath);
-        // coverity[missing_return]
-        co_return NSM_SW_ERROR_DATA;
+        return NSM_SW_ERROR_DATA;
     }
     dbus::PropertyMap record = toPropertyMap(*cachedRecord);
 
-    // The record's own Name is "NSM_Telemetry"; the device name is the
-    // entity's. A failed read is logged by the helper and fails the device
-    // below.
-    dbus::PropertyMap probe = co_await utils::coGetAllDbusProperty(
-        EmWatcher::entityManagerService, entityPath, probeInterface);
-
-    auto name = getString(probe, "Name");
+    // The record's Name is "$Name" in the configuration, so EM publishes the
+    // entity's Name in it
+    auto name = getString(record, "Name");
     auto kind = getString(record, "Kind");
     auto instance = getUnsigned(record, "InstanceNumber");
     if (!name || !kind || !instance)
     {
         lg2::error(
-            "NSM_Telemetry {PATH}: entity Name, record Kind and InstanceNumber are required",
+            "NSM_Telemetry {PATH}: record Name, Kind and InstanceNumber are required",
             "PATH", telemetryPath);
-        // coverity[missing_return]
-        co_return NSM_SW_ERROR_DATA;
+        return NSM_SW_ERROR_DATA;
+    }
+    if (name->empty() || *name == "NSM_Telemetry")
+    {
+        lg2::error(
+            "NSM_Telemetry {PATH}: record Name '{NAME}' is not a device name; the configuration must set \"Name\": \"$Name\"",
+            "PATH", telemetryPath, "NAME", *name);
+        return NSM_SW_ERROR_DATA;
     }
     if (*instance > 0xff)
     {
         lg2::error("NSM_Telemetry {NAME}: InstanceNumber {INST} out of range",
                    "NAME", *name, "INST", *instance);
-        // coverity[missing_return]
-        co_return NSM_SW_ERROR_DATA;
+        return NSM_SW_ERROR_DATA;
     }
     out.name = *name;
     out.kind = *kind;
@@ -212,8 +159,7 @@ requester::Coroutine TelemetryDiscovery::readDevice(std::string telemetryPath,
         if (!eid || *eid > 0xff)
         {
             lg2::error("NSM_Telemetry {NAME}: invalid EID", "NAME", out.name);
-            // coverity[missing_return]
-            co_return NSM_SW_ERROR_DATA;
+            return NSM_SW_ERROR_DATA;
         }
         out.eid = static_cast<eid_t>(*eid);
     }
@@ -243,17 +189,8 @@ requester::Coroutine TelemetryDiscovery::readDevice(std::string telemetryPath,
         out.variables.emplace(key, std::move(value));
     }
 
-    // Cached, or read now when its InterfacesAdded was missed (nsmd
-    // restarted while EM was publishing).
-    EmWatcher::Read read = EmWatcher::Read::Failed;
-    co_await watcher.get(telemetryPath, telemetryOverridesInterface, read);
-    if (read == EmWatcher::Read::Failed)
-    {
-        lg2::error("NSM_Telemetry {NAME}: ParameterOverrides not read",
-                   "NAME", out.name);
-        // coverity[missing_return]
-        co_return NSM_SW_ERROR_DATA;
-    }
+    // From the cache only: EM publishes the overrides before the record and
+    // the record before TopologyReadiness, so a missing interface is absent
     if (const auto* cached = watcher.find(telemetryPath,
                                           telemetryOverridesInterface))
     {
@@ -276,8 +213,7 @@ requester::Coroutine TelemetryDiscovery::readDevice(std::string telemetryPath,
         "NSM_Telemetry {PATH}: Name={NAME} Kind={KIND} variables={VARIABLES} overrides={COUNT}",
         "PATH", telemetryPath, "NAME", out.name, "KIND", out.kind, "VARIABLES",
         out.variables.size(), "COUNT", out.telemetry.size());
-    // coverity[missing_return]
-    co_return NSM_SW_SUCCESS;
+    return NSM_SW_SUCCESS;
 }
 
 } // namespace nsm::features

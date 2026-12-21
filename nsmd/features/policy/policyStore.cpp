@@ -19,10 +19,8 @@
 
 #include "libnsm/base.h"
 
-#include "dBusAsyncUtils.hpp"
 #include "features/overrides/overrideDecode.hpp"
 #include "features/paramTemplates.hpp"
-#include "utils.hpp"
 
 #include <phosphor-logging/lg2.hpp>
 
@@ -66,73 +64,33 @@ std::optional<unsigned> entryIndex(std::string_view interface)
     return index;
 }
 
+REGISTER_EM_WATCH({}, {policyInterface}, {policyEntryPrefix})
+
 } // namespace
 
-PolicyStore::PolicyStore(sdbusplus::bus_t& bus, std::function<void()> onReady) :
-    onReady(std::move(onReady))
+PolicyStore::Load PolicyStore::load()
 {
-    // Registered before arm() looks TopologyReadiness up, so one published in
-    // between is still seen.
-    lateMatch = std::make_unique<sdbusplus::bus::match_t>(
-        bus,
-        sdbusplus::bus::match::rules::interfacesAdded(
-            "/xyz/openbmc_project/inventory"),
-        [this](sdbusplus::message::message& msg) { interfacesAdded(msg); });
-    filledSubscription = EmWatcher::instance().onFilled([this]() {
-        if (isReady && this->onReady)
+    Load result;
+    auto& watcher = EmWatcher::instance();
+    // Records load in path order within a round. A Kind defined twice is a
+    // config error: the first record loaded wins and the other is logged.
+    // Across rounds the earlier round wins, whatever the paths.
+    auto [begin, end] = watcher.range(EmWatcher::inventoryRoot);
+    for (auto it = begin; it != end; ++it)
+    {
+        if (!it->second.interfaces.contains(policyInterface))
         {
-            this->onReady();
+            continue;
         }
-    });
-}
-
-bool PolicyStore::ready() const
-{
-    return isReady && EmWatcher::instance().filled();
-}
-
-void PolicyStore::arm()
-{
-    if (armed)
-    {
-        return;
+        ++result.records;
+        if (!loaded.insert(it->first).second)
+        {
+            continue;
+        }
+        ++result.added;
+        loadRecord(it->first, it->second);
     }
-    armed = true;
-    if (topologyReady)
-    {
-        startLoad();
-        return;
-    }
-    requester::Coroutine::assign(lookupHandle,
-                                 [this]() { return lookupTopology(); });
-}
-
-requester::Coroutine PolicyStore::lookupTopology()
-{
-    GetSubTreeResponse subtree = co_await utils::coGetSubTree(
-        "/xyz/openbmc_project/inventory", 0,
-        dbus::Interfaces{topologyReadinessInterface});
-    if (subtree.empty())
-    {
-        lg2::info("Feature policy: waiting for TopologyReadiness");
-        // coverity[missing_return]
-        co_return NSM_SW_SUCCESS;
-    }
-    lg2::info("Feature policy: TopologyReadiness found by lookup");
-    topologyReady = true;
-    startLoad();
-    // coverity[missing_return]
-    co_return NSM_SW_SUCCESS;
-}
-
-void PolicyStore::startLoad()
-{
-    if (readStarted)
-    {
-        return;
-    }
-    readStarted = true;
-    requester::Coroutine::assign(taskHandle, [this]() { return run(); });
+    return result;
 }
 
 std::vector<Override> PolicyStore::overridesFor(std::string_view kind,
@@ -178,55 +136,11 @@ std::map<std::string, dbus::Value>
     return out;
 }
 
-requester::Coroutine PolicyStore::run()
+void PolicyStore::loadRecord(const std::string& path,
+                             const CachedObject& object)
 {
-    co_await load();
-
-    isReady = true;
-    lg2::info("Feature policy ready: {KINDS} kinds", "KINDS", byKind.size());
-    if (!EmWatcher::instance().filled())
-    {
-        lg2::info("Feature policy: waiting for the EM cache");
-    }
-    else if (onReady)
-    {
-        onReady();
-    }
-    // coverity[missing_return]
-    co_return NSM_SW_SUCCESS;
-}
-
-requester::Coroutine PolicyStore::load()
-{
-    GetSubTreeResponse subtree = co_await utils::coGetSubTree(
-        "/xyz/openbmc_project/inventory", 0, dbus::Interfaces{policyInterface});
-    if (subtree.empty())
-    {
-        lg2::info("No NSM_Policy records");
-        // coverity[missing_return]
-        co_return NSM_SW_SUCCESS;
-    }
-
-    // Duplicate-Kind resolution is by path, not mapper order.
-    std::ranges::sort(subtree, {},
-                      [](const auto& e) -> const auto& { return e.first; });
-    for (const auto& [path, services] : subtree)
-    {
-        if (services.empty())
-        {
-            continue;
-        }
-        co_await loadRecord(path, services.front().first);
-    }
-    // coverity[missing_return]
-    co_return NSM_SW_SUCCESS;
-}
-
-requester::Coroutine PolicyStore::loadRecord(std::string path,
-                                             std::string service)
-{
-    dbus::PropertyMap base =
-        co_await utils::coGetAllDbusProperty(service, path, policyInterface);
+    const auto baseIt = object.interfaces.find(policyInterface);
+    dbus::PropertyMap base = toPropertyMap(baseIt->second);
     auto kindIt = base.find("Kind");
     const auto* kind = kindIt == base.end()
                            ? nullptr
@@ -236,8 +150,7 @@ requester::Coroutine PolicyStore::loadRecord(std::string path,
         lg2::error("NSM_Policy {PATH}: Kind is required, record ignored",
                    "PATH", path);
         strictFail();
-        // coverity[missing_return]
-        co_return NSM_SW_ERROR_DATA;
+        return;
     }
     if (auto [owner, inserted] = kindOwner.try_emplace(*kind, path); !inserted)
     {
@@ -245,36 +158,26 @@ requester::Coroutine PolicyStore::loadRecord(std::string path,
             "NSM_Policy {PATH}: Kind {KIND} already defined by {OWNER}, record ignored",
             "PATH", path, "KIND", *kind, "OWNER", owner->second);
         strictFail();
-        // coverity[missing_return]
-        co_return NSM_SW_ERROR_DATA;
+        return;
     }
 
     // EM announces the Policy<N> interfaces before the NSM_Policy interface,
-    // and every record before TopologyReadiness, so all of them are listed.
-    MapperServiceMap serviceMap =
-        co_await utils::coGetServiceMap(path, dbus::Interfaces{});
-    std::map<unsigned, std::string> entryInterfaces;
-    for (const auto& [owner, interfaces] : serviceMap)
+    // and every record before TopologyReadiness, so all of them are cached.
+    std::map<unsigned, std::pair<std::string, const CachedProperties*>>
+        entryInterfaces;
+    for (const auto& [interface, properties] : object.interfaces)
     {
-        if (owner != service)
+        if (auto index = entryIndex(interface))
         {
-            continue;
-        }
-        for (const auto& interface : interfaces)
-        {
-            if (auto index = entryIndex(interface))
-            {
-                entryInterfaces.emplace(*index, interface);
-            }
+            entryInterfaces.emplace(*index, std::pair{interface, &properties});
         }
     }
 
     auto& entries = byKind[*kind];
-    for (const auto& [index, interface] : entryInterfaces)
+    for (const auto& [index, element] : entryInterfaces)
     {
+        const auto& props = *element.second;
         const std::string source = std::format("{}:Policy{}", path, index);
-        PolicyEntryMap props =
-            co_await coGetAllAs<PolicyEntryMap>(service, path, interface);
 
         // EM does not publish an empty array, so "Devices": [] arrives as a
         // missing property; both apply the entry to every device of the Kind.
@@ -336,40 +239,6 @@ requester::Coroutine PolicyStore::loadRecord(std::string path,
     }
     lg2::info("NSM_Policy {PATH}: Kind={KIND} entries={COUNT}", "PATH", path,
               "KIND", *kind, "COUNT", entryInterfaces.size());
-    // coverity[missing_return]
-    co_return NSM_SW_SUCCESS;
-}
-
-void PolicyStore::interfacesAdded(sdbusplus::message::message& msg)
-{
-    sdbusplus::object_path objPath;
-    AddedInterfaces interfaces;
-    try
-    {
-        msg.read(objPath, interfaces);
-    }
-    catch (const std::exception&)
-    {
-        return;
-    }
-    if (interfaces.contains(topologyReadinessInterface))
-    {
-        lg2::info("Feature policy: TopologyReadiness published on {PATH}",
-                  "PATH", objPath.str);
-        topologyReady = true;
-        if (armed)
-        {
-            startLoad();
-        }
-        return;
-    }
-    // One added before the read starts is picked up by load().
-    if (readStarted && interfaces.contains(policyInterface))
-    {
-        lg2::error(
-            "NSM_Policy {PATH} added after the policy was read; not applied until nsmd restarts",
-            "PATH", objPath.str);
-    }
 }
 
 } // namespace nsm::features

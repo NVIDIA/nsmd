@@ -2349,7 +2349,7 @@ TEST_F(NsmPortSensorCreateTestFixture,
 }
 
 // PortLocationEnabled false drops the port location even when EM gives its
-// values (HGX-R: the port name is reused as the location code)
+// values (e.g. when the port name is reused as the location code)
 TEST_F(NsmPortSensorCreateTestFixture, portLocationDisabledCreatesNoDecorators)
 {
     dbus::PropertyMap properties = {
@@ -3418,8 +3418,7 @@ TEST_F(NsmPortSensorCreateTestFixture, createPortSensor_TopologyEntryLinks)
         std::string("fabrics/HGX_NVLinkFabric_0/Switches/NVSwitch_7");
     links["Port"] = std::vector<std::string>{"NVLinkTopo_1"};
     links["PeerPort"] = std::vector<std::string>{"NVLink_40"};
-    auto fill = features::EmWatcher::instance().fillWatch(
-        {{NsmTopology::topologyRoot}, {}});
+    auto fill = features::EmWatcher::instance().takeSnapshot();
     EXPECT_TRUE(fill.done());
 
     dbus::PropertyMap properties = {
@@ -3500,14 +3499,19 @@ TEST_F(NsmPortSensorCreateTestFixture, createPortSensor_NoTopologyEntry)
     NsmTopology::reset();
 }
 
-// TopologyLinkInterface without the association names: no topology read
+// TopologyLinkInterface without the association names: no topology read.
+// Other lookups (e.g. the LLDP NSM_NetworkAdapter lookup) may happen.
 TEST_F(NsmPortSensorCreateTestFixture,
        createPortSensor_TopologyWithoutAssociationNames)
 {
     using namespace nsm;
 
     NsmTopology::reset();
-    EXPECT_CALL(mockDBus, getSubtree(_, _, _)).Times(0);
+    EXPECT_CALL(mockDBus, getSubtree(_, _, _))
+        .WillRepeatedly(Return(GetSubTreeResponse{}));
+    EXPECT_CALL(mockDBus,
+                getSubtree(std::string(NsmTopology::topologyRoot), _, _))
+        .Times(0);
 
     dbus::PropertyMap properties = {
         {"Name", std::string("NVLinkTopoNoNames")},

@@ -520,7 +520,7 @@ TEST(DeviceListsTest, GpuTemp1_ParameterIdOverride_AcceptedAndKeepsStatic)
         gpuFeature(fresh, "Temp_1").params.contains("LowerFatalParameterId"));
 }
 
-// cx9_io Port location is on by default (VR BMC); HGX-R turns it off by policy
+// cx9_io Port location is on by default; a platform policy can turn it off
 TEST(DeviceListsTest, CxIoPort_PortLocationEnabledDefaultsOn)
 {
     const auto features = cxIoFeatures();

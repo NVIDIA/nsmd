@@ -130,8 +130,8 @@ SensorManagerImpl::SensorManagerImpl(
     // Only discovery path: the legacy NSM_* scan above is disabled, so
     // NSM_WriteProtect and NSM_Poll_Ready records are not served.
     features::EmWatcher::instance().start(bus, event);
-    deviceCoordinator = std::make_unique<features::DeviceCoordinator>(
-        *this, bus, event, [this]() {
+    deviceCoordinator =
+        std::make_unique<features::DeviceCoordinator>(*this, event, [this]() {
         newSensorEvent = std::make_unique<sdeventplus::source::Defer>(
             this->event,
             [this](sdeventplus::source::EventBase&) { startPolling(); });

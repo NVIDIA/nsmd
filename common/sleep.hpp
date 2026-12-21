@@ -28,6 +28,7 @@
 #include <sdeventplus/source/event.hpp>
 
 #include <coroutine>
+#include <optional>
 
 namespace common
 {
@@ -64,6 +65,10 @@ struct Sleep
 
     /** @brief Handle to resume the suspended coroutine. */
     std::coroutine_handle<> resumeHandle;
+
+    /** @brief sd-event priority of the timer source; unset keeps the default
+     *  (normal). A larger value runs later than pending normal events. */
+    std::optional<int64_t> sourcePriority;
 
     /** @brief Timer callback that resumes the coroutine.
      * This is called by the event loop when the timeout occurs.
@@ -121,6 +126,14 @@ struct Sleep
 
         // sd_event_source_set_priority(eventSource, priority);
 
+        // An explicit priority (common::Yield) is applied; a failure keeps the
+        // default priority, so the coroutine still resumes
+        if (sourcePriority)
+        {
+            sd_event_source_set_priority(event.get(), eventSource,
+                                         *sourcePriority);
+        }
+
         return true; // Coroutine suspended successfully
     }
 
@@ -138,10 +151,12 @@ struct Sleep
      * @param durationInMsec Duration of the sleep in microseconds.
      */
     Sleep(const common::Event& event, uint64_t durationInUsec,
-          TimerEventPriority priority) :
+          TimerEventPriority priority,
+          std::optional<int64_t> sourcePriority = std::nullopt) :
         event(event), durationInUsec(durationInUsec),
         timerEventPriority(priority),
-        rc(NSM_SW_SUCCESS) // Initialize the result code to success
+        rc(NSM_SW_SUCCESS), // Initialize the result code to success
+        sourcePriority(sourcePriority)
     {}
 #ifdef COVERAGE_DISABLE_COROUTINES
     operator nsm_sw_codes() const

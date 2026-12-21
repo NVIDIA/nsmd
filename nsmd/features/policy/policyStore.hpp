@@ -20,13 +20,7 @@
 #include "features/discovery/emWatcher.hpp"
 #include "features/feature.hpp"
 
-#include <sdbusplus/bus.hpp>
-#include <sdbusplus/bus/match.hpp>
-
-#include <coroutine>
-#include <functional>
 #include <map>
-#include <memory>
 #include <set>
 #include <string>
 #include <string_view>
@@ -37,28 +31,29 @@ namespace nsm::features
 
 /** @brief Cache of the platform policy (NSM_Policy records)
  *
- *  Every NSM_Policy record is read once into an immutable cache, and onReady
- *  is called, when arm() has been called and entity-manager has published
- *  Configuration.TopologyReadiness. A platform that does not publish it never
- *  becomes ready. No records still makes the cache ready. Records added
- *  after the read are logged and not applied. onReady also waits for the EM
- *  cache fill (EmWatcher), which the device features read.
+ *  load() is called at the start of each readiness round. It reads the
+ *  NSM_Policy records from the EM cache; it makes no D-Bus call. A record
+ *  already loaded is kept as it is (one-way flow); a new record is added and
+ *  applies to devices created from then on.
  */
 class PolicyStore
 {
   public:
-    PolicyStore(sdbusplus::bus_t& bus, std::function<void()> onReady);
+    /** @brief Result of one load */
+    struct Load
+    {
+        /** @brief NSM_Policy records in the cache */
+        unsigned records = 0;
+        /** @brief Records read for the first time */
+        unsigned added = 0;
+    };
 
+    PolicyStore() = default;
     PolicyStore(const PolicyStore&) = delete;
     PolicyStore& operator=(const PolicyStore&) = delete;
 
-    /** @brief Read the policy now if TopologyReadiness is published, otherwise
-     *  once it is. Only the first call has an effect.
-     */
-    void arm();
-
-    /** @brief The policy is read and the EM cache is filled */
-    bool ready() const;
+    /** @brief Read the NSM_Policy records not loaded yet from the EM cache */
+    Load load();
 
     /** @brief Overrides of the entries of this Kind that list the device, or
      *  list no devices, in entry index order
@@ -81,24 +76,10 @@ class PolicyStore
         std::map<std::string, dbus::Value> templateValues;
     };
 
-    requester::Coroutine lookupTopology();
-    requester::Coroutine run();
-    requester::Coroutine load();
-    requester::Coroutine loadRecord(std::string path, std::string service);
-    void interfacesAdded(sdbusplus::message::message& msg);
-    void startLoad();
+    void loadRecord(const std::string& path, const CachedObject& object);
 
-    std::function<void()> onReady;
-    std::unique_ptr<sdbusplus::bus::match_t> lateMatch;
-    std::unique_ptr<EmWatcher::Subscription> filledSubscription;
-
-    bool armed = false;
-    bool topologyReady = false;
-    bool readStarted = false;
-    bool isReady = false;
-    std::coroutine_handle<> lookupHandle;
-    std::coroutine_handle<> taskHandle;
-
+    /** @brief Records read already, by path */
+    std::set<std::string, std::less<>> loaded;
     /** @brief Kind -> entries, in index order */
     std::map<std::string, std::vector<Entry>, std::less<>> byKind;
     /** @brief Kind -> path of the record that owns it */

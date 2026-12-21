@@ -67,7 +67,7 @@ void fillCache()
     auto [begin, end] = watcher.range(topologyRoot);
     if (begin == end)
     {
-        auto task = watcher.fillWatch({{NsmTopology::topologyRoot}, {}});
+        auto task = watcher.takeSnapshot();
         EXPECT_TRUE(task.done());
     }
 }
@@ -135,11 +135,12 @@ struct NsmFabricTest : public Test, public utils::DBusTest
              {"accelerator/GPU_1"});
     }
 
-    static std::shared_ptr<NsmFabric> load()
+    static std::shared_ptr<NsmFabric>
+        load(const std::string& fabricType = nvlinkType)
     {
         fillCache();
         std::shared_ptr<NsmFabric> fabric;
-        auto task = NsmFabric::getOrCreate("Fabric_T", nvlinkType, fabric);
+        auto task = NsmFabric::getOrCreate("Fabric_T", fabricType, fabric);
         EXPECT_TRUE(task.done());
         return fabric;
     }
@@ -206,13 +207,11 @@ TEST_F(NsmFabricTest, FindEntry_NoEntryOrOtherInterface)
     EXPECT_TRUE(find("GPU_0", "NVLinkLinks").has_value());
 }
 
-TEST_F(NsmFabricTest, FindEntry_SubtreeAndEntryReadOnce)
+TEST_F(NsmFabricTest, FindEntry_ReadFromCacheOnce_NoDBus)
 {
     const auto entryPath = topologyRoot + "/Fabric_T/GPU_0";
-    expose(entryPath, {linksInterface, linksInterface + ".Links0"});
-    EXPECT_CALL(mockDBus, getSubtree(topologyRoot, 0, _))
-        .Times(1)
-        .WillOnce(Return(subtree));
+    // The topology comes from the EM snapshot; lookups make no D-Bus call
+    EXPECT_CALL(mockDBus, getSubtree(_, _, _)).Times(0);
     link(entryPath, linksInterface + ".Links0", "fabrics/Fabric_T/Switches/A",
          {"NVLink_0"}, {"NVLink_10"});
 
@@ -309,10 +308,11 @@ TEST_F(NsmFabricTest, Load_ZoneNamedByItsIndex)
             zonesInterface + ".Zones0"});
     zone(zonesInterface + ".Zones0", true, {"GPU_0"}, {"accelerator/GPU_0"});
     zone(zonesInterface + ".Zones2", true, {"GPU_1"}, {"accelerator/GPU_1"});
-    // EM publishes an all-digit Name as a number; the index names the zone
-    utils::MockDbusAsync::propertyMap(topologyRoot + "/Fabric_T/Zones",
-                                      zonesInterface + ".Zones2")["Name"] =
-        uint64_t{7};
+    // EM publishes an all-digit Name as a number; the index names the zone.
+    // dbus() rather than propertyMap(), which clears the map.
+    utils::MockDbusAsync::dbus()[topologyRoot + "/Fabric_T/Zones"]
+                                [zonesInterface + ".Zones2"]["Name"] =
+                                    uint64_t{7};
     publish();
 
     auto fabric = load();
@@ -360,6 +360,29 @@ TEST_F(NsmFabricTest, Load_NoTopologyRecord_NoFabricObject)
     fabric->addAssociations({{"parent_chassis", "fabrics", "/c"}});
     EXPECT_FALSE(fabric->associationDefIntf);
     EXPECT_EQ(fabric->associations.size(), 1u);
+}
+
+TEST_F(NsmFabricTest, Load_InvalidFabricType_NoFabricZonesOrEndpoints)
+{
+    twoZones();
+    publish();
+
+    auto fabric =
+        load("xyz.openbmc_project.Inventory.Item.Fabric.FabricType.Bogus");
+    ASSERT_NE(fabric, nullptr);
+    // Nothing is published: no fabric with a default type, and no zone or
+    // endpoint pointing at it
+    EXPECT_FALSE(fabric->created());
+    EXPECT_FALSE(fabric->associationDefIntf);
+    EXPECT_TRUE(fabric->zones.empty());
+    EXPECT_EQ(fabric->endpoint(gpu0), nullptr);
+    EXPECT_EQ(fabric->endpoint(gpu1), nullptr);
+
+    // Not retried: a later caller with a valid type gets the same, empty
+    // fabric
+    EXPECT_EQ(load(), fabric);
+    EXPECT_FALSE(fabric->created());
+    EXPECT_TRUE(fabric->zones.empty());
 }
 
 TEST_F(NsmFabricTest, Load_EndpointSwitchLinksFromItsEntry)

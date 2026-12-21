@@ -17,22 +17,10 @@
 
 #include "libnsm/base.h"
 
-#include "common/event.hpp"
 #include "features/feature.hpp"
 #include "features/overrides/overrideDecode.hpp"
-#include "test/mockDBusHandler.hpp"
 
-#include <sdbusplus/bus.hpp>
-#include <sdbusplus/bus/match.hpp>
-#include <sdeventplus/source/event.hpp>
-
-#include <coroutine>
-#include <functional>
 #include <map>
-#include <memory>
-#include <optional>
-#include <queue>
-#include <set>
 #include <string>
 #include <vector>
 
@@ -49,73 +37,49 @@ using namespace std::string_literals;
 namespace
 {
 
-constexpr auto probeInterface = "xyz.openbmc_project.Configuration.Probe";
 constexpr auto entityPath =
     "/xyz/openbmc_project/inventory/system/board/HGX_GPU_0";
+// The record Name is "$Name", so EM publishes it under the device name
 constexpr auto recordPath =
-    "/xyz/openbmc_project/inventory/system/board/HGX_GPU_0/NSM_Telemetry";
+    "/xyz/openbmc_project/inventory/system/board/HGX_GPU_0/HGX_GPU_0";
+constexpr auto otherRecordPath =
+    "/xyz/openbmc_project/inventory/system/board/HGX_GPU_SXM_1/HGX_GPU_SXM_1";
 
 } // namespace
 
-class TelemetryDiscoveryTest : public ::testing::Test, public utils::DBusTest
+class TelemetryDiscoveryTest : public ::testing::Test
 {
   protected:
-    common::Event event;
-    std::vector<DiscoveredDevice> found;
-    TelemetryDiscovery discovery{event, [this](DiscoveredDevice device) {
-        found.push_back(std::move(device));
-    }};
+    TelemetryDiscovery discovery;
+
+    TelemetryDiscoveryTest()
+    {
+        EmWatcher::instance().reset();
+    }
 
     ~TelemetryDiscoveryTest() override
     {
         EmWatcher::instance().reset();
     }
 
-    static void publishProbe()
+    // Caches a minimal record at path; returns it
+    static CachedProperties& publish(const std::string& path = recordPath,
+                                     const std::string& name = "HGX_GPU_0")
     {
-        utils::MockDbusAsync::serviceMap() = {
-            {EmWatcher::entityManagerService,
-             dbus::Interfaces{telemetryInterface}}};
-        utils::MockDbusAsync::propertyMap(entityPath, probeInterface)["Name"] =
-            "HGX_GPU_0"s;
-    }
-
-    // Publishes the entity Name and caches a minimal record (no onAdded
-    // callback); returns the cached record
-    static CachedProperties& publish()
-    {
-        publishProbe();
-        auto& record = EmWatcher::instance()
-                           .cache[recordPath]
-                           .interfaces[telemetryInterface];
+        auto& record =
+            EmWatcher::instance().cache[path].interfaces[telemetryInterface];
+        record["Name"] = name;
         record["Kind"] = "gpu_sxm"s;
         record["InstanceNumber"] = uint64_t(0);
         return record;
     }
 
-    static void listOverrides()
+    static uint8_t read(DiscoveredDevice& out)
     {
-        utils::MockDbusAsync::serviceMap() = {
-            {EmWatcher::entityManagerService,
-             dbus::Interfaces{telemetryInterface,
-                              telemetryOverridesInterface}}};
+        return TelemetryDiscovery::readDevice(recordPath, out);
     }
 
-    static dbus::PropertyMap& probe()
-    {
-        return utils::MockDbusAsync::dbus()[sdbusplus::object_path(entityPath)]
-                                           [probeInterface];
-    }
-
-    uint8_t read(DiscoveredDevice& out)
-    {
-        auto co = discovery.readDevice(recordPath, out);
-        EXPECT_TRUE(co.done());
-        EXPECT_FALSE(co.exception());
-        return co.data();
-    }
-
-    uint8_t read()
+    static uint8_t read()
     {
         DiscoveredDevice out;
         return read(out);
@@ -125,7 +89,6 @@ class TelemetryDiscoveryTest : public ::testing::Test, public utils::DBusTest
 TEST_F(TelemetryDiscoveryTest, FullRecord_DeviceRead)
 {
     auto& record = publish();
-    record["Name"] = "NSM_Telemetry"s;
     record["Type"] = "NSM_Telemetry"s;
     record["InstanceNumber"] = uint64_t(3);
     record["EID"] = uint64_t(12);
@@ -146,6 +109,7 @@ TEST_F(TelemetryDiscoveryTest, FullRecord_DeviceRead)
     EXPECT_EQ(out.platformPrefix, "HGX_");
     EXPECT_TRUE(out.variables.contains("GpuIndex"));
     EXPECT_FALSE(out.variables.contains("device"));
+    EXPECT_FALSE(out.variables.contains("Name"));
     EXPECT_FALSE(out.variables.contains("Kind"));
     EXPECT_FALSE(out.variables.contains("EID"));
     EXPECT_FALSE(out.variables.contains("ParentChassis"));
@@ -166,31 +130,14 @@ TEST_F(TelemetryDiscoveryTest, MinimalRecord_NoOptionalFields)
 
 TEST_F(TelemetryDiscoveryTest, NotCached_ReturnsErrorData)
 {
-    publishProbe();
     EXPECT_EQ(read(), NSM_SW_ERROR_DATA);
 }
 
-TEST_F(TelemetryDiscoveryTest, OverridesNotRead_ReturnsErrorData)
+TEST_F(TelemetryDiscoveryTest, OverridesNotCached_Absent)
 {
     publish();
-    listOverrides();
-    EXPECT_EQ(read(), NSM_SW_ERROR_DATA);
-    EXPECT_FALSE(
-        EmWatcher::instance().find(recordPath, telemetryOverridesInterface));
-}
-
-TEST_F(TelemetryDiscoveryTest, OverridesNotCached_ReadAndCached)
-{
-    publish();
-    listOverrides();
-    utils::MockDbusAsync::propertyMap(recordPath,
-                                      telemetryOverridesInterface)["Power"] =
-        "not a{sv}"s;
-
     DiscoveredDevice out;
     EXPECT_EQ(read(out), NSM_SW_SUCCESS);
-    EXPECT_TRUE(
-        EmWatcher::instance().find(recordPath, telemetryOverridesInterface));
     EXPECT_TRUE(out.telemetry.empty());
 }
 
@@ -209,17 +156,40 @@ TEST_F(TelemetryDiscoveryTest, OverridesCached_Decoded)
     EXPECT_EQ(out.telemetry[0].action, Override::Action::Set);
 }
 
-TEST_F(TelemetryDiscoveryTest, MissingName_ReturnsErrorData)
+TEST_F(TelemetryDiscoveryTest, OverrideNotAsv_Ignored)
 {
     publish();
-    probe().erase("Name");
+    EmWatcher::instance()
+        .cache[recordPath]
+        .interfaces[telemetryOverridesInterface]["Power"] = "not a{sv}"s;
+
+    DiscoveredDevice out;
+    EXPECT_EQ(read(out), NSM_SW_SUCCESS);
+    EXPECT_TRUE(out.telemetry.empty());
+}
+
+TEST_F(TelemetryDiscoveryTest, MissingName_ReturnsErrorData)
+{
+    publish().erase("Name");
     EXPECT_EQ(read(), NSM_SW_ERROR_DATA);
 }
 
 TEST_F(TelemetryDiscoveryTest, NameNotString_ReturnsErrorData)
 {
-    publish();
-    probe()["Name"] = uint64_t(1);
+    publish()["Name"] = uint64_t(1);
+    EXPECT_EQ(read(), NSM_SW_ERROR_DATA);
+}
+
+TEST_F(TelemetryDiscoveryTest, OldRecordName_ReturnsErrorData)
+{
+    // A configuration that still has "Name": "NSM_Telemetry"
+    publish()["Name"] = "NSM_Telemetry"s;
+    EXPECT_EQ(read(), NSM_SW_ERROR_DATA);
+}
+
+TEST_F(TelemetryDiscoveryTest, EmptyName_ReturnsErrorData)
+{
+    publish()["Name"] = ""s;
     EXPECT_EQ(read(), NSM_SW_ERROR_DATA);
 }
 
@@ -289,100 +259,93 @@ TEST_F(TelemetryDiscoveryTest, InstanceAnyIntegerType_Accepted)
 TEST_F(TelemetryDiscoveryTest, InvalidEid_ReturnsErrorData)
 {
     auto& record = publish();
-    for (const AddedValue& value :
-         {AddedValue(uint64_t(256)), AddedValue("12"s),
-          AddedValue(int32_t(-1))})
+    for (const AddedValue& value : {AddedValue(uint64_t(256)),
+                                    AddedValue("12"s), AddedValue(int32_t(-1))})
     {
         record["EID"] = value;
         EXPECT_EQ(read(), NSM_SW_ERROR_DATA);
     }
 }
 
-TEST_F(TelemetryDiscoveryTest, Enqueue_DeviceReported)
+TEST_F(TelemetryDiscoveryTest, NewDevices_AllCachedRecordsInPathOrder)
+{
+    publish(otherRecordPath, "HGX_GPU_SXM_1");
+    publish();
+    EmWatcher::instance()
+        .cache[entityPath]
+        .interfaces[telemetryOverridesInterface];
+
+    auto scan = discovery.newDevices();
+    EXPECT_EQ(scan.total, 2u);
+    EXPECT_EQ(scan.handled, 0u);
+    EXPECT_EQ(scan.failed, 0u);
+    ASSERT_EQ(scan.devices.size(), 2u);
+    EXPECT_EQ(scan.devices[0].name, "HGX_GPU_0");
+    EXPECT_EQ(scan.devices[1].name, "HGX_GPU_SXM_1");
+    EXPECT_TRUE(discovery.isHandled("HGX_GPU_0"));
+    EXPECT_TRUE(discovery.isHandled("HGX_GPU_SXM_1"));
+}
+
+TEST_F(TelemetryDiscoveryTest, NewDevices_SecondScan_NothingNew)
 {
     publish();
-    discovery.enqueue(recordPath);
-    ASSERT_EQ(found.size(), 1u);
-    EXPECT_EQ(found[0].name, "HGX_GPU_0");
-    EXPECT_TRUE(discovery.seen.contains(recordPath));
-    EXPECT_TRUE(discovery.pending.empty());
+    EXPECT_EQ(discovery.newDevices().devices.size(), 1u);
+
+    auto scan = discovery.newDevices();
+    EXPECT_TRUE(scan.devices.empty());
+    EXPECT_EQ(scan.total, 1u);
+    EXPECT_EQ(scan.handled, 1u);
 }
 
-TEST_F(TelemetryDiscoveryTest, EnqueueTwice_ReportedOnce)
+TEST_F(TelemetryDiscoveryTest, NewDevices_OnlyNewRecordReported)
 {
     publish();
-    discovery.enqueue(recordPath);
-    discovery.enqueue(recordPath);
-    EXPECT_EQ(found.size(), 1u);
+    EXPECT_EQ(discovery.newDevices().devices.size(), 1u);
+    publish(otherRecordPath, "HGX_GPU_SXM_1");
+
+    auto scan = discovery.newDevices();
+    ASSERT_EQ(scan.devices.size(), 1u);
+    EXPECT_EQ(scan.devices[0].name, "HGX_GPU_SXM_1");
+    EXPECT_EQ(scan.handled, 1u);
 }
 
-TEST_F(TelemetryDiscoveryTest, Forget_ReportedAgain)
+TEST_F(TelemetryDiscoveryTest, NewDevices_SameStaticUuid_BothReported)
+{
+    // Same Kind type/role, InstanceNumber and EID: one endpoint, two devices
+    auto& first = publish();
+    first["EID"] = uint64_t(49);
+    auto& second = publish(otherRecordPath, "HGX_GPU_SXM_1");
+    second["EID"] = uint64_t(49);
+
+    EXPECT_EQ(discovery.newDevices().devices.size(), 2u);
+}
+
+TEST_F(TelemetryDiscoveryTest, NewDevices_SameName_ReportedOnce)
 {
     publish();
-    discovery.enqueue(recordPath);
-    discovery.forget(recordPath);
-    EXPECT_FALSE(discovery.seen.contains(recordPath));
-    discovery.enqueue(recordPath);
-    EXPECT_EQ(found.size(), 2u);
+    publish(otherRecordPath, "HGX_GPU_0");
+
+    auto scan = discovery.newDevices();
+    EXPECT_EQ(scan.devices.size(), 1u);
+    EXPECT_EQ(scan.handled, 1u);
 }
 
-TEST_F(TelemetryDiscoveryTest, ReadFails_NotReportedAndForgotten)
+TEST_F(TelemetryDiscoveryTest,
+       NewDevices_InvalidRecord_CountedAndRetriedNextScan)
 {
-    discovery.enqueue(recordPath);
-    EXPECT_TRUE(found.empty());
-    EXPECT_FALSE(discovery.seen.contains(recordPath));
+    publish().erase("Kind");
+    auto scan = discovery.newDevices();
+    EXPECT_TRUE(scan.devices.empty());
+    EXPECT_EQ(scan.failed, 1u);
+    EXPECT_FALSE(discovery.isHandled("HGX_GPU_0"));
 }
 
-TEST_F(TelemetryDiscoveryTest, NoCallback_DeviceStillHandled)
+TEST_F(TelemetryDiscoveryTest, NewDevices_OtherInterfacesIgnored)
 {
-    TelemetryDiscovery silent(event, {});
-    publish();
-    silent.enqueue(recordPath);
-    EXPECT_TRUE(silent.seen.contains(recordPath));
-    EXPECT_TRUE(silent.pending.empty());
-}
-
-TEST_F(TelemetryDiscoveryTest, RecordCached_DeviceReported)
-{
-    publishProbe();
-    EXPECT_TRUE(EmWatcher::instance().insert(
-        recordPath, telemetryInterface,
-        CachedProperties{{"Kind", "gpu_sxm"s},
-                         {"InstanceNumber", uint64_t(0)}}));
-    ASSERT_EQ(found.size(), 1u);
-    EXPECT_EQ(found[0].name, "HGX_GPU_0");
-}
-
-TEST_F(TelemetryDiscoveryTest, OtherInterfaceCached_NotReported)
-{
-    publishProbe();
-    EmWatcher::instance().insert(recordPath, telemetryOverridesInterface, {});
-    EXPECT_TRUE(found.empty());
-    EXPECT_FALSE(discovery.seen.contains(recordPath));
-}
-
-TEST_F(TelemetryDiscoveryTest, Scan_CachedRecordsReported)
-{
-    publish();
-    EmWatcher::instance().cache[entityPath].interfaces[probeInterface];
-    discovery.scan();
-    ASSERT_EQ(found.size(), 1u);
-    EXPECT_EQ(found[0].telemetryPath, recordPath);
-}
-
-TEST_F(TelemetryDiscoveryTest, DestroyedDiscovery_NotCalled)
-{
-    publishProbe();
-    std::vector<DiscoveredDevice> other;
-    {
-        TelemetryDiscovery gone(event, [&other](DiscoveredDevice device) {
-            other.push_back(std::move(device));
-        });
-    }
-    EmWatcher::instance().insert(recordPath, telemetryInterface,
-                                 CachedProperties{{"Kind", "gpu_sxm"s},
-                                                  {"InstanceNumber",
-                                                   uint64_t(0)}});
-    EXPECT_TRUE(other.empty());
-    EXPECT_EQ(found.size(), 1u);
+    EmWatcher::instance()
+        .cache[recordPath]
+        .interfaces[telemetryOverridesInterface];
+    auto scan = discovery.newDevices();
+    EXPECT_EQ(scan.total, 0u);
+    EXPECT_TRUE(scan.devices.empty());
 }

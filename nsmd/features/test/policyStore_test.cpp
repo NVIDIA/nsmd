@@ -17,27 +17,23 @@
 
 #include "features/overrides/overrideApply.hpp"
 #include "features/overrides/overrideDecode.hpp"
-#include "test/mockDBusHandler.hpp"
 
-#include <boost/asio/io_context.hpp>
-#include <sdbusplus/asio/connection.hpp>
-
-#include <functional>
 #include <map>
-#include <memory>
 #include <set>
-#include <stdexcept>
+#include <string>
+#include <vector>
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
-// The cache is filled from D-Bus; the tests fill it directly
+// The tests fill the EM cache directly
 #define private public
 #include "features/policy/policyStore.hpp"
 #undef private
 
 using namespace nsm::features;
 using namespace std::string_literals;
+using ::testing::ElementsAre;
 
 namespace
 {
@@ -53,39 +49,39 @@ Override makeOverride(Override::Action action, const std::string& feature,
     return o;
 }
 
+constexpr auto gpuPolicy =
+    "/xyz/openbmc_project/inventory/system/platform/P/NSM_Policy_GPU";
+constexpr auto cpuPolicy =
+    "/xyz/openbmc_project/inventory/system/platform/P/NSM_Policy_CPU";
+
 } // namespace
 
 class PolicyStoreTest : public ::testing::Test
 {
   protected:
-    PolicyStoreTest() :
-        bus(std::make_shared<sdbusplus::asio::connection>(io)),
-        store(*bus, [this]() { ++readyCalls; })
+    PolicyStoreTest()
     {
-        EmWatcher::instance().isFilled = true;
+        EmWatcher::instance().reset();
     }
 
     ~PolicyStoreTest() override
     {
         EmWatcher::instance().reset();
-        ::testing::Mock::VerifyAndClearExpectations(&mockDBus);
     }
 
-    void expectTopologyAndNoPolicy()
+    /** @brief Cache an NSM_Policy record; returns its interfaces */
+    static auto& record(const std::string& path, const std::string& kind)
     {
-        expectSubtree(topologyReadinessInterface,
-                      {{"/xyz/openbmc_project/inventory/system/topology",
-                        {{"xyz.openbmc_project.EntityManager",
-                          {topologyReadinessInterface}}}}});
-        expectSubtree(policyInterface, {});
+        auto& interfaces = EmWatcher::instance().cache[path].interfaces;
+        interfaces[policyInterface]["Kind"] = kind;
+        return interfaces;
     }
 
-    void expectSubtree(const std::string& interface,
-                       GetSubTreeResponse response)
+    static CachedProperties& element(const std::string& path, unsigned index)
     {
-        EXPECT_CALL(mockDBus, getSubtree("/xyz/openbmc_project/inventory", 0,
-                                         ::testing::ElementsAre(interface)))
-            .WillOnce(::testing::Return(std::move(response)));
+        return EmWatcher::instance()
+            .cache[path]
+            .interfaces[std::string(policyEntryPrefix) + std::to_string(index)];
     }
 
     PolicyStore::Entry entry(bool allDevices, std::set<std::string> devices,
@@ -100,92 +96,108 @@ class PolicyStoreTest : public ::testing::Test
         return e;
     }
 
-    boost::asio::io_context io;
-    std::shared_ptr<sdbusplus::asio::connection> bus;
-    utils::MockDBusHandler& mockDBus = utils::MockDBusHandler::instance();
-    int readyCalls = 0;
     PolicyStore store;
 };
 
-TEST_F(PolicyStoreTest, InitialState_NotReady_NoCallback)
+TEST_F(PolicyStoreTest, Load_NoRecords_Empty)
 {
-    EXPECT_FALSE(store.ready());
-    EXPECT_EQ(readyCalls, 0);
+    auto loaded = store.load();
+    EXPECT_EQ(loaded.records, 0u);
+    EXPECT_EQ(loaded.added, 0u);
+    EXPECT_TRUE(store.byKind.empty());
 }
 
-TEST_F(PolicyStoreTest, Arm_TopologyReadinessFound_LoadsAndBecomesReady)
+TEST_F(PolicyStoreTest, Load_RecordFromCache)
 {
-    expectSubtree(topologyReadinessInterface,
-                  {{"/xyz/openbmc_project/inventory/system/topology",
-                    {{"xyz.openbmc_project.EntityManager",
-                      {topologyReadinessInterface}}}}});
-    expectSubtree(policyInterface, {});
+    record(gpuPolicy, "gpu");
+    auto& first = element(gpuPolicy, 0);
+    first["Devices"] = std::vector<std::string>{"HGX_GPU_0"};
+    first["Temp"] = FeatureOverrides{{"Enabled", false}};
+    element(gpuPolicy, 1)["TemplateValues"] = FeatureOverrides{{"X", "1"s}};
 
-    store.arm();
+    auto loaded = store.load();
+    EXPECT_EQ(loaded.records, 1u);
+    EXPECT_EQ(loaded.added, 1u);
 
-    EXPECT_TRUE(store.ready());
-    EXPECT_EQ(readyCalls, 1);
+    auto out = store.overridesFor("gpu", "HGX_GPU_0");
+    ASSERT_EQ(out.size(), 1u);
+    EXPECT_EQ(out[0].feature, "Temp");
+    EXPECT_EQ(out[0].action, Override::Action::Disable);
+    EXPECT_TRUE(store.overridesFor("gpu", "HGX_GPU_5").empty());
+    EXPECT_EQ(std::get<std::string>(
+                  store.templateValuesFor("gpu", "HGX_GPU_5").at("X")),
+              "1");
 }
 
-TEST_F(PolicyStoreTest, Arm_EmCacheNotFilled_ReadyOnceFilled)
+TEST_F(PolicyStoreTest, Load_SecondTime_KeepsLoadedAndAddsNew)
 {
-    EmWatcher::instance().isFilled = false;
-    expectTopologyAndNoPolicy();
+    record(gpuPolicy, "gpu");
+    element(gpuPolicy, 0)["Temp"] = FeatureOverrides{{"Enabled", false}};
+    store.load();
+    // A record changed after it was read is not applied (one-way flow)
+    element(gpuPolicy, 1)["Power"] = FeatureOverrides{{"Enabled", false}};
+    record(cpuPolicy, "cpu");
+    element(cpuPolicy, 0)["Temp"] = FeatureOverrides{{"Enabled", true}};
 
-    store.arm();
-
-    EXPECT_FALSE(store.ready());
-    EXPECT_EQ(readyCalls, 0);
-
-    EmWatcher::instance().finishFill();
-    EXPECT_TRUE(store.ready());
-    EXPECT_EQ(readyCalls, 1);
+    auto loaded = store.load();
+    EXPECT_EQ(loaded.records, 2u);
+    EXPECT_EQ(loaded.added, 1u);
+    EXPECT_EQ(store.byKind.at("gpu").size(), 1u);
+    EXPECT_EQ(store.byKind.at("cpu").size(), 1u);
 }
 
-TEST_F(PolicyStoreTest, EmCacheFilledBeforePolicy_NoCallbackFromFill)
+TEST_F(PolicyStoreTest, Load_DuplicateKind_FirstPathWins)
 {
-    EmWatcher::instance().isFilled = false;
-    EmWatcher::instance().finishFill();
-    EXPECT_EQ(readyCalls, 0);
-    EXPECT_FALSE(store.ready());
+    // cpuPolicy sorts before gpuPolicy
+    record(cpuPolicy, "gpu");
+    element(cpuPolicy, 0)["Temp"] = FeatureOverrides{{"Enabled", false}};
+    record(gpuPolicy, "gpu");
+    element(gpuPolicy, 0)["Power"] = FeatureOverrides{{"Enabled", false}};
 
-    expectTopologyAndNoPolicy();
-    store.arm();
-    EXPECT_TRUE(store.ready());
-    EXPECT_EQ(readyCalls, 1);
+    store.load();
+    auto out = store.overridesFor("gpu", "HGX_GPU_0");
+    ASSERT_EQ(out.size(), 1u);
+    EXPECT_EQ(out[0].feature, "Temp");
+    EXPECT_EQ(store.kindOwner.at("gpu"), cpuPolicy);
 }
 
-TEST_F(PolicyStoreTest, Arm_TopologyReadinessMissing_StaysNotReady)
+TEST_F(PolicyStoreTest, Load_MissingKind_RecordIgnored)
 {
-    expectSubtree(topologyReadinessInterface, {});
+    record(gpuPolicy, "gpu")[policyInterface].erase("Kind");
+    element(gpuPolicy, 0)["Temp"] = FeatureOverrides{{"Enabled", false}};
 
-    store.arm();
-
-    EXPECT_FALSE(store.ready());
-    EXPECT_EQ(readyCalls, 0);
+    auto loaded = store.load();
+    EXPECT_EQ(loaded.added, 1u);
+    EXPECT_TRUE(store.byKind.empty());
 }
 
-TEST_F(PolicyStoreTest, Arm_LookupError_StaysNotReady)
+TEST_F(PolicyStoreTest, Load_DevicesNotArray_EntrySkipped)
 {
-    EXPECT_CALL(mockDBus,
-                getSubtree("/xyz/openbmc_project/inventory", 0,
-                           ::testing::ElementsAre(topologyReadinessInterface)))
-        .WillOnce(::testing::Throw(std::runtime_error("ResourceNotFound")));
+    record(gpuPolicy, "gpu");
+    auto& bad = element(gpuPolicy, 0);
+    bad["Devices"] = "HGX_GPU_0"s;
+    bad["Temp"] = FeatureOverrides{{"Enabled", false}};
+    element(gpuPolicy, 1)["Power"] = FeatureOverrides{{"Enabled", false}};
 
-    store.arm();
-
-    EXPECT_FALSE(store.ready());
-    EXPECT_EQ(readyCalls, 0);
+    store.load();
+    auto out = store.overridesFor("gpu", "HGX_GPU_0");
+    ASSERT_EQ(out.size(), 1u);
+    EXPECT_EQ(out[0].feature, "Power");
 }
 
-TEST_F(PolicyStoreTest, Arm_SecondCall_DoesNotLookUpAgain)
+TEST_F(PolicyStoreTest, Load_EntriesInIndexOrder)
 {
-    expectSubtree(topologyReadinessInterface, {});
+    record(gpuPolicy, "gpu");
+    element(gpuPolicy, 10)["Power"] = FeatureOverrides{{"Enabled", false}};
+    element(gpuPolicy, 2)["Temp"] = FeatureOverrides{{"Enabled", false}};
 
-    store.arm();
-    store.arm();
-
-    EXPECT_FALSE(store.ready());
+    store.load();
+    std::vector<std::string> features;
+    for (const auto& o : store.overridesFor("gpu", "HGX_GPU_0"))
+    {
+        features.push_back(o.feature);
+    }
+    EXPECT_THAT(features, ElementsAre("Temp", "Power"));
 }
 
 TEST_F(PolicyStoreTest, EmptyCache_NoOverridesNoValues)

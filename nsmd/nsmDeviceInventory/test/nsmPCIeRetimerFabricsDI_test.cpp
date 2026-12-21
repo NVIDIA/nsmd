@@ -191,22 +191,24 @@ TEST_F(NsmPCIeRetimerFabricsDIFactoryTest, Feature_AllParams_SensorCreated)
 }
 
 // Missing Name → name="" → D-Bus path ends with "/" (invalid) →
-// sdbusplus throws → no sensor
+// sdbusplus throws, the feature catches it → NSM_ERROR, no sensor
 TEST_F(NsmPCIeRetimerFabricsDIFactoryTest, Feature_MissingName_NoSensor)
 {
     const size_t before = retimer->deviceSensors.size();
-    EXPECT_THROW_COROUTINE(
-        create({{"FabricType", std::string(fabricTypePCIe)}}), std::exception);
+    auto rc = create({{"FabricType", std::string(fabricTypePCIe)}});
+    EXPECT_FALSE(rc.exception());
+    EXPECT_EQ(rc.data(), NSM_ERROR);
     EXPECT_EQ(before, retimer->deviceSensors.size());
 }
 
 // Missing FabricType → fabricType="" → convertFabricTypeFromString("")
-// throws → no sensor
+// throws, the feature catches it → NSM_ERROR, no sensor
 TEST_F(NsmPCIeRetimerFabricsDIFactoryTest, Feature_MissingFabricType_NoSensor)
 {
     const size_t before = retimer->deviceSensors.size();
-    EXPECT_THROW_COROUTINE(create({{"Name", std::string("FabricsDI_NoType")}}),
-                           std::exception);
+    auto rc = create({{"Name", std::string("FabricsDI_NoType")}});
+    EXPECT_FALSE(rc.exception());
+    EXPECT_EQ(rc.data(), NSM_ERROR);
     EXPECT_EQ(before, retimer->deviceSensors.size());
 }
 
@@ -308,9 +310,8 @@ struct NsmPCIeFabricMembersTest : public NsmPCIeRetimerFabricsDIFactoryTest
         link["Port"] = std::vector<std::string>{"UP_1"};
         link["PeerPort"] = std::vector<std::string>{"DOWN_0"};
 
-        // The startup fill of the topology watch
-        auto fill = features::EmWatcher::instance().fillWatch(
-            {{NsmTopology::topologyRoot}, {}});
+        // The startup snapshot, from the mock D-Bus data
+        auto fill = features::EmWatcher::instance().takeSnapshot();
         EXPECT_TRUE(fill.done());
     }
 

@@ -15,48 +15,84 @@
  * limitations under the License.
  */
 
-// coGetAllCached for the tests: reads the mock D-Bus data synchronously.
+// coGetManagedObjects for the tests: returns the mock D-Bus tree
+// synchronously, or the next queued error.
+
+#include "mockEmWatcherDbus.hpp"
 
 #include "features/discovery/emWatcher.hpp"
 #include "test/mockDBusHandler.hpp"
 
-#include <phosphor-logging/lg2.hpp>
-
 #include <type_traits>
+#include <utility>
 
 namespace nsm::features
 {
 
-coGetAllCached::coGetAllCached(const std::string& service,
-                               const std::string& objectPath,
-                               const std::string& interface) :
-    CachedProperties(), service(service), objectPath(objectPath),
-    interface(interface)
+namespace test
 {
-    const auto* properties =
-        utils::MockDbusAsync::findPropertyMap(objectPath, interface);
-    if (!properties)
-    {
-        lg2::error("Property map not found in mock data: {PATH}:{IFACE}",
-                   "PATH", objectPath, "IFACE", interface);
-        return;
-    }
-    for (const auto& [name, value] : *properties)
-    {
-        emplace(name, std::visit([](const auto& v) {
-            return AddedValue(std::in_place_type<std::decay_t<decltype(v)>>,
-                              v);
-        }, value));
-    }
-    success = true;
+
+std::deque<ManagedObjectsError>& managedObjectsErrors()
+{
+    static std::deque<ManagedObjectsError> errors;
+    return errors;
 }
 
-bool coGetAllCached::await_ready() noexcept
+unsigned& managedObjectsCalls()
+{
+    static unsigned calls = 0;
+    return calls;
+}
+
+} // namespace test
+
+coGetManagedObjects::coGetManagedObjects(InterfaceFilter filter) :
+    filter(std::move(filter))
+{
+    ++test::managedObjectsCalls();
+    auto& errors = test::managedObjectsErrors();
+    if (!errors.empty())
+    {
+        auto error = std::move(errors.front());
+        errors.pop_front();
+        result.error = error.error;
+        result.errorName = std::move(error.name);
+        result.errorMessage = std::move(error.message);
+        return;
+    }
+    for (const auto& [objPath, interfaces] : utils::MockDbusAsync::dbus())
+    {
+        ++result.objects;
+        AddedInterfaces kept;
+        for (const auto& [iface, properties] : interfaces)
+        {
+            if (!this->filter || !this->filter(objPath.str, iface))
+            {
+                continue;
+            }
+            auto& out = kept[iface];
+            for (const auto& [name, value] : properties)
+            {
+                out.emplace(name, std::visit([](const auto& v) {
+                    return AddedValue(
+                        std::in_place_type<std::decay_t<decltype(v)>>, v);
+                }, value));
+            }
+        }
+        if (!kept.empty())
+        {
+            result.kept.emplace(objPath.str, std::move(kept));
+        }
+    }
+}
+
+bool coGetManagedObjects::await_ready() noexcept
 {
     return true;
 }
 
-bool coGetAllCached::await_suspend(std::coroutine_handle<> /*handle*/) noexcept
+bool coGetManagedObjects::await_suspend(
+    std::coroutine_handle<> /*handle*/) noexcept
 {
     return false;
 }

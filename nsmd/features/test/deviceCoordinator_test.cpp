@@ -21,17 +21,12 @@
 #include "test/mockDBusHandler.hpp"
 #include "test/mockSensorManager.hpp"
 
-#include <sdbusplus/bus.hpp>
-#include <sdbusplus/bus/match.hpp>
-#include <sdeventplus/source/event.hpp>
-
 #include <chrono>
 #include <coroutine>
 #include <functional>
 #include <map>
 #include <memory>
 #include <optional>
-#include <queue>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -40,6 +35,7 @@
 
 #define private public
 #include "features/deviceCoordinator.hpp"
+#include "features/discovery/emWatcher.hpp"
 #include "features/discovery/telemetryDiscovery.hpp"
 #include "features/policy/policyStore.hpp"
 #undef private
@@ -62,6 +58,9 @@ struct ThrowingMockSensorManager : public MockSensorManager
 
 } // namespace
 
+constexpr auto platformPath =
+    "/xyz/openbmc_project/inventory/system/platform/P";
+
 class DeviceCoordinatorTest :
     public ::testing::Test,
     public utils::DBusTest,
@@ -73,7 +72,7 @@ class DeviceCoordinatorTest :
 
     DeviceCoordinatorTest() : SensorManagerTest(devices)
     {
-        EmWatcher::instance().isFilled = true;
+        EmWatcher::instance().reset();
     }
 
     ~DeviceCoordinatorTest()
@@ -86,11 +85,26 @@ class DeviceCoordinatorTest :
     {
         DiscoveredDevice device;
         device.telemetryPath =
-            "/xyz/openbmc_project/inventory/system/board/Test/NSM_Telemetry";
+            "/xyz/openbmc_project/inventory/system/board/Test/Test";
         device.name = "ProcessorModule_SMA_0";
         device.kind = std::move(kind);
         device.instance = 0;
         return device;
+    }
+
+    /** @brief Cache an NSM_Telemetry record named name */
+    static void publish(const std::string& name,
+                        const std::string& kind = "bmc_hpm_sma",
+                        uint64_t instance = 0)
+    {
+        auto& record =
+            EmWatcher::instance()
+                .cache["/xyz/openbmc_project/inventory/system/board/" + name +
+                       "/" + name]
+                .interfaces[telemetryInterface];
+        record["Name"] = name;
+        record["Kind"] = kind;
+        record["InstanceNumber"] = instance;
     }
 
     void drive(const requester::Coroutine& co)
@@ -102,8 +116,8 @@ class DeviceCoordinatorTest :
         ASSERT_TRUE(co.done());
     }
 
-    // Runs the event loop until the queue task finishes
-    void driveQueue(DeviceCoordinator& coordinator)
+    // Runs the event loop until the round runner finishes
+    void driveRounds(DeviceCoordinator& coordinator)
     {
         for (int i = 0; i < 1000 && coordinator.taskHandle &&
                         !coordinator.taskHandle.done();
@@ -124,8 +138,7 @@ class DeviceCoordinatorTest :
 
 TEST_F(DeviceCoordinatorTest, UnknownKind_ReturnsErrorData)
 {
-    DeviceCoordinator coordinator(mockManager, utils::DBusHandler::getBus(),
-                                  event, {});
+    DeviceCoordinator coordinator(mockManager, event, {});
     YieldBudget budget(event);
 
     auto co = coordinator.resolveAndCreate(makeDevice("no_such_kind"), budget);
@@ -137,8 +150,7 @@ TEST_F(DeviceCoordinatorTest, UnknownKind_ReturnsErrorData)
 TEST_F(DeviceCoordinatorTest, BindingThrows_ReturnsError)
 {
     ThrowingMockSensorManager throwingManager(devices);
-    DeviceCoordinator coordinator(throwingManager, utils::DBusHandler::getBus(),
-                                  event, {});
+    DeviceCoordinator coordinator(throwingManager, event, {});
     YieldBudget budget(event);
 
     auto co = coordinator.resolveAndCreate(makeDevice("bmc_hpm_sma"), budget);
@@ -150,8 +162,7 @@ TEST_F(DeviceCoordinatorTest, BindingThrows_ReturnsError)
 TEST_F(DeviceCoordinatorTest, NoDeviceWithEid_ReturnsError)
 {
     NullReturnMockSensorManager nullManager(devices);
-    DeviceCoordinator coordinator(nullManager, utils::DBusHandler::getBus(),
-                                  event, {});
+    DeviceCoordinator coordinator(nullManager, event, {});
     YieldBudget budget(event);
 
     auto device = makeDevice("bmc_hpm_sma");
@@ -164,8 +175,7 @@ TEST_F(DeviceCoordinatorTest, NoDeviceWithEid_ReturnsError)
 
 TEST_F(DeviceCoordinatorTest, KnownKind_CreatesDeviceFeatures)
 {
-    DeviceCoordinator coordinator(mockManager, utils::DBusHandler::getBus(),
-                                  event, {});
+    DeviceCoordinator coordinator(mockManager, event, {});
     YieldBudget budget(event);
 
     // LeakDetectorChassis is left unset, so the only feature is skipped
@@ -175,65 +185,161 @@ TEST_F(DeviceCoordinatorTest, KnownKind_CreatesDeviceFeatures)
     EXPECT_EQ(co.data(), NSM_SW_SUCCESS);
 }
 
-TEST_F(DeviceCoordinatorTest, PolicyNotReady_DeviceQueued)
+TEST_F(DeviceCoordinatorTest, NoReadiness_NothingCreated)
 {
     int created = 0;
-    DeviceCoordinator coordinator(mockManager, utils::DBusHandler::getBus(),
-                                  event, [&created]() { ++created; });
-    // Already armed: no TopologyReadiness lookup
-    coordinator.policy.armed = true;
-
-    coordinator.discovery.onDevice(makeDevice("bmc_hpm_sma"));
-    EXPECT_EQ(coordinator.pending.size(), 1u);
+    DeviceCoordinator coordinator(mockManager, event,
+                                  [&created]() { ++created; });
+    publish("SMA_0");
     EXPECT_FALSE(coordinator.taskHandle);
     EXPECT_EQ(created, 0);
+    EXPECT_EQ(coordinator.round, 0u);
 }
 
-TEST_F(DeviceCoordinatorTest, PolicyReadyLater_QueuedDeviceCreated)
+TEST_F(DeviceCoordinatorTest, Round_CreatesAllCachedDevices)
 {
     int created = 0;
-    DeviceCoordinator coordinator(mockManager, utils::DBusHandler::getBus(),
-                                  event, [&created]() { ++created; });
-    coordinator.policy.armed = true;
+    DeviceCoordinator coordinator(mockManager, event,
+                                  [&created]() { ++created; });
+    publish("SMA_0", "bmc_hpm_sma", 0);
+    publish("SMA_1", "bmc_hpm_sma", 1);
 
-    coordinator.onDevice(makeDevice("bmc_hpm_sma"));
-    ASSERT_EQ(coordinator.pending.size(), 1u);
+    coordinator.onReadiness(platformPath);
+    driveRounds(coordinator);
 
-    coordinator.policy.isReady = true;
-    coordinator.policy.onReady();
-    driveQueue(coordinator);
-    EXPECT_TRUE(coordinator.pending.empty());
-    EXPECT_EQ(created, 1);
+    EXPECT_EQ(created, 2);
+    EXPECT_EQ(coordinator.round, 1u);
 }
 
-TEST_F(DeviceCoordinatorTest, PolicyReady_DevicesProcessedInOrder)
+TEST_F(DeviceCoordinatorTest, SecondReadiness_NothingNew_NothingCreated)
 {
     int created = 0;
-    DeviceCoordinator coordinator(mockManager, utils::DBusHandler::getBus(),
-                                  event, [&created]() { ++created; });
-    coordinator.policy.armed = true;
-    coordinator.policy.isReady = true;
+    DeviceCoordinator coordinator(mockManager, event,
+                                  [&created]() { ++created; });
+    publish("SMA_0");
+    coordinator.onReadiness(platformPath);
+    driveRounds(coordinator);
 
-    auto unknown = makeDevice("no_such_kind");
-    coordinator.discovery.seen.insert(unknown.telemetryPath);
-    coordinator.onDevice(std::move(unknown));
-    coordinator.onDevice(makeDevice("bmc_hpm_sma"));
-    driveQueue(coordinator);
+    // EM restart: everything published again, then the marker
+    coordinator.onReadiness(platformPath);
+    driveRounds(coordinator);
 
-    EXPECT_TRUE(coordinator.pending.empty());
-    // The unknown kind is not created and is forgotten for a retry
     EXPECT_EQ(created, 1);
-    EXPECT_TRUE(coordinator.discovery.seen.empty());
+    EXPECT_EQ(coordinator.round, 2u);
+}
+
+TEST_F(DeviceCoordinatorTest, SecondReadiness_OnlyNewDeviceCreated)
+{
+    int created = 0;
+    DeviceCoordinator coordinator(mockManager, event,
+                                  [&created]() { ++created; });
+    publish("SMA_0", "bmc_hpm_sma", 0);
+    coordinator.onReadiness(platformPath);
+    driveRounds(coordinator);
+
+    publish("SMA_1", "bmc_hpm_sma", 1);
+    coordinator.onReadiness(platformPath);
+    driveRounds(coordinator);
+
+    EXPECT_EQ(created, 2);
+    EXPECT_TRUE(coordinator.discovery.isHandled("SMA_1"));
+}
+
+// Needs real suspension: in coverage builds co_await is a no-op, so round 1
+// finishes inside the first onReadiness() and no event arrives during it.
+#ifndef COVERAGE_DISABLE_COROUTINES
+TEST_F(DeviceCoordinatorTest, ReadinessDuringRound_OneMoreRound)
+{
+    int created = 0;
+    DeviceCoordinator coordinator(mockManager, event,
+                                  [&created]() { ++created; });
+    publish("SMA_0");
+
+    // The first event starts round 1, which suspends at its first yield;
+    // the others arrive while it runs and make one more round
+    coordinator.onReadiness(platformPath);
+    ASSERT_TRUE(coordinator.taskHandle);
+    ASSERT_FALSE(coordinator.taskHandle.done());
+    coordinator.onReadiness(platformPath);
+    coordinator.onReadiness(platformPath);
+    driveRounds(coordinator);
+
+    EXPECT_EQ(coordinator.round, 2u);
+    EXPECT_EQ(created, 1);
+    EXPECT_FALSE(coordinator.runAgain);
+}
+#endif // COVERAGE_DISABLE_COROUTINES
+
+TEST_F(DeviceCoordinatorTest, SameStaticUuid_BothDevicesCreated)
+{
+    int created = 0;
+    DeviceCoordinator coordinator(mockManager, event,
+                                  [&created]() { ++created; });
+    // Same Kind, InstanceNumber and no EID: one static UUID, two devices
+    publish("SMA_A", "bmc_hpm_sma", 0);
+    publish("SMA_B", "bmc_hpm_sma", 0);
+
+    coordinator.onReadiness(platformPath);
+    driveRounds(coordinator);
+
+    EXPECT_EQ(created, 2);
+}
+
+TEST_F(DeviceCoordinatorTest, UnknownKind_NotCreatedNotRetried)
+{
+    int created = 0;
+    DeviceCoordinator coordinator(mockManager, event,
+                                  [&created]() { ++created; });
+    publish("X_0", "no_such_kind");
+    publish("SMA_0");
+
+    coordinator.onReadiness(platformPath);
+    driveRounds(coordinator);
+    coordinator.onReadiness(platformPath);
+    driveRounds(coordinator);
+
+    EXPECT_EQ(created, 1);
+    EXPECT_TRUE(coordinator.discovery.isHandled("X_0"));
+}
+
+TEST_F(DeviceCoordinatorTest, Round_LoadsPolicyFromCache)
+{
+    DeviceCoordinator coordinator(mockManager, event, {});
+    auto& policy =
+        EmWatcher::instance()
+            .cache["/xyz/openbmc_project/inventory/system/platform/P/Policy"]
+            .interfaces;
+    policy[policyInterface]["Kind"] = std::string("bmc_hpm_sma");
+
+    coordinator.onReadiness(platformPath);
+    driveRounds(coordinator);
+
+    EXPECT_TRUE(coordinator.policy.byKind.contains("bmc_hpm_sma"));
+}
+
+TEST_F(DeviceCoordinatorTest, ReadinessFromWatcher_StartsRound)
+{
+    int created = 0;
+    DeviceCoordinator coordinator(mockManager, event,
+                                  [&created]() { ++created; });
+    publish("SMA_0");
+    auto& watcher = EmWatcher::instance();
+    auto snapshot = watcher.takeSnapshot();
+    ASSERT_TRUE(snapshot.done());
+
+    AddedInterfaces marker;
+    marker[topologyReadinessInterface];
+    watcher.added(platformPath, marker);
+    driveRounds(coordinator);
+
+    EXPECT_EQ(created, 1);
 }
 
 TEST_F(DeviceCoordinatorTest, NoCreatedCallback_DeviceProcessed)
 {
-    DeviceCoordinator coordinator(mockManager, utils::DBusHandler::getBus(),
-                                  event, {});
-    coordinator.policy.armed = true;
-    coordinator.policy.isReady = true;
-
-    coordinator.onDevice(makeDevice("bmc_hpm_sma"));
-    driveQueue(coordinator);
-    EXPECT_TRUE(coordinator.pending.empty());
+    DeviceCoordinator coordinator(mockManager, event, {});
+    publish("SMA_0");
+    coordinator.onReadiness(platformPath);
+    driveRounds(coordinator);
+    EXPECT_TRUE(coordinator.discovery.isHandled("SMA_0"));
 }

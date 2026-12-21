@@ -166,64 +166,76 @@ uuid_t makeStaticUuid(const DeviceContext& dev)
 } // namespace
 
 DeviceCoordinator::DeviceCoordinator(SensorManager& manager,
-                                     sdbusplus::bus_t& bus,
                                      const common::Event& event,
                                      std::function<void()> onDeviceCreated) :
-    manager(manager), event(event), onDeviceCreated(std::move(onDeviceCreated)),
-    policy(bus,
-           [this]() {
-               lg2::info(
-                   "Feature policy ready: creating {COUNT} queued devices",
-                   "COUNT", pending.size());
-               start();
-           }),
-    discovery(event,
-              [this](DiscoveredDevice device) { onDevice(std::move(device)); })
-{}
-
-void DeviceCoordinator::onDevice(DiscoveredDevice device)
+    manager(manager), event(event), onDeviceCreated(std::move(onDeviceCreated))
 {
-    pending.push(std::move(device));
-    policy.arm();
-    if (policy.ready())
+    readiness = EmWatcher::instance().onReadiness(
+        [this](const std::string& path) { onReadiness(path); });
+}
+
+void DeviceCoordinator::onReadiness(const std::string& path)
+{
+    // Only sets the flag and wakes the runner. A running runner picks the
+    // flag up after its current round; several events make one more round,
+    // because every round reads the whole cache.
+    runAgain = true;
+    markerPath = path;
+    if (!requester::Coroutine::assign(taskHandle,
+                                      [this]() { return runRounds(); }))
     {
-        start();
-        return;
+        lg2::info("EM readiness round {N}: run again after the current round",
+                  "N", round + 1);
     }
-    lg2::info("Device {NAME}: queued, waiting for feature policy ({COUNT} "
-              "pending)",
-              "NAME", pending.back().name, "COUNT", pending.size());
 }
 
-void DeviceCoordinator::start()
+requester::Coroutine DeviceCoordinator::runRounds()
 {
-    // A running loop picks up devices queued while it is suspended.
-    requester::Coroutine::assign(taskHandle,
-                                 [this]() { return processQueue(); });
-}
-
-requester::Coroutine DeviceCoordinator::processQueue()
-{
-    YieldBudget budget(event);
-    while (!pending.empty())
+    // No co_await between the check of runAgain and the exit of the loop, so
+    // an event that arrives while a round runs is never lost.
+    while (runAgain)
     {
-        auto device = std::move(pending.front());
-        pending.pop();
-        std::string telemetryPath = device.telemetryPath;
-        uint8_t rc = co_await resolveAndCreate(std::move(device), budget);
-        if (rc != NSM_SW_SUCCESS)
+        runAgain = false;
+        ++round;
+        lg2::info("EM readiness round {N}: TopologyReadiness on {PATH}", "N",
+                  round, "PATH", markerPath);
+
+        auto loaded = policy.load();
+        lg2::info(
+            "EM readiness round {N}: {LOADED} NSM_Policy records, {NEW} new",
+            "N", round, "LOADED", loaded.records, "NEW", loaded.added);
+
+        // Copied before any co_await; the Names are marked handled here
+        auto scan = discovery.newDevices();
+        lg2::info(
+            "EM readiness round {N}: {TOTAL} NSM_Telemetry records, {NEW} new, {HANDLED} already created, {FAILED} not read",
+            "N", round, "TOTAL", scan.total, "NEW", scan.devices.size(),
+            "HANDLED", scan.handled, "FAILED", scan.failed);
+        if (scan.devices.empty())
         {
-            // The cache ignores a republished record: no retry until nsmd
-            // restarts.
-            lg2::error(
-                "NSM_Telemetry {PATH}: device not created, skipped until nsmd restarts",
-                "PATH", telemetryPath);
-            discovery.forget(telemetryPath);
+            lg2::info("EM readiness round {N}: no new devices", "N", round);
             continue;
         }
-        if (onDeviceCreated)
+
+        YieldBudget budget(event);
+        for (auto& device : scan.devices)
         {
-            onDeviceCreated();
+            std::string name = device.name;
+            uint8_t rc = co_await resolveAndCreate(std::move(device), budget);
+            if (rc != NSM_SW_SUCCESS)
+            {
+                // One-way: the Name stays handled. Every failure is config
+                // data (unknown Kind, bad static UUID), so a retry would fail
+                // the same way.
+                lg2::error(
+                    "Device {NAME}: not created (config error above); not retried",
+                    "NAME", name);
+                continue;
+            }
+            if (onDeviceCreated)
+            {
+                onDeviceCreated();
+            }
         }
     }
     // coverity[missing_return]

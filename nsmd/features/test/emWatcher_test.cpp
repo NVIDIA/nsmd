@@ -18,8 +18,10 @@
 #include "libnsm/base.h"
 
 #include "features/overrides/overrideDecode.hpp"
+#include "mockEmWatcherDbus.hpp"
 #include "test/mockDBusHandler.hpp"
 
+#include <cerrno>
 #include <string>
 #include <vector>
 
@@ -35,17 +37,21 @@ using namespace nsm::features;
 using namespace std::string_literals;
 using ::testing::ElementsAre;
 using ::testing::IsEmpty;
-using ::testing::Return;
 
 namespace
 {
 
-constexpr auto em = EmWatcher::entityManagerService;
 constexpr auto root = "/xyz/openbmc_project/inventory/system/topology";
 constexpr auto fabricPath =
     "/xyz/openbmc_project/inventory/system/topology/Fabric_0";
+constexpr auto boardPath = "/xyz/openbmc_project/inventory/system/board/X";
+constexpr auto platformPath =
+    "/xyz/openbmc_project/inventory/system/platform/P";
 constexpr auto hostIface = "xyz.openbmc_project.Configuration.FabricHost";
 constexpr auto otherIface = "xyz.openbmc_project.Configuration.Other";
+// What sd-bus reports when a method call times out
+constexpr auto timeoutName = "org.freedesktop.DBus.Error.NoReply";
+constexpr auto timeoutMessage = "Method call timed out";
 
 } // namespace
 
@@ -54,12 +60,27 @@ class EmWatcherTest : public ::testing::Test, public utils::DBusTest
   protected:
     EmWatcher& watcher = EmWatcher::instance();
     std::vector<EmWatcher::Watch> savedRegistry = EmWatcher::registry();
+    std::vector<std::string> readiness;
+    std::unique_ptr<EmWatcher::Subscription> readinessSubscription =
+        watcher.onReadiness(
+            [this](const std::string& path) { readiness.push_back(path); });
+
+    EmWatcherTest()
+    {
+        watcher.reset();
+        test::managedObjectsErrors().clear();
+        test::managedObjectsCalls() = 0;
+        // Topology objects and the readiness marker
+        EmWatcher::registry() = {{{root}, {}},
+                                 {{}, {topologyReadinessInterface}}};
+    }
 
     ~EmWatcherTest() override
     {
+        readinessSubscription.reset();
         watcher.reset();
+        test::managedObjectsErrors().clear();
         EmWatcher::registry() = savedRegistry;
-        ::testing::Mock::VerifyAndClearExpectations(&mockDBus);
     }
 
     static void finished(const requester::Coroutine& co)
@@ -68,80 +89,201 @@ class EmWatcherTest : public ::testing::Test, public utils::DBusTest
         EXPECT_FALSE(co.exception());
     }
 
-    EmWatcher::Read get(const std::string& path, const std::string& iface)
+    void snapshot()
     {
-        EmWatcher::Read result = EmWatcher::Read::Failed;
-        auto co = watcher.get(path, iface, result);
+        auto co = watcher.takeSnapshot();
         finished(co);
-        return result;
+    }
+
+    static AddedInterfaces marker()
+    {
+        AddedInterfaces interfaces;
+        interfaces[topologyReadinessInterface];
+        return interfaces;
     }
 };
 
-TEST_F(EmWatcherTest, FillWatch_CachesEmInterfacesUnderPrefix)
+TEST_F(EmWatcherTest, Snapshot_CachesWatchedInterfacesOnly)
 {
-    EXPECT_CALL(mockDBus, getSubtree(root, 0, IsEmpty()))
-        .WillOnce(Return(GetSubTreeResponse{
-            {fabricPath,
-             {{em,
-               {hostIface, "org.freedesktop.DBus.Properties", otherIface}},
-              {"xyz.openbmc_project.Other", {"xyz.openbmc_project.Foo"}}}}}));
-    utils::MockDbusAsync::propertyMap(fabricPath, hostIface)["Device"] =
-        "HGX_NVSwitch_0"s;
-    // otherIface has no data: its GetAll fails
+    utils::MockDbusAsync::propertyMap(fabricPath,
+                                      hostIface)["Device"] = "HGX_NVSwitch_0"s;
+    utils::MockDbusAsync::propertyMap(fabricPath,
+                                      "org.freedesktop.DBus.Properties");
+    utils::MockDbusAsync::propertyMap(boardPath, otherIface)["X"] = "b"s;
 
-    auto co = watcher.fillWatch({{root}, {}});
-    finished(co);
+    snapshot();
 
+    EXPECT_EQ(watcher.snapshot(), EmWatcher::Snapshot::Done);
+    EXPECT_EQ(test::managedObjectsCalls(), 1u);
     const auto* host = watcher.find(fabricPath, hostIface);
     ASSERT_TRUE(host);
     EXPECT_EQ(std::get<std::string>(host->at("Device")), "HGX_NVSwitch_0");
-    EXPECT_FALSE(
-        watcher.find(fabricPath, "org.freedesktop.DBus.Properties"));
-    EXPECT_FALSE(watcher.find(fabricPath, otherIface));
-    EXPECT_FALSE(watcher.find(fabricPath, "xyz.openbmc_project.Foo"));
+    EXPECT_FALSE(watcher.find(fabricPath, "org.freedesktop.DBus.Properties"));
+    EXPECT_FALSE(watcher.object(boardPath));
 }
 
-TEST_F(EmWatcherTest, FillWatch_InterfaceFilter_OthersSkipped)
+TEST_F(EmWatcherTest, Snapshot_InterfacePrefix_Kept)
 {
-    EXPECT_CALL(mockDBus, getSubtree(EmWatcher::inventoryRoot, 0,
-                                     ElementsAre(hostIface)))
-        .WillOnce(Return(GetSubTreeResponse{
-            {fabricPath, {{em, {hostIface, otherIface}}}}}));
-    utils::MockDbusAsync::propertyMap(fabricPath, hostIface)["Device"] = "a"s;
-    utils::MockDbusAsync::propertyMap(fabricPath, otherIface)["X"] = "b"s;
+    EmWatcher::registry() = {{{}, {otherIface}, {"x.Entry"}}};
+    utils::MockDbusAsync::propertyMap(boardPath, "x.Entry0")["A"] = "a"s;
+    utils::MockDbusAsync::propertyMap(boardPath, "x.Entry1")["A"] = "b"s;
+    utils::MockDbusAsync::propertyMap(boardPath, "x.Other")["A"] = "c"s;
 
-    auto co = watcher.fillWatch({{}, {hostIface}});
-    finished(co);
+    snapshot();
 
-    EXPECT_TRUE(watcher.find(fabricPath, hostIface));
-    EXPECT_FALSE(watcher.find(fabricPath, otherIface));
+    EXPECT_TRUE(watcher.find(boardPath, "x.Entry0"));
+    EXPECT_TRUE(watcher.find(boardPath, "x.Entry1"));
+    EXPECT_FALSE(watcher.find(boardPath, "x.Other"));
 }
 
-TEST_F(EmWatcherTest, FillWatch_AlreadyCached_NotReplaced)
+TEST_F(EmWatcherTest, Snapshot_AlreadyCached_NotReplaced)
 {
     watcher.insert(fabricPath, hostIface, {{"Device", "cached"s}});
-    EXPECT_CALL(mockDBus, getSubtree(root, 0, IsEmpty()))
-        .WillOnce(Return(
-            GetSubTreeResponse{{fabricPath, {{em, {hostIface}}}}}));
-    utils::MockDbusAsync::propertyMap(fabricPath, hostIface)["Device"] =
-        "read"s;
+    utils::MockDbusAsync::propertyMap(fabricPath,
+                                      hostIface)["Device"] = "read"s;
 
-    auto co = watcher.fillWatch({{root}, {}});
-    finished(co);
+    snapshot();
 
     EXPECT_EQ(std::get<std::string>(
                   watcher.find(fabricPath, hostIface)->at("Device")),
               "cached");
 }
 
-TEST_F(EmWatcherTest, FillWatch_NothingPublished_NoData)
+TEST_F(EmWatcherTest, Snapshot_TimeoutOnce_RetriedAndDone)
 {
-    EXPECT_CALL(mockDBus, getSubtree(root, 0, IsEmpty()))
-        .WillOnce(::testing::Throw(std::runtime_error("ResourceNotFound")));
+    test::managedObjectsErrors().push_back(
+        {ETIMEDOUT, timeoutName, timeoutMessage});
+    utils::MockDbusAsync::propertyMap(fabricPath, hostIface)["Device"] = "a"s;
 
-    auto co = watcher.fillWatch({{root}, {}});
-    finished(co);
-    EXPECT_TRUE(watcher.cache.empty());
+    snapshot();
+
+    EXPECT_EQ(test::managedObjectsCalls(), 2u);
+    EXPECT_EQ(watcher.snapshot(), EmWatcher::Snapshot::Done);
+    EXPECT_TRUE(watcher.find(fabricPath, hostIface));
+}
+
+TEST_F(EmWatcherTest, Snapshot_TimeoutTwice_Failed)
+{
+    test::managedObjectsErrors().push_back(
+        {ETIMEDOUT, timeoutName, timeoutMessage});
+    test::managedObjectsErrors().push_back(
+        {ETIMEDOUT, timeoutName, timeoutMessage});
+
+    snapshot();
+
+    EXPECT_EQ(test::managedObjectsCalls(), 2u);
+    EXPECT_EQ(watcher.snapshot(), EmWatcher::Snapshot::Failed);
+}
+
+TEST_F(EmWatcherTest, Snapshot_OtherError_NotRetried)
+{
+    test::managedObjectsErrors().push_back(
+        {EHOSTUNREACH, "org.freedesktop.DBus.Error.ServiceUnknown", "gone"});
+
+    snapshot();
+
+    EXPECT_EQ(test::managedObjectsCalls(), 1u);
+    EXPECT_EQ(watcher.snapshot(), EmWatcher::Snapshot::Failed);
+}
+
+TEST_F(EmWatcherTest, Snapshot_PeerGone_RetriedOnce)
+{
+    // A peer that left without replying is also NoReply/ETIMEDOUT: one retry
+    test::managedObjectsErrors().push_back(
+        {ETIMEDOUT, timeoutName, "Remote peer disconnected"});
+    utils::MockDbusAsync::propertyMap(fabricPath, hostIface)["Device"] = "a"s;
+
+    snapshot();
+
+    EXPECT_EQ(test::managedObjectsCalls(), 2u);
+    EXPECT_EQ(watcher.snapshot(), EmWatcher::Snapshot::Done);
+    EXPECT_TRUE(watcher.find(fabricPath, hostIface));
+}
+
+TEST_F(EmWatcherTest, Snapshot_TimeoutNameWithOtherErrno_NotRetried)
+{
+    // The errno decides: a NoReply name without ETIMEDOUT is another error
+    test::managedObjectsErrors().push_back({EIO, timeoutName, "io"});
+
+    snapshot();
+
+    EXPECT_EQ(test::managedObjectsCalls(), 1u);
+    EXPECT_EQ(watcher.snapshot(), EmWatcher::Snapshot::Failed);
+}
+
+TEST_F(EmWatcherTest, Readiness_InSnapshot_OneEvent)
+{
+    utils::MockDbusAsync::propertyMap(platformPath, topologyReadinessInterface);
+
+    snapshot();
+
+    EXPECT_THAT(readiness, ElementsAre(platformPath));
+}
+
+TEST_F(EmWatcherTest, Readiness_BeforeSnapshotEnds_HeldThenReleased)
+{
+    watcher.added(platformPath, marker());
+    EXPECT_THAT(readiness, IsEmpty());
+
+    snapshot();
+
+    EXPECT_THAT(readiness, ElementsAre(platformPath));
+}
+
+TEST_F(EmWatcherTest, Readiness_HeldAndInSnapshot_BothReleased)
+{
+    watcher.added(platformPath, marker());
+    utils::MockDbusAsync::propertyMap(platformPath, topologyReadinessInterface);
+
+    snapshot();
+
+    // The coordinator merges them into one round
+    EXPECT_THAT(readiness, ElementsAre(platformPath, platformPath));
+}
+
+TEST_F(EmWatcherTest, Readiness_AfterFailedSnapshot_Released)
+{
+    test::managedObjectsErrors().push_back(
+        {EHOSTUNREACH, "org.freedesktop.DBus.Error.ServiceUnknown", "gone"});
+    watcher.added(platformPath, marker());
+
+    snapshot();
+
+    EXPECT_THAT(readiness, ElementsAre(platformPath));
+}
+
+TEST_F(EmWatcherTest, Readiness_RepeatedMarker_EventEachTime)
+{
+    snapshot();
+    watcher.added(platformPath, marker());
+    watcher.added(platformPath, marker());
+
+    // Cached once, but every arrival is an event (EM restart)
+    EXPECT_THAT(readiness, ElementsAre(platformPath, platformPath));
+    EXPECT_TRUE(watcher.find(platformPath, topologyReadinessInterface));
+}
+
+TEST_F(EmWatcherTest, Readiness_RecordsBeforeMarkerAreCached)
+{
+    snapshot();
+    std::vector<bool> cachedAtEvent;
+    auto subscription = watcher.onReadiness([&](const std::string&) {
+        cachedAtEvent.push_back(watcher.find(fabricPath, hostIface) != nullptr);
+    });
+    AddedInterfaces record;
+    record[hostIface]["Device"] = "a"s;
+    watcher.added(fabricPath, record);
+    watcher.added(platformPath, marker());
+
+    EXPECT_THAT(cachedAtEvent, ElementsAre(true));
+}
+
+TEST_F(EmWatcherTest, Readiness_Cancelled_NotCalled)
+{
+    readinessSubscription.reset();
+    snapshot();
+    watcher.added(platformPath, marker());
+    EXPECT_THAT(readiness, IsEmpty());
 }
 
 TEST_F(EmWatcherTest, Insert_SecondTimeIgnored)
@@ -151,6 +293,22 @@ TEST_F(EmWatcherTest, Insert_SecondTimeIgnored)
     EXPECT_EQ(std::get<std::string>(
                   watcher.find(fabricPath, hostIface)->at("Device")),
               "a");
+}
+
+TEST_F(EmWatcherTest, Insert_SameOrChangedValue_FirstKept)
+{
+    EXPECT_TRUE(watcher.insert(fabricPath, hostIface, {{"Device", "a"s}}));
+
+    // Same value again (signal before the snapshot, EM restart)
+    EXPECT_FALSE(watcher.insert(fabricPath, hostIface, {{"Device", "a"s}}));
+    // Changed value (EM republished different data): logged, not applied
+    EXPECT_FALSE(watcher.insert(fabricPath, hostIface,
+                                {{"Device", "b"s}, {"Extra", "x"s}}));
+
+    const auto* kept = watcher.find(fabricPath, hostIface);
+    ASSERT_NE(kept, nullptr);
+    EXPECT_EQ(kept->size(), 1u);
+    EXPECT_EQ(std::get<std::string>(kept->at("Device")), "a");
 }
 
 TEST_F(EmWatcherTest, OnAdded_FilteredAndCancelled)
@@ -164,8 +322,7 @@ TEST_F(EmWatcherTest, OnAdded_FilteredAndCancelled)
 
     watcher.insert(fabricPath, hostIface, {});
     watcher.insert(fabricPath, otherIface, {});
-    watcher.insert("/xyz/openbmc_project/inventory/system/board/X", hostIface,
-                   {});
+    watcher.insert(boardPath, hostIface, {});
     watcher.insert(fabricPath, hostIface, {});
     ASSERT_EQ(calls.size(), 1u);
     EXPECT_EQ(calls[0], std::string(fabricPath) + " " + hostIface);
@@ -177,64 +334,13 @@ TEST_F(EmWatcherTest, OnAdded_FilteredAndCancelled)
 
 TEST_F(EmWatcherTest, Added_OnlyCoveredInterfacesCached)
 {
-    EmWatcher::registry() = {{{root}, {}}};
     AddedInterfaces interfaces;
     interfaces[hostIface]["Device"] = "a"s;
     watcher.added(fabricPath, interfaces);
-    watcher.added("/xyz/openbmc_project/inventory/system/board/X", interfaces);
+    watcher.added(boardPath, interfaces);
 
     EXPECT_TRUE(watcher.find(fabricPath, hostIface));
-    EXPECT_FALSE(watcher.object("/xyz/openbmc_project/inventory/system/board/X"));
-}
-
-TEST_F(EmWatcherTest, Get_Cached_Found)
-{
-    watcher.insert(fabricPath, hostIface, {});
-    EXPECT_EQ(get(fabricPath, hostIface), EmWatcher::Read::Found);
-}
-
-TEST_F(EmWatcherTest, Get_NotPublished_Absent)
-{
-    utils::MockDbusAsync::serviceMap() = {{em, dbus::Interfaces{otherIface}}};
-    EXPECT_EQ(get(fabricPath, hostIface), EmWatcher::Read::Absent);
-    EXPECT_FALSE(watcher.find(fabricPath, hostIface));
-}
-
-TEST_F(EmWatcherTest, Get_Published_ReadAndCached)
-{
-    utils::MockDbusAsync::serviceMap() = {{em, dbus::Interfaces{hostIface}}};
-    utils::MockDbusAsync::propertyMap(fabricPath, hostIface)["Device"] = "a"s;
-    int added = 0;
-    auto subscription = watcher.onAdded(
-        {}, [&added](const std::string&, const std::string&) { ++added; });
-
-    EXPECT_EQ(get(fabricPath, hostIface), EmWatcher::Read::Found);
-    EXPECT_TRUE(watcher.find(fabricPath, hostIface));
-    EXPECT_EQ(added, 1);
-}
-
-TEST_F(EmWatcherTest, Get_ReadFails_FailedNothingCached)
-{
-    utils::MockDbusAsync::serviceMap() = {{em, dbus::Interfaces{hostIface}}};
-    EXPECT_EQ(get(fabricPath, hostIface), EmWatcher::Read::Failed);
-    EXPECT_FALSE(watcher.find(fabricPath, hostIface));
-}
-
-TEST_F(EmWatcherTest, FinishFill_CallbacksOnce)
-{
-    int calls = 0;
-    int cancelledCalls = 0;
-    auto subscription = watcher.onFilled([&calls]() { ++calls; });
-    auto cancelled =
-        watcher.onFilled([&cancelledCalls]() { ++cancelledCalls; });
-    cancelled.reset();
-
-    EXPECT_FALSE(watcher.filled());
-    watcher.finishFill();
-    watcher.finishFill();
-    EXPECT_TRUE(watcher.filled());
-    EXPECT_EQ(calls, 1);
-    EXPECT_EQ(cancelledCalls, 0);
+    EXPECT_FALSE(watcher.object(boardPath));
 }
 
 TEST_F(EmWatcherTest, Range_OnlyUnderPrefix)
@@ -261,6 +367,18 @@ TEST_F(EmWatcherTest, Covers_PrefixAndInterface)
     EXPECT_FALSE(EmWatcher::covers(watch, root + "X"s, hostIface));
     EXPECT_FALSE(EmWatcher::covers(watch, fabricPath, otherIface));
     EXPECT_TRUE(EmWatcher::covers({}, fabricPath, otherIface));
+
+    EmWatcher::Watch prefixed{{}, {}, {"x.Entry"}};
+    EXPECT_TRUE(EmWatcher::covers(prefixed, boardPath, "x.Entry3"));
+    EXPECT_FALSE(EmWatcher::covers(prefixed, boardPath, otherIface));
+}
+
+TEST_F(EmWatcherTest, Watched_SkipsStandardInterfaces)
+{
+    EXPECT_TRUE(EmWatcher::watched(fabricPath, hostIface));
+    EXPECT_FALSE(
+        EmWatcher::watched(fabricPath, "org.freedesktop.DBus.Introspectable"));
+    EXPECT_FALSE(EmWatcher::watched(boardPath, otherIface));
 }
 
 TEST_F(EmWatcherTest, ToPropertyMap_DropsFeatureOverrides)
@@ -272,11 +390,14 @@ TEST_F(EmWatcherTest, ToPropertyMap_DropsFeatureOverrides)
     EXPECT_EQ(std::get<std::string>(map.at("Name")), "a");
 }
 
-TEST_F(EmWatcherTest, Reset_DropsCacheAndFilled)
+TEST_F(EmWatcherTest, Reset_DropsCacheSnapshotAndHeldEvents)
 {
     watcher.insert(fabricPath, hostIface, {});
-    watcher.finishFill();
+    watcher.added(platformPath, marker());
     watcher.reset();
     EXPECT_FALSE(watcher.object(fabricPath));
-    EXPECT_FALSE(watcher.filled());
+    EXPECT_EQ(watcher.snapshot(), EmWatcher::Snapshot::Pending);
+
+    snapshot();
+    EXPECT_THAT(readiness, IsEmpty());
 }

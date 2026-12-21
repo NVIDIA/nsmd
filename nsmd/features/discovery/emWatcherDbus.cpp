@@ -15,52 +15,77 @@
  * limitations under the License.
  */
 
-// D-Bus side of coGetAllCached; the tests link a mock instead
+// D-Bus side of coGetManagedObjects; the tests link a mock instead
 // (features/test/mockEmWatcherDbus.cpp).
 
 #include "emWatcher.hpp"
-
+#include "emWatcherParse.hpp"
 #include "utils.hpp"
 
-#include <phosphor-logging/lg2.hpp>
+#include <systemd/sd-bus.h>
+
+#include <chrono>
+#include <cstring>
+#include <utility>
 
 namespace nsm::features
 {
 
-coGetAllCached::coGetAllCached(const std::string& service,
-                               const std::string& objectPath,
-                               const std::string& interface) :
-    CachedProperties(), service(service), objectPath(objectPath),
-    interface(interface)
+coGetManagedObjects::coGetManagedObjects(InterfaceFilter filter) :
+    filter(std::move(filter))
 {}
 
-bool coGetAllCached::await_ready() noexcept
+bool coGetManagedObjects::await_ready() noexcept
 {
     return false;
 }
 
-bool coGetAllCached::await_suspend(std::coroutine_handle<> handle) noexcept
+bool coGetManagedObjects::await_suspend(std::coroutine_handle<> handle) noexcept
 {
     auto& asioConnection = utils::DBusHandler::getAsioConnection();
-    asioConnection->async_method_call(
-        [resumeHandle = handle, this](boost::system::error_code ec,
-                                      const CachedProperties& value) {
-        success = !ec;
-        if (ec)
-        {
-            lg2::error(
-                "coGetAllCached: GetAll {IFACE} on {OBJECT_PATH} failed: {ERROR}",
-                "IFACE", interface, "OBJECT_PATH", objectPath, "ERROR",
-                ec.message());
-        }
-        else
-        {
-            static_cast<CachedProperties&>(*this) = value;
-        }
-        resumeHandle();
-    },
-        service.c_str(), objectPath.c_str(), "org.freedesktop.DBus.Properties",
-        "GetAll", interface.c_str());
+    try
+    {
+        auto method = asioConnection->new_method_call(
+            EmWatcher::entityManagerService, EmWatcher::inventoryRoot,
+            "org.freedesktop.DBus.ObjectManager", "GetManagedObjects");
+        asioConnection->async_send(method,
+                                   [this, handle](boost::system::error_code ec,
+                                                  sdbusplus::message_t& reply) {
+            // Parsed here, before the coroutine resumes: the snapshot is
+            // complete when the awaiting code continues.
+            if (ec)
+            {
+                result.error = ec.value();
+                result.errorMessage = ec.message();
+                if (const sd_bus_error* error = reply.get_error();
+                    error && error->name)
+                {
+                    result.errorName = error->name;
+                    if (error->message)
+                    {
+                        result.errorMessage = error->message;
+                    }
+                }
+            }
+            else
+            {
+                const auto begin = std::chrono::steady_clock::now();
+                readManagedObjects(reply, filter, result);
+                result.parseMs =
+                    std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::steady_clock::now() - begin)
+                        .count();
+            }
+            handle.resume();
+        });
+    }
+    catch (const std::exception& e)
+    {
+        result.error = EIO;
+        result.errorName = "send";
+        result.errorMessage = e.what();
+        return false;
+    }
     return true;
 }
 

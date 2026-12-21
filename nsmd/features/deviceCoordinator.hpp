@@ -22,22 +22,24 @@
 #include "features/feature.hpp"
 #include "features/policy/policyStore.hpp"
 
-#include <sdbusplus/bus.hpp>
-
 #include <coroutine>
 #include <functional>
-#include <queue>
+#include <memory>
+#include <string>
 
 namespace nsm::features
 {
 
 class YieldBudget;
 
-/** @brief Creates device features from discovered devices and the policy
+/** @brief Creates device features in readiness rounds
  *
- *  The first discovered device arms the policy store. Devices are queued
- *  until the policy is ready, then resolved one at a time, in arrival order:
- *  defaults < NSM_Telemetry < matching NSM_Policy entries.
+ *  Every readiness event from the EM watcher (TopologyReadiness, after the
+ *  snapshot step) asks for a round. Rounds run one at a time in one runner
+ *  coroutine; events during a round make one more round. A round loads the
+ *  new NSM_Policy records, then creates the devices whose Name was not
+ *  handled before: defaults < NSM_Telemetry < matching NSM_Policy entries.
+ *  A round reads only the EM cache.
  */
 class DeviceCoordinator
 {
@@ -45,17 +47,15 @@ class DeviceCoordinator
     /** @param[in] onDeviceCreated - called after each device's features are
      *  created
      */
-    DeviceCoordinator(SensorManager& manager, sdbusplus::bus_t& bus,
-                      const common::Event& event,
+    DeviceCoordinator(SensorManager& manager, const common::Event& event,
                       std::function<void()> onDeviceCreated);
 
     DeviceCoordinator(const DeviceCoordinator&) = delete;
     DeviceCoordinator& operator=(const DeviceCoordinator&) = delete;
 
   private:
-    void onDevice(DiscoveredDevice device);
-    void start();
-    requester::Coroutine processQueue();
+    void onReadiness(const std::string& path);
+    requester::Coroutine runRounds();
     requester::Coroutine resolveAndCreate(DiscoveredDevice device,
                                           YieldBudget& budget);
 
@@ -63,11 +63,17 @@ class DeviceCoordinator
     const common::Event& event;
     std::function<void()> onDeviceCreated;
 
-    std::queue<DiscoveredDevice> pending;
-    std::coroutine_handle<> taskHandle;
-
     PolicyStore policy;
     TelemetryDiscovery discovery;
+
+    /** @brief A round was asked for and has not started yet */
+    bool runAgain = false;
+    /** @brief Rounds started so far */
+    unsigned round = 0;
+    /** @brief Path of the last TopologyReadiness, for the logs */
+    std::string markerPath;
+    std::coroutine_handle<> taskHandle;
+    std::unique_ptr<EmWatcher::Subscription> readiness;
 };
 
 } // namespace nsm::features

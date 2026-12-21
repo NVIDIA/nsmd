@@ -19,16 +19,35 @@
 
 #include "libnsm/base.h"
 
-#include "dBusAsyncUtils.hpp"
+#include "emWatcherParse.hpp"
 
 #include <phosphor-logging/lg2.hpp>
 
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
+#include <cstring>
 #include <type_traits>
 
 namespace nsm::features
 {
+
+namespace
+{
+
+// The readiness marker is read by EmWatcher itself
+REGISTER_EM_WATCH({}, {topologyReadinessInterface})
+
+// sd-bus reports its own method-call timeout as
+// org.freedesktop.DBus.Error.NoReply ("Method call timed out") with errno
+// ETIMEDOUT, so the errno decides, not the error name. A peer that left
+// without replying also gives NoReply/ETIMEDOUT; it gets the same one retry.
+bool isTimeout(const ManagedObjects& reply)
+{
+    return reply.error == ETIMEDOUT;
+}
+
+} // namespace
 
 dbus::PropertyMap toPropertyMap(const CachedProperties& properties)
 {
@@ -77,19 +96,42 @@ bool EmWatcher::coversPath(const Watch& watch, std::string_view path)
     }
     return std::ranges::any_of(watch.pathPrefixes,
                                [path](std::string_view prefix) {
-        return path == prefix || (path.starts_with(prefix) &&
-                                  path.size() > prefix.size() &&
-                                  path[prefix.size()] == '/');
+        return path == prefix ||
+               (path.starts_with(prefix) && path.size() > prefix.size() &&
+                path[prefix.size()] == '/');
+    });
+}
+
+bool EmWatcher::coversInterface(const Watch& watch, std::string_view iface)
+{
+    if (watch.interfaces.empty() && watch.interfacePrefixes.empty())
+    {
+        return true;
+    }
+    return std::ranges::find(watch.interfaces, iface) !=
+               watch.interfaces.end() ||
+           std::ranges::any_of(watch.interfacePrefixes,
+                               [iface](std::string_view prefix) {
+        return iface.starts_with(prefix);
     });
 }
 
 bool EmWatcher::covers(const Watch& watch, std::string_view path,
                        std::string_view iface)
 {
-    return coversPath(watch, path) &&
-           (watch.interfaces.empty() ||
-            std::ranges::find(watch.interfaces, iface) !=
-                watch.interfaces.end());
+    return coversPath(watch, path) && coversInterface(watch, iface);
+}
+
+bool EmWatcher::watched(std::string_view path, std::string_view iface)
+{
+    // The standard interfaces every object carries are never data
+    if (iface.starts_with("org.freedesktop.DBus."))
+    {
+        return false;
+    }
+    return std::ranges::any_of(registry(), [&](const auto& watch) {
+        return covers(watch, path, iface);
+    });
 }
 
 void EmWatcher::start(sdbusplus::bus_t& bus, const common::Event& event)
@@ -99,33 +141,39 @@ void EmWatcher::start(sdbusplus::bus_t& bus, const common::Event& event)
         return;
     }
     started = true;
-    // Subscribed before the fill reads, so data published in between comes
-    // by the signal; a duplicate is skipped.
+    // Subscribed before the snapshot, so data published in between comes by
+    // the signal; a duplicate is skipped. Only EM's signals: nsmd's own
+    // ObjectManager emits InterfacesAdded on the same path for every object
+    // it creates, and the bus would deliver those back to nsmd.
     addedMatch = std::make_unique<sdbusplus::bus::match_t>(
-        bus, sdbusplus::bus::match::rules::interfacesAdded(inventoryRoot),
+        bus,
+        sdbusplus::bus::match::rules::interfacesAdded(inventoryRoot) +
+            sdbusplus::bus::match::rules::sender(entityManagerService),
         [this](sdbusplus::message_t& msg) { interfacesAdded(msg); });
     loop = std::make_unique<sdeventplus::Event>(event);
-    deferFill = std::make_unique<sdeventplus::source::Defer>(
+    deferSnapshot = std::make_unique<sdeventplus::source::Defer>(
         *loop, [this](sdeventplus::source::EventBase&) {
-        requester::Coroutine::assign(fillHandle, [this]() { return fill(); });
+        deferSnapshot.reset();
+        requester::Coroutine::assign(snapshotHandle,
+                                     [this]() { return takeSnapshot(); });
     });
 }
 
 std::unique_ptr<EmWatcher::Subscription>
-    EmWatcher::onFilled(std::function<void()> callback)
+    EmWatcher::onReadiness(ReadinessCallback callback)
 {
     auto id = nextId++;
-    filledSubscribers.emplace(id, std::move(callback));
+    readinessSubscribers.emplace(id, std::move(callback));
     return std::make_unique<Subscription>(
-        [this, id]() { filledSubscribers.erase(id); });
+        [this, id]() { readinessSubscribers.erase(id); });
 }
 
 std::unique_ptr<EmWatcher::Subscription>
     EmWatcher::onAdded(Watch filter, AddedCallback callback)
 {
     auto id = nextId++;
-    addedSubscribers.emplace(id,
-                             Subscriber{std::move(filter), std::move(callback)});
+    addedSubscribers.emplace(
+        id, Subscriber{std::move(filter), std::move(callback)});
     return std::make_unique<Subscription>(
         [this, id]() { addedSubscribers.erase(id); });
 }
@@ -163,12 +211,25 @@ bool EmWatcher::insert(const std::string& path, const std::string& iface,
                        CachedProperties properties)
 {
     auto& cached = cache[path];
-    if (!cached.interfaces.try_emplace(iface, std::move(properties)).second)
+    if (auto it = cached.interfaces.find(iface); it != cached.interfaces.end())
     {
-        lg2::info("EM {IFACE} on {PATH} already cached; ignored", "IFACE",
-                  iface, "PATH", path);
+        // Insert-only: the first value is kept. A repeat with the same value
+        // is normal (a signal before the snapshot, an EM restart); a changed
+        // value means nsmd runs on stale EM data until it restarts.
+        if (it->second != properties)
+        {
+            lg2::warning(
+                "EM {IFACE} on {PATH} changed; the first value is kept until nsmd restarts",
+                "IFACE", iface, "PATH", path);
+        }
+        else
+        {
+            lg2::info("EM {IFACE} on {PATH} already cached; ignored", "IFACE",
+                      iface, "PATH", path);
+        }
         return false;
     }
+    cached.interfaces.emplace(iface, std::move(properties));
 
     // Copied: a callback may subscribe or cancel
     std::vector<AddedCallback> callbacks;
@@ -188,213 +249,181 @@ bool EmWatcher::insert(const std::string& path, const std::string& iface,
 
 void EmWatcher::interfacesAdded(sdbusplus::message_t& msg)
 {
-    sdbusplus::object_path objPath;
-    try
-    {
-        msg.read(objPath);
-    }
-    catch (const std::exception& e)
-    {
-        lg2::error("EM InterfacesAdded not decoded: {ERROR}", "ERROR", e);
-        return;
-    }
-    if (std::ranges::none_of(registry(), [&objPath](const auto& watch) {
-        return coversPath(watch, objPath.str);
-    }))
-    {
-        return;
-    }
+    // Stored synchronously, before the next message is dispatched: when the
+    // marker's signal is handled, every record EM sent before it is cached.
+    std::string path;
     AddedInterfaces interfaces;
     try
     {
-        msg.read(interfaces);
+        sdbusplus::object_path objPath;
+        msg.read(objPath);
+        path = std::move(objPath.str);
+        int rc = readInterfaces(msg, path, watched, interfaces);
+        if (rc < 0)
+        {
+            lg2::error("EM InterfacesAdded on {PATH} not decoded: {ERROR}",
+                       "PATH", path, "ERROR", std::strerror(-rc));
+            return;
+        }
     }
     catch (const std::exception& e)
     {
         lg2::error("EM InterfacesAdded on {PATH} not decoded: {ERROR}", "PATH",
-                   objPath.str, "ERROR", e);
+                   path, "ERROR", e);
         return;
     }
-    added(objPath.str, std::move(interfaces));
+    added(path, std::move(interfaces));
 }
 
 void EmWatcher::added(const std::string& path, AddedInterfaces interfaces)
 {
+    // Every arrival of the marker is an event, also when it is cached
+    // already (an EM restart publishes it again)
+    const bool marker = interfaces.contains(topologyReadinessInterface);
     for (auto& [iface, properties] : interfaces)
     {
-        if (std::ranges::any_of(registry(), [&](const auto& watch) {
-            return covers(watch, path, iface);
-        }))
+        if (watched(path, iface))
         {
             insert(path, iface, std::move(properties));
         }
     }
+    if (marker)
+    {
+        readinessEvent(path);
+    }
 }
 
-requester::Coroutine EmWatcher::get(std::string path, std::string iface,
-                                    Read& result)
+void EmWatcher::readinessEvent(const std::string& path)
 {
-    if (find(path, iface))
+    readinessSeen = true;
+    if (!snapshotEnded())
     {
-        result = Read::Found;
-        // coverity[missing_return]
-        co_return NSM_SW_SUCCESS;
-    }
-    MapperServiceMap services =
-        co_await utils::coGetServiceMap(path, dbus::Interfaces{});
-    std::string owner;
-    for (const auto& [name, interfaces] : services)
-    {
-        if (std::ranges::find(interfaces, iface) != interfaces.end())
-        {
-            owner = name;
-            break;
-        }
-    }
-    if (owner.empty())
-    {
-        result = Read::Absent;
-        // coverity[missing_return]
-        co_return NSM_SW_SUCCESS;
-    }
-    // The fill or a signal may have cached it meanwhile
-    if (find(path, iface))
-    {
-        result = Read::Found;
-        // coverity[missing_return]
-        co_return NSM_SW_SUCCESS;
-    }
-    coGetAllCached reader(owner, path, iface);
-    CachedProperties properties = co_await reader;
-    if (!reader.success)
-    {
-        result = Read::Failed;
-        // coverity[missing_return]
-        co_return NSM_SW_ERROR;
-    }
-    insert(path, iface, std::move(properties));
-    result = Read::Found;
-    // coverity[missing_return]
-    co_return NSM_SW_SUCCESS;
-}
-
-requester::Coroutine EmWatcher::fillWatch(const Watch& watch)
-{
-    dbus::Interfaces interfaces(watch.interfaces.begin(),
-                                watch.interfaces.end());
-    std::vector<std::string> roots(watch.pathPrefixes.begin(),
-                                   watch.pathPrefixes.end());
-    if (roots.empty())
-    {
-        roots.emplace_back(inventoryRoot);
-    }
-    for (const auto& root : roots)
-    {
-        utils::coGetSubTree awaiter(root, 0, interfaces);
-        GetSubTreeResponse subtree = co_await awaiter;
-        // The mapper reports no matching object as an error
-        if (!awaiter.success)
-        {
-            lg2::info("EM watch {PATH}: nothing published", "PATH", root);
-            continue;
-        }
-        for (const auto& [path, owners] : subtree)
-        {
-            for (const auto& [owner, ownerInterfaces] : owners)
-            {
-                if (owner != entityManagerService)
-                {
-                    continue;
-                }
-                for (const auto& iface : ownerInterfaces)
-                {
-                    if (iface.starts_with("org.freedesktop.DBus.") ||
-                        !covers(watch, path, iface) || find(path, iface))
-                    {
-                        continue;
-                    }
-                    coGetAllCached reader(owner, path, iface);
-                    CachedProperties properties = co_await reader;
-                    ++reads;
-                    if (!reader.success)
-                    {
-                        lg2::error(
-                            "EM watch: GetAll {IFACE} on {PATH} failed; skipped",
-                            "IFACE", iface, "PATH", path);
-                        continue;
-                    }
-                    insert(path, iface, std::move(properties));
-                }
-            }
-        }
-    }
-    // coverity[missing_return]
-    co_return NSM_SW_SUCCESS;
-}
-
-requester::Coroutine EmWatcher::fill()
-{
-    const auto begin = std::chrono::steady_clock::now();
-    reads = 0;
-    for (const auto& watch : registry())
-    {
-        auto filling = fillWatch(watch);
-        co_await filling;
-        if (filling.exception())
-        {
-            lg2::error("EM watch fill threw; data incomplete");
-        }
-    }
-    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                        std::chrono::steady_clock::now() - begin)
-                        .count();
-    if (ms > fillBudgetMs)
-    {
-        lg2::warning(
-            "EM watcher filled: {READS} reads in {MS} ms, over the {BUDGET} ms budget",
-            "READS", reads, "MS", ms, "BUDGET", fillBudgetMs);
-    }
-    else
-    {
-        lg2::info("EM watcher filled: {READS} reads in {MS} ms", "READS",
-                  reads, "MS", ms);
-    }
-    // Deferred: the callbacks start device creation, not inside the fill
-    if (loop)
-    {
-        deferFilled = std::make_unique<sdeventplus::source::Defer>(
-            *loop, [this](sdeventplus::source::EventBase&) { finishFill(); });
-    }
-    else
-    {
-        finishFill();
-    }
-    // coverity[missing_return]
-    co_return NSM_SW_SUCCESS;
-}
-
-void EmWatcher::finishFill()
-{
-    if (isFilled)
-    {
+        lg2::info(
+            "EM readiness: TopologyReadiness on {PATH} held until the snapshot step ends",
+            "PATH", path);
+        heldReadiness.push_back(path);
         return;
     }
-    isFilled = true;
-    std::vector<std::function<void()>> callbacks;
-    for (const auto& [id, callback] : filledSubscribers)
+    // Copied: a callback may subscribe or cancel
+    std::vector<ReadinessCallback> callbacks;
+    for (const auto& [id, callback] : readinessSubscribers)
     {
         callbacks.push_back(callback);
     }
     for (const auto& callback : callbacks)
     {
-        callback();
+        callback(path);
+    }
+}
+
+unsigned EmWatcher::telemetryRecords() const
+{
+    return static_cast<unsigned>(
+        std::ranges::count_if(cache, [](const auto& entry) {
+        return entry.second.interfaces.contains(telemetryInterface);
+    }));
+}
+
+requester::Coroutine EmWatcher::takeSnapshot()
+{
+    for (unsigned attempt = 1; attempt <= snapshotAttempts; ++attempt)
+    {
+        lg2::info(
+            "EM snapshot: GetManagedObjects on {SERVICE} {PATH}, attempt {N} of {MAX}",
+            "SERVICE", entityManagerService, "PATH", inventoryRoot, "N",
+            attempt, "MAX", snapshotAttempts);
+        const auto begin = std::chrono::steady_clock::now();
+        ManagedObjects reply = co_await coGetManagedObjects(watched);
+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            std::chrono::steady_clock::now() - begin)
+                            .count();
+
+        if (reply.error == 0)
+        {
+            unsigned cached = 0;
+            std::vector<std::string> markers;
+            for (auto& [path, interfaces] : reply.kept)
+            {
+                if (interfaces.contains(topologyReadinessInterface))
+                {
+                    markers.push_back(path);
+                }
+                for (auto& [iface, properties] : interfaces)
+                {
+                    if (insert(path, iface, std::move(properties)))
+                    {
+                        ++cached;
+                    }
+                }
+            }
+            lg2::info(
+                "EM snapshot: {OBJECTS} objects read, {CACHED} watched interfaces cached, {MS} ms total, {PARSE_MS} ms parse (event loop blocked), attempt {N}",
+                "OBJECTS", reply.objects, "CACHED", cached, "MS", ms,
+                "PARSE_MS", reply.parseMs, "N", attempt);
+            for (const auto& path : markers)
+            {
+                readinessEvent(path);
+            }
+            endSnapshot(Snapshot::Done);
+            // coverity[missing_return]
+            co_return NSM_SW_SUCCESS;
+        }
+
+        if (isTimeout(reply) && attempt < snapshotAttempts)
+        {
+            lg2::warning(
+                "EM snapshot: GetManagedObjects timed out after {MS} ms (attempt {N} of {MAX}); retrying once",
+                "MS", ms, "N", attempt, "MAX", snapshotAttempts);
+            continue;
+        }
+        if (isTimeout(reply))
+        {
+            lg2::error(
+                "EM snapshot: GetManagedObjects timed out again after {MS} ms (attempt {N} of {MAX}); no more retries; records only from InterfacesAdded",
+                "MS", ms, "N", attempt, "MAX", snapshotAttempts);
+        }
+        else
+        {
+            lg2::error(
+                "EM snapshot: GetManagedObjects failed: {ERROR_NAME}: {ERROR_MESSAGE}; not retried; records only from InterfacesAdded",
+                "ERROR_NAME", reply.errorName, "ERROR_MESSAGE",
+                reply.errorMessage);
+        }
+        endSnapshot(Snapshot::Failed);
+        // coverity[missing_return]
+        co_return NSM_SW_ERROR;
+    }
+    // coverity[missing_return]
+    co_return NSM_SW_ERROR;
+}
+
+void EmWatcher::endSnapshot(Snapshot state)
+{
+    if (snapshotEnded())
+    {
+        return;
+    }
+    snapshotState = state;
+    if (!readinessSeen)
+    {
+        lg2::warning(
+            "EM gate: waiting for TopologyReadiness; {RECORDS} NSM_Telemetry records cached so far",
+            "RECORDS", telemetryRecords());
+    }
+    // Released in arrival order; the readers merge events that come together
+    auto held = std::exchange(heldReadiness, {});
+    for (const auto& path : held)
+    {
+        readinessEvent(path);
     }
 }
 
 void EmWatcher::reset()
 {
     cache.clear();
-    isFilled = false;
+    snapshotState = Snapshot::Pending;
+    readinessSeen = false;
+    heldReadiness.clear();
 }
 
 } // namespace nsm::features

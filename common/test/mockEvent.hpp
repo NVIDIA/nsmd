@@ -27,6 +27,8 @@ class MockEvent : public common::Event
                 (sd_event_source * *ret, sd_event_handler_t callback,
                  void* userdata),
                 (const, override));
+    MOCK_METHOD(int, setPriority, (sd_event_source * s, int64_t priority),
+                (const, override));
     MOCK_METHOD(sd_event_source*, sourceUnref, (sd_event_source * s),
                 (const, override));
 };

@@ -24,16 +24,26 @@ namespace common
 
 /** @struct Yield
  *
- * Suspends the current coroutine and resumes it on the next event-loop
- * iteration, letting pending events (MCTP responses, D-Bus calls) run first.
+ * Suspends the current coroutine and resumes it once no event of a higher
+ * sd-event priority is pending, letting pending events (D-Bus messages and
+ * signals, MCTP responses, timers) run first.
  * e.g. co_await Yield(event);
  *
- * Normal priority, not idle: polling keeps events pending, so an idle-priority
- * yield could starve sensor creation.
+ * Priority NSM_FEATURE_YIELD_PRIORITY (meson feature-yield-priority, default
+ * 1: just below normal). Every other nsmd event source is normal (0), so
+ * while creating features nsmd keeps answering D-Bus calls. Trade-off: on a
+ * CPU-starved system, polling of devices already created keeps normal events
+ * pending and slows feature creation down; 0 restores the old behavior.
  */
+#ifndef NSM_FEATURE_YIELD_PRIORITY
+#define NSM_FEATURE_YIELD_PRIORITY 1
+#endif
+
 struct Yield : Sleep
 {
-    explicit Yield(const common::Event& event) : Sleep(event, 0, NonPriority) {}
+    explicit Yield(const common::Event& event) :
+        Sleep(event, 0, NonPriority, int64_t{NSM_FEATURE_YIELD_PRIORITY})
+    {}
 };
 
 } // namespace common

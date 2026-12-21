@@ -69,8 +69,9 @@ requester::Coroutine NsmFabric::getOrCreate(const std::string& name,
     {
         try
         {
+            // load() logs why it failed; rc is not needed here
             auto loading = self->load(fabricType);
-            co_await loading;
+            [[maybe_unused]] uint8_t rc = co_await loading;
             if (loading.exception())
             {
                 lg2::error(
@@ -84,7 +85,9 @@ requester::Coroutine NsmFabric::getOrCreate(const std::string& name,
                 "NsmFabric::getOrCreate: fabric {NAME} load not started: {ERROR}",
                 "NAME", name, "ERROR", e);
         }
-        // The load reads the same EM data every time: it is never retried
+        // Never retried: every load failure is config or code (see load), so
+        // a retry would fail the same way. A failed load leaves nothing on
+        // D-Bus.
         self->ready = true;
     }
     self->loadSemaphore.release();
@@ -103,27 +106,41 @@ requester::Coroutine NsmFabric::load(const std::string& fabricType)
     }
     else
     {
+        // A fabric that cannot be created leaves nothing on D-Bus: no zone
+        // or endpoint points at a missing or wrongly typed fabric. Every
+        // cause is config or code, so the load is not retried.
+        FabricItemIntf::FabricType type{};
+        try
+        {
+            type = FabricItemIntf::convertFabricTypeFromString(fabricType);
+        }
+        catch (const sdbusplus::exception::InvalidEnumString&)
+        {
+            lg2::error(
+                "Fabric {NAME}: invalid FabricType {TYPE}; no fabric, zones or endpoints",
+                "NAME", name, "TYPE", fabricType);
+            // coverity[missing_return]
+            co_return NSM_SW_ERROR_DATA;
+        }
+
         auto& bus = utils::DBusHandler::getBus();
         try
         {
             associationDefIntf =
                 std::make_unique<AssociationDefIntf>(bus, objPath.c_str());
             associationDefIntf->associations(associations);
-            fabricIntf =
-                std::make_unique<FabricItemIntf>(bus, objPath.c_str());
-            fabricIntf->type(
-                FabricItemIntf::convertFabricTypeFromString(fabricType));
-        }
-        catch (const sdbusplus::exception::InvalidEnumString&)
-        {
-            lg2::error("Fabric {NAME}: invalid FabricType {TYPE}", "NAME", name,
-                       "TYPE", fabricType);
+            fabricIntf = std::make_unique<FabricItemIntf>(bus, objPath.c_str());
+            fabricIntf->type(type);
         }
         catch (const std::exception& e)
         {
+            fabricIntf.reset();
+            associationDefIntf.reset();
             lg2::error(
-                "NsmFabric::load: fabric {NAME} not created on {OBJECT_PATH}: {ERROR}",
+                "NsmFabric::load: fabric {NAME} not created on {OBJECT_PATH}: {ERROR}; no zones or endpoints",
                 "NAME", name, "OBJECT_PATH", objPath, "ERROR", e);
+            // coverity[missing_return]
+            co_return NSM_SW_ERROR;
         }
 
         // Per endpoint name: its entity, then zone to each zone listing it

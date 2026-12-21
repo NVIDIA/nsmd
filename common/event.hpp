@@ -72,6 +72,9 @@ class Event : public sdeventplus::Event
 
     /** @brief Virtual hook for sd_event_source_unref(). */
     virtual sd_event_source* sourceUnref(sd_event_source* s) const;
+
+    /** @brief Virtual hook for sd_event_source_set_priority(). */
+    virtual int setPriority(sd_event_source* s, int64_t priority) const;
 };
 
 // ---- Free-function overloads (ADL-discoverable) ----
@@ -98,6 +101,12 @@ inline sd_event_source* sd_event_source_unref(const Event& e,
                                               sd_event_source* s)
 {
     return e.sourceUnref(s);
+}
+
+inline int sd_event_source_set_priority(const Event* e, sd_event_source* s,
+                                        int64_t priority)
+{
+    return e->setPriority(s, priority);
 }
 
 } // namespace common

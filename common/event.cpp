@@ -50,4 +50,9 @@ sd_event_source* Event::sourceUnref(sd_event_source* s) const
     return ::sd_event_source_unref(s);
 }
 
+int Event::setPriority(sd_event_source* s, int64_t priority) const
+{
+    return ::sd_event_source_set_priority(s, priority);
+}
+
 } // namespace common

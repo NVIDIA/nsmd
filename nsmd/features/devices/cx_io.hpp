@@ -107,7 +107,7 @@ inline FeatureList cxIoFeatures()
              {"PortLocationReference",
               optVar<std::string>("{PortLocationReference}")}}});
     // PCIe device objects, all on chassis/<device>/PCIeDevices/<deviceBase>
-    // (base name, as in the mockup, legacy HGX-R and nvlink_mgmt_nic)
+    // (base name, as in the mockup and nvlink_mgmt_nic)
     features.push_back({.id = "ChassisPCIeDeviceUUID",
                         .create = createChassisPCIeDeviceUUIDFeature,
                         .params = {{"Name", "{deviceBase}"s}}});
@@ -132,9 +132,9 @@ inline FeatureList cxIoFeatures()
         {.id = "ChassisPCIeDeviceAERErrorStatus",
          .create = createChassisPCIeDeviceRetimerAERErrorStatusFeature,
          .params = {{"Name", "{deviceBase}"s}}});
-    // PCIe fabric, on fabrics/<Name>; name from the EM FabricName variable
-    // (HGX-R HGX_PCIeTopology_<n>, VR PCIeTopology_CX_<n>); its zones and
-    // endpoints from the EM topology record of the same name, if any
+    // PCIe fabric, on fabrics/<Name>; name from the EM FabricName variable;
+    // its zones and endpoints from the EM topology record of the same name,
+    // if any
     features.push_back(
         {.id = "PCIeRetimerFabrics",
          .create = createPCIeRetimerFabricsFeature,
@@ -166,7 +166,7 @@ inline FeatureList cxIoFeatures()
                     {"DownstreamPortName", "DOWN"s},
                     {"ParentDeviceAssociationsEnabled", true}}});
     // External PCIe fabrics: each EM topology record whose FabricHost Device
-    // is this device (HGX-R ConnectX_1, ConnectX_7), on fabrics/<record>,
+    // is this device, on fabrics/<record>,
     // with its zones and endpoints, this device's switch and its ports of
     // upstream port 1; nothing on other devices
     features.push_back(
@@ -261,7 +261,7 @@ inline FeatureList cxIoFeatures()
 
 #ifdef ENABLE_DEBUG_TOKEN
     // NIC debug token on the device chassis (debug_token/<device>); off by
-    // default (VR has none), enabled per platform policy (HGX-R)
+    // default, enabled per platform policy
     features.push_back(
         {.id = "ChassisDebugToken",
          .enabled = false,

@@ -107,6 +107,7 @@ endif
 
 add_project_arguments(
     '-DNSM_FEATURE_YIELD_BUDGET_US=' + get_option('feature-yield-budget-us').to_string(),
+    '-DNSM_FEATURE_YIELD_PRIORITY=' + get_option('feature-yield-priority').to_string(),
     language: ['cpp', 'c'],
 )
 

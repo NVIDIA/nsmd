@@ -607,3 +607,11 @@ option(
     description: 'Longest uninterrupted feature-creation slice before yielding to the event loop, in microseconds',
     value: 5000,
 )
+option(
+    'feature-yield-priority',
+    type: 'integer',
+    min: 0,
+    max: 100,
+    description: 'sd-event priority of feature-creation yields; every other nsmd source is 0 (normal), so 1 lets D-Bus and MCTP events run before creation resumes, 0 keeps them equal',
+    value: 1,
+)
