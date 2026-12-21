@@ -244,6 +244,13 @@ if nst_opt.allowed()
             dependencies: nvidia_tal_nst,
         )
             nst_missing = 'the installed nvidia-tal is older than catalog revision 2026.12.21b: it does not convert a D-Bus property to the unit of its catalog row (tal::nst::DbusUnit), which the GPU clock frequencies need'
+        elif not cpp.compiles(
+            '''#include <nst/definitions.hpp>
+            const tal::nst::Definition* probe = &tal::nst::gpu::utilization;''',
+            name: 'nvidia-tal catalog has the rows of revision 2026.12.22b',
+            dependencies: nvidia_tal_nst,
+        )
+            nst_missing = 'the catalog of the installed nvidia-tal is older than revision 2026.12.22b: it lacks the GPU rows nsmd names (tal::nst::gpu::utilization)'
         endif
     endif
     if nst_missing == '' and phosphor_dbus_interfaces.type_name() != 'internal'

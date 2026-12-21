@@ -14,7 +14,16 @@ using ::testing::ElementsAreArray;
 
 #include "../../test/commonMock.hpp"
 #include "../../test/mockSensorManager.hpp"
+
+// mockSensorManager.hpp ends the access override; the NST test below reads
+// the batch of the shared memory manager, which nsmCommon.hpp declares.
+#define private public
 #include "../nsmCommon.hpp"
+#undef private
+
+#ifdef ENABLE_NST
+#include <nst/definitions.hpp>
+#endif
 
 using namespace nsm;
 
@@ -335,6 +344,120 @@ TEST(nsmMemCapacityUtil, GoodHandleResp_LongRunning)
     rc = sensor.handleResponseMsg(response, responseMsg.size());
     EXPECT_EQ(rc, NSM_SW_SUCCESS);
 }
+
+#if defined(ENABLE_NST) && defined(NVIDIA_SHMEM)
+// NST: the memory capacity utilization a GPU has reported is fed as the
+// catalog row gpu::memory_capacity_used of that GPU; the initial value, and
+// the value of another device type, carry no row.
+TEST(nsmMemCapacityUtil, ReportedUtilizationIsTheNstRowOfTheGpu)
+{
+    auto totalMemorySensor = std::make_shared<NsmTotalMemory>(sensorName,
+                                                              sensorType);
+    // Total memory capacity: 1000 MiB
+    {
+        std::vector<uint8_t> memResponseMsg(
+            sizeof(nsm_msg_hdr) + sizeof(nsm_get_inventory_information_resp) +
+                4,
+            0);
+        auto memResponse = reinterpret_cast<nsm_msg*>(memResponseMsg.data());
+        uint32_t testCapacity = 1000;
+        std::vector<uint8_t> memData(4, 0);
+        std::memcpy(memData.data(), &testCapacity, sizeof(testCapacity));
+        encode_get_inventory_information_resp(0, NSM_SUCCESS, ERR_NULL,
+                                              sizeof(testCapacity),
+                                              memData.data(), memResponse);
+        totalMemorySensor->handleResponseMsg(memResponse,
+                                             memResponseMsg.size());
+    }
+
+    struct nsm_memory_capacity_utilization data{};
+    data.reserved_memory = 100;
+    data.used_memory = 50;
+    std::vector<uint8_t> responseMsg(
+        sizeof(nsm_msg_hdr) + sizeof(struct nsm_get_memory_capacity_util_resp),
+        0);
+    auto response = reinterpret_cast<nsm_msg*>(responseMsg.data());
+    ASSERT_EQ(encode_get_memory_capacity_util_resp(0, NSM_SUCCESS, ERR_NULL,
+                                                   &data, response),
+              NSM_SW_SUCCESS);
+
+    auto provider = NsmInterfaceProvider<DimmMemoryMetricsIntf>(
+        sensorName, sensorType, dbus::Interfaces{inventoryObjPath});
+    auto& batch = nsm_shmem_utils::SharedMemoryManager::telemetryData;
+
+    const uuid_t gpuUuid = "992b3ec1-e468-f145-8686-409009062aa8";
+    auto gpuPtr = std::make_shared<MockNsmDevice>(NSM_DEV_ID_GPU, 0,
+                                                  "MCTP_UUID", gpuUuid, 0);
+    batch.clear();
+    NsmMemoryCapacityUtil sensor(provider, totalMemorySensor, false, gpuPtr);
+    // The value published at creation is not a reading: no row.
+    ASSERT_EQ(batch.size(), 1u);
+    EXPECT_EQ(batch[0].definition, nullptr);
+    batch.clear();
+
+    ASSERT_EQ(sensor.handleResponseMsg(response, responseMsg.size()),
+              NSM_SW_SUCCESS);
+    ASSERT_EQ(batch.size(), 1u);
+    EXPECT_EQ(batch[0].devicePath, inventoryObjPath);
+    EXPECT_EQ(batch[0].propName, "CapacityUtilizationPercent");
+    EXPECT_EQ(std::get<uint16_t>(batch[0].value), 15u);
+    EXPECT_EQ(batch[0].definition, &tal::nst::gpu::memory_capacity_used);
+    EXPECT_EQ(batch[0].identity, "GPU_0");
+    batch.clear();
+
+    // The copy of the value on the processor object carries no row.
+    const std::string copyObjPath = inventoryObjPath + "_copy";
+    auto copyProvider = NsmInterfaceProvider<DimmMemoryMetricsIntf>(
+        sensorName, sensorType, dbus::Interfaces{copyObjPath});
+    NsmMemoryCapacityUtil copy(copyProvider, totalMemorySensor, false, gpuPtr,
+                               false);
+    batch.clear();
+    ASSERT_EQ(copy.handleResponseMsg(response, responseMsg.size()),
+              NSM_SW_SUCCESS);
+    ASSERT_EQ(batch.size(), 1u);
+    EXPECT_EQ(batch[0].devicePath, copyObjPath);
+    EXPECT_EQ(batch[0].definition, nullptr);
+    EXPECT_TRUE(batch[0].identity.empty());
+    batch.clear();
+
+    // Two sensors with the same request are merged into the one created
+    // first. When that is the copy, the object of the other sensor still
+    // carries the row, and the copy still carries none.
+    ASSERT_TRUE(copy.moveInterfaces(sensor));
+    ASSERT_EQ(copy.handleResponseMsg(response, responseMsg.size()),
+              NSM_SW_SUCCESS);
+    ASSERT_EQ(batch.size(), 2u);
+    size_t rows = 0;
+    for (const auto& record : batch)
+    {
+        if (record.devicePath == inventoryObjPath)
+        {
+            EXPECT_EQ(record.definition, &tal::nst::gpu::memory_capacity_used);
+            EXPECT_EQ(record.identity, "GPU_0");
+            rows++;
+        }
+        else
+        {
+            EXPECT_EQ(record.devicePath, copyObjPath);
+            EXPECT_EQ(record.definition, nullptr);
+            EXPECT_TRUE(record.identity.empty());
+        }
+    }
+    EXPECT_EQ(rows, 1u);
+    batch.clear();
+
+    auto otherPtr = std::make_shared<MockNsmDevice>(NSM_DEV_ID_SWITCH, 0,
+                                                    "MCTP_UUID", gpuUuid, 0);
+    NsmMemoryCapacityUtil other(provider, totalMemorySensor, false, otherPtr);
+    batch.clear();
+    ASSERT_EQ(other.handleResponseMsg(response, responseMsg.size()),
+              NSM_SW_SUCCESS);
+    ASSERT_EQ(batch.size(), 1u);
+    EXPECT_EQ(batch[0].definition, nullptr);
+    EXPECT_TRUE(batch[0].identity.empty());
+    batch.clear();
+}
+#endif
 
 // NsmMemoryCapacityUtil::equals: two sensors sharing the same totalMemory
 // compare equal because genRequestMsg output is identical; comparing with a

@@ -5,13 +5,21 @@
 
 #pragma once
 
-#include "nsmCommon/sharedMemCommon.hpp"
 #include "nsmDevice.hpp"
+
+#include <cstdint>
+#include <span>
+#include <string>
+#include <string_view>
+
+#if defined(ENABLE_NST) && defined(NVIDIA_SHMEM)
+#include "nsmCommon/sharedMemCommon.hpp"
 
 #include <nst/definitions.hpp>
 
-#include <span>
-#include <string>
+#include <array>
+#include <limits>
+#endif
 
 /**
  * NST catalog rows of the GPU values that are not numeric sensors (those
@@ -28,12 +36,57 @@
  * The names on the right are the catalog's generated constants: a name the
  * catalog does not define does not build.
  *
- * Needs a build with NST and shared memory (ENABLE_NST, NVIDIA_SHMEM).
+ * A call site needs no build switch and names a table by RowSet: in a
+ * build without NST or without shared memory (ENABLE_NST, NVIDIA_SHMEM)
+ * the tables do not exist and bindGpuRows does nothing.
  */
 namespace nsm::nst
 {
 
+/** The tables below, by name: what a call site passes to bindGpuRows. */
+enum class RowSet : uint8_t
+{
+    gpuPowerCap,
+    gpuPowerSmoothing,
+    gpuPowerSmoothingProfile,
+};
+
+#if defined(ENABLE_NST) && defined(NVIDIA_SHMEM)
+
 using Row = nsm_shmem_utils::NstRow;
+
+/** The markers nsmd publishes for a value it has not read, or that the
+ *  device reports as invalid: the largest number of the type of the
+ *  value (Sentinel<T>::notAvailable, INVALID_UINT32_VALUE), as the number
+ *  a record holds. */
+inline constexpr double noValueUint32 =
+    static_cast<double>(std::numeric_limits<uint32_t>::max());
+
+/** GPU power cap object (Redfish PowerLimitWatts): the limits last
+ *  requested, watts, NaN when none. The enforced limit is named in
+ *  NsmPowerCap. */
+inline constexpr std::array<Row, 2> gpuPowerCapRows{{
+    {"xyz.openbmc_project.Control.Power.Persistency", "PersistentPowerLimit",
+     &tal::nst::gpu::power_cap_requested_persistent},
+    {"xyz.openbmc_project.Control.Power.Persistency", "OneShotPowerLimit",
+     &tal::nst::gpu::power_cap_requested_oneshot},
+}};
+
+/** GPU power smoothing object: the remaining lifetime of the circuitry,
+ *  percent. */
+inline constexpr std::array<Row, 1> gpuPowerSmoothingRows{{
+    {"com.nvidia.PowerSmoothing.PowerSmoothing", "LifeTimeRemaining",
+     &tal::nst::gpu::ps_lifetime_remaining},
+}};
+
+/** GPU power smoothing object, profile in effect: the total module power
+ *  floor, percent. The ramp rates (watts per second) and the ramp-down
+ *  hysteresis (a setting in seconds) of the profile have no row: the
+ *  catalog has no type for them. */
+inline constexpr std::array<Row, 1> gpuPowerSmoothingProfileRows{{
+    {"com.nvidia.PowerSmoothing.CurrentPowerProfile", "TMPFloorPercent",
+     &tal::nst::gpu::ps_current_tmp_floor_percent, noValueUint32},
+}};
 
 /** Bind a table of GPU rows to an object of a device; no-op for a device
  *  that is not a GPU. identitySuffix names a part of the GPU that is a
@@ -48,5 +101,36 @@ inline void bindGpuRows(const std::string& objPath, NsmDevice& device,
                                                           rows, identitySuffix);
     }
 }
+
+/** The table a RowSet names. */
+constexpr std::span<const Row> rowsOf(RowSet set)
+{
+    switch (set)
+    {
+        case RowSet::gpuPowerCap:
+            return gpuPowerCapRows;
+        case RowSet::gpuPowerSmoothing:
+            return gpuPowerSmoothingRows;
+        case RowSet::gpuPowerSmoothingProfile:
+            return gpuPowerSmoothingProfileRows;
+    }
+    return {};
+}
+
+/** bindGpuRows for a table named by RowSet: the form call sites use. */
+inline void bindGpuRows(const std::string& objPath, NsmDevice& device,
+                        RowSet set, std::string_view identitySuffix = {})
+{
+    bindGpuRows(objPath, device, rowsOf(set), identitySuffix);
+}
+
+#else // no NST or no shared memory: nothing is bound
+
+inline void bindGpuRows(const std::string& /*objPath*/, NsmDevice& /*device*/,
+                        RowSet /*set*/,
+                        std::string_view /*identitySuffix*/ = {})
+{}
+
+#endif
 
 } // namespace nsm::nst

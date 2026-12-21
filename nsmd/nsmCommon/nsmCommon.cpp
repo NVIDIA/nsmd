@@ -28,7 +28,13 @@
 #include <nsmd/sensorManager.hpp>
 #include <phosphor-logging/lg2.hpp>
 
+#ifdef ENABLE_NST
+#include <nst/definitions.hpp>
+#endif
+
 #include <optional>
+#include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace nsm
@@ -36,6 +42,14 @@ namespace nsm
 
 // Maximum size for NSM response data buffer
 constexpr size_t MAX_NSM_RESPONSE_SIZE = 65535;
+
+namespace
+{
+// NST: the objects whose memory capacity utilization is the catalog row
+// gpu::memory_capacity_used (NsmMemoryCapacityUtil created with nstRow).
+// nsmd creates and updates its sensors on one thread (the event loop).
+std::unordered_set<std::string> nstRowPaths;
+} // namespace
 
 NsmMemoryCapacity::NsmMemoryCapacity(const std::string& name,
                                      const std::string& type) :
@@ -112,25 +126,57 @@ const std::optional<uint32_t> NsmTotalMemory::getReading()
 NsmMemoryCapacityUtil::NsmMemoryCapacityUtil(
     const NsmInterfaceProvider<DimmMemoryMetricsIntf>& provider,
     std::shared_ptr<NsmTotalMemory> totalMemory, bool isLongRunning,
-    std::shared_ptr<NsmDevice> device) :
+    std::shared_ptr<NsmDevice> device, bool nstRow) :
     NsmLongRunningSensor(provider.getName(), provider.getType(), isLongRunning,
                          device, NSM_TYPE_PLATFORM_ENVIRONMENTAL,
                          NSM_GET_MEMORY_CAPACITY_UTILIZATION),
-    NsmInterfaceContainer(provider), totalMemory(totalMemory)
+    NsmInterfaceContainer(provider), totalMemory(totalMemory),
+    nstDevice(device.get())
 {
     lg2::info("NsmMemoryCapacityUtil: create sensor:{NAME}", "NAME",
               NsmSensor::getName().c_str());
+    if (nstRow)
+    {
+        // The objects of this sensor carry the row. Two sensors with the
+        // same request are merged into the one created first
+        // (NsmDevice::addSensor), so the row is kept per object, not per
+        // sensor.
+        invoke([](const auto& path, auto&) { nstRowPaths.insert(path); });
+    }
     updateMetricOnSharedMemory();
 }
 
 void NsmMemoryCapacityUtil::updateMetricOnSharedMemory()
 {
 #ifdef NVIDIA_SHMEM
-    invoke([](const auto& path, auto& pdi) {
+    // NST: a utilization the GPU has reported is the catalog row
+    // gpu::memory_capacity_used of that GPU.
+    const tal::nst::Definition* rowDefinition = nullptr;
+    std::string_view rowIdentity;
+#ifdef ENABLE_NST
+    if (nstReading && nstDevice && nstDevice->getDeviceType() == NSM_DEV_ID_GPU)
+    {
+        rowDefinition = &tal::nst::gpu::memory_capacity_used;
+        rowIdentity = nstDevice->nstIdentity();
+    }
+#endif
+    invoke([rowDefinition, rowIdentity](const auto& path, auto& pdi) {
+        // only the object that carries the row, not a copy on another one
+        const tal::nst::Definition* definition = nullptr;
+        std::string_view identity;
+        if (rowDefinition)
+        {
+            if (nstRowPaths.contains(path))
+            {
+                definition = rowDefinition;
+                identity = rowIdentity;
+            }
+        }
         std::vector<uint8_t> smbusData = {};
         nsm_shmem_utils::SharedMemoryManager::cacheTALData(
             path, pdi.interface, "CapacityUtilizationPercent", smbusData,
-            static_cast<uint16_t>(pdi.capacityUtilizationPercent()));
+            static_cast<uint16_t>(pdi.capacityUtilizationPercent()), "", 0,
+            definition, identity);
     });
 #endif
 }
@@ -151,6 +197,7 @@ void NsmMemoryCapacityUtil::updateReading(
     uint8_t usedMemoryPercent = (data.used_memory + data.reserved_memory) *
                                 100 / (*totalMemoryCapacity);
     invoke(pdiMethod(capacityUtilizationPercent), usedMemoryPercent);
+    nstReading = true;
     updateMetricOnSharedMemory();
 }
 

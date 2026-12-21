@@ -201,6 +201,8 @@ rule table), 6 to 9 (knobs), 10 (detail), 11 (read-out).
 | other device types (NVSwitch, ...) are not streamed | `NstDefinitionsTest.OtherDeviceTypesAreNotStreamed` |
 | a record without a row takes the row bound to its object, interface and property and the position of the device; the "no value" marker of a row, another property, another object and another device type carry no row; a row the caller names is kept | `NstRows.BoundRecordTakesItsRowAndTheDevicePosition` |
 | a part of a device bound with an identity suffix is a device of its own: its records carry the identity of the device and the suffix, one text per part; no identity while the device has none | `NstRows.PartOfADeviceCarriesItsOwnIdentity` |
+| GPU: the reported utilization, memory capacity in use and enforced power limit carry their rows; the value published at creation, the invalid-limit marker, the copy on another object and another device type carry none | `nsmCurrentUtilization.*NstRow*`, `nsmMemCapacityUtil.ReportedUtilizationIsTheNstRowOfTheGpu`, `NsmPowerCapFixture.EnforcedLimit*` |
+| GPU: the requested power limits, the remaining lifetime of the power smoothing circuitry and the floor percentage of the profile in effect take their bound rows | `NsmPowerCapFixture.RequestedLimitsAreNstRowsOfTheBoundGpu`, `nsmPowerSmoothing.LifetimeIsAnNstRowOfTheBoundGpu`, `NstRows.ProfileFloorPercentIsAnNstRowOfTheBoundGpu` |
 | `NsmPowerCap` without a device (default) feeds records with no NST facts, as before | existing `nsmProcessor/test/*` constructing `NsmPowerCap` with the old six arguments |
 | the read-out path is the NST root + `/devices/` + the URN with every character outside `[A-Za-z0-9]` as `_`; empty for an empty URN | `NstReadoutPath.UrnDashesBecomeUnderscoresUnderTheNstRoot` |
 | a read-out creates one object on that path with the six properties and one `InterfacesAdded`, no `PropertiesChanged`; the read-out identity keys the object and is not a property | `NstReadoutTest.DeviceAppearsOnTheNstPathWithItsSixProperties` |
@@ -376,6 +378,23 @@ is dropped when the object path is bound again. A record that takes its
 row this way states the period its caller states, none today, so the
 read-out shows no period for these values and the catalog period stands.
 
+| table | object | rows |
+|---|---|---|
+| `gpuPowerCapRows` | processor | `gpu::power_cap_requested_persistent`, `gpu::power_cap_requested_oneshot` (NaN when none) |
+| `gpuPowerSmoothingRows` | processor | `gpu::ps_lifetime_remaining` |
+| `gpuPowerSmoothingProfileRows` | processor | `gpu::ps_current_tmp_floor_percent` |
+
+Three more GPU values carry their row where they are handed to nvidia-tal,
+once the GPU has reported them: the utilization (`NsmCurrentUtilization`,
+`gpu::utilization`; the SMUtilization copy has no row), the memory capacity
+in use (`NsmMemoryCapacityUtil`, `gpu::memory_capacity_used`, on the memory
+object; the copy on the processor object has no row) and the enforced GPU
+power limit (`NsmPowerCap`, `gpu::power_cap_enforced`; the invalid-limit
+marker has no row).
+
+All of them are read in the round-robin group; nothing changes in how
+often a value is read.
+
 GPU power limits are not numeric sensors. The streamed rows are the GPU
 **base** power limit, the control behind Redfish
 `Oem.Nvidia.GPUBasePowerWatts` (SetPoint = enforced, the two Requested
@@ -395,13 +414,18 @@ knob is Redfish-only, so a row could only show an operator's Redfish write
 (catalogue offset 9 removed, reserved in the ledger).
 
 The GPU power cap of the inventory object (`NsmPowerCap`, NSM Get Device
-Power Limit, Redfish `PowerLimitWatts`) is a different control; its
-`PowerCap`, `PersistentPowerLimit`, `OneShotPowerLimit` and
-`PowerCapEnable` stay plain records (no row, no identity). Until 30 Nov
-2026 three rows were fed from that object under the names
-`power_limit_*`; the catalogue renamed two of them (offsets 8 and 10 kept,
-revision `2026.11.30a-catalogue`), dropped the persistent request row and
-the feed moved here.
+Power Limit, Redfish `PowerLimitWatts`) is a different control. Its
+enforced limit and its two requested values are streamed under rows of
+their own (`gpu::power_cap_enforced`,
+`gpu::power_cap_requested_persistent`,
+`gpu::power_cap_requested_oneshot`, "Values named by object and
+property" above); `PowerCapEnable` stays a plain record. Until 30 Nov 2026
+the base power limit rows were fed from that object under the names
+`power_limit_*`; the catalogue renamed two of them to `base_power_limit_*`
+(offsets 8 and 10 kept, revision `2026.11.30a-catalogue`), dropped the
+persistent request row and the feed moved here. The power cap rows are
+named `power_cap_*` (catalog revision 2026.12.22b), so the old names are
+not used again.
 
 ### Identity: the device position (decided 19 Nov 2026)
 

@@ -470,6 +470,10 @@ class NsmCurrentUtilization : public NsmLongRunningSensor
     std::string inventoryObjPath;
     std::string smUtilizationIntfName;
     std::string smUtilizationPropertyName;
+    // NST: the device the value belongs to, and whether the device has
+    // reported a utilization yet (the initial value is not a reading).
+    [[maybe_unused]] NsmDevice* nstDevice{nullptr};
+    [[maybe_unused]] bool nstReading{false};
 };
 
 using ProcessorPerformanceIntf = sdbusplus::server::object_t<
@@ -591,7 +595,7 @@ class NsmPowerCap : public NsmSensor
                 std::shared_ptr<NsmPowerCapIntf> powerCapIntf,
                 const std::vector<std::string>& parents,
                 const std::shared_ptr<PowerPersistencyIntf> persistencyIntf,
-                std::string& inventoryObjPath);
+                std::string& inventoryObjPath, NsmDevice* nstDevice = nullptr);
     std::optional<std::vector<uint8_t>>
         genRequestMsg(eid_t eid, uint8_t instanceId) override;
     uint8_t handleResponseMsg(const struct nsm_msg* responseMsg,
@@ -604,8 +608,7 @@ class NsmPowerCap : public NsmSensor
     }
     /** Hand the requested persistent and one-shot limits to nvidia-tal under
      *  the persistency interface, keyed like the PowerCap value (plain
-     *  records; the streamed power-limit rows are the GPU base power limit,
-     *  see createGPUPowerLimit). */
+     *  records; for a GPU their catalog rows are bound in createPowerCap). */
     void updatePersistencyOnSharedMemory();
 
   private:
@@ -615,6 +618,10 @@ class NsmPowerCap : public NsmSensor
     std::shared_ptr<PowerPersistencyIntf> persistencyIntf;
     std::vector<std::shared_ptr<NsmPowerControl>> sensorCache;
     std::string inventoryObjPath;
+    // NST: the device the value belongs to, and whether the device has
+    // reported a limit yet (the initial value is not a reading).
+    [[maybe_unused]] NsmDevice* nstDevice{nullptr};
+    [[maybe_unused]] bool nstReading{false};
 };
 using PowerLimitIface = sdbusplus::server::object_t<
     sdbusplus::xyz::openbmc_project::Inventory::Decorator::server::PowerLimit>;

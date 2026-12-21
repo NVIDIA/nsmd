@@ -2595,6 +2595,87 @@ TEST(nsmCurrentUtilization, BadHandleResp)
     // by other BadHandleResp tests with consistent behavior.
 }
 
+#if defined(ENABLE_NST) && defined(NVIDIA_SHMEM)
+// NST: the utilization a GPU has reported is fed as the catalog row
+// gpu::utilization of that GPU; the initial value and the SMUtilization copy
+// carry no row.
+TEST(nsmCurrentUtilization, ReportedUtilizationIsTheNstRowOfTheGpu)
+{
+    auto cpuOperatingConfigIntf =
+        std::make_shared<CpuOperatingConfigIntf>(bus, inventoryObjPath.c_str());
+    auto smUtilizationIntf =
+        std::make_shared<SMUtilizationIntf>(bus, inventoryObjPath.c_str());
+    const uuid_t gpuUuid = "992b3ec1-e468-f145-8686-409009062aa8";
+    auto gpuPtr = std::make_shared<MockNsmDevice>(NSM_DEV_ID_GPU, 0,
+                                                  "MCTP_UUID", gpuUuid, 0);
+    auto& batch = nsm_shmem_utils::SharedMemoryManager::telemetryData;
+    batch.clear();
+    nsm::NsmCurrentUtilization sensor(
+        sensorName + "_CurrentUtilization", sensorType, cpuOperatingConfigIntf,
+        smUtilizationIntf, inventoryObjPath, false, gpuPtr);
+
+    // The value published at creation is not a reading: no row.
+    ASSERT_EQ(batch.size(), 2u);
+    EXPECT_EQ(batch[0].propName, "Utilization");
+    EXPECT_EQ(batch[0].definition, nullptr);
+    EXPECT_EQ(batch[1].definition, nullptr);
+    batch.clear();
+
+    struct nsm_get_current_utilization_data data{};
+    data.gpu_utilization = 75;
+    std::vector<uint8_t> response(
+        sizeof(nsm_msg_hdr) + sizeof(nsm_get_current_utilization_resp), 0);
+    auto responseMsg = reinterpret_cast<nsm_msg*>(response.data());
+    ASSERT_EQ(encode_get_current_utilization_resp(0, NSM_SUCCESS, ERR_NULL,
+                                                  &data, responseMsg),
+              NSM_SW_SUCCESS);
+    ASSERT_EQ(sensor.handleResponseMsg(responseMsg, response.size()),
+              NSM_SW_SUCCESS);
+
+    ASSERT_EQ(batch.size(), 2u);
+    EXPECT_EQ(batch[0].devicePath, inventoryObjPath);
+    EXPECT_EQ(batch[0].propName, "Utilization");
+    EXPECT_EQ(std::get<double>(batch[0].value), 75.0);
+    EXPECT_EQ(batch[0].definition, &tal::nst::gpu::utilization);
+    EXPECT_EQ(batch[0].identity, "GPU_0");
+    EXPECT_EQ(batch[1].propName, "SMUtilization");
+    EXPECT_EQ(batch[1].definition, nullptr);
+    batch.clear();
+}
+
+TEST(nsmCurrentUtilization, UtilizationOfAnotherDeviceTypeHasNoNstRow)
+{
+    auto cpuOperatingConfigIntf =
+        std::make_shared<CpuOperatingConfigIntf>(bus, inventoryObjPath.c_str());
+    auto smUtilizationIntf =
+        std::make_shared<SMUtilizationIntf>(bus, inventoryObjPath.c_str());
+    const uuid_t uuid = "992b3ec1-e468-f145-8686-409009062aa8";
+    auto devicePtr = std::make_shared<MockNsmDevice>(NSM_DEV_ID_SWITCH, 0,
+                                                     "MCTP_UUID", uuid, 0);
+    auto& batch = nsm_shmem_utils::SharedMemoryManager::telemetryData;
+    nsm::NsmCurrentUtilization sensor(
+        sensorName + "_CurrentUtilization", sensorType, cpuOperatingConfigIntf,
+        smUtilizationIntf, inventoryObjPath, false, devicePtr);
+    batch.clear();
+
+    struct nsm_get_current_utilization_data data{};
+    data.gpu_utilization = 75;
+    std::vector<uint8_t> response(
+        sizeof(nsm_msg_hdr) + sizeof(nsm_get_current_utilization_resp), 0);
+    auto responseMsg = reinterpret_cast<nsm_msg*>(response.data());
+    ASSERT_EQ(encode_get_current_utilization_resp(0, NSM_SUCCESS, ERR_NULL,
+                                                  &data, responseMsg),
+              NSM_SW_SUCCESS);
+    ASSERT_EQ(sensor.handleResponseMsg(responseMsg, response.size()),
+              NSM_SW_SUCCESS);
+
+    ASSERT_EQ(batch.size(), 2u);
+    EXPECT_EQ(batch[0].definition, nullptr);
+    EXPECT_TRUE(batch[0].identity.empty());
+    batch.clear();
+}
+#endif
+
 // ============================================================================
 // NEW TESTS: NsmConfidentialCompute - Tests for Confidential Compute sensor
 // ============================================================================
@@ -5082,6 +5163,92 @@ TEST_F(NsmPowerCapFixture, GoodHandleResp_InvalidPowerLimits)
 }
 
 #if defined(ENABLE_NST) && defined(NVIDIA_SHMEM)
+// NST: the enforced limit a GPU has reported is fed as the catalog row
+// gpu::power_cap_enforced of that GPU; the invalid-limit marker and a
+// sensor created without a device carry no row.
+TEST_F(NsmPowerCapFixture, EnforcedLimitIsTheNstRowOfTheGpu)
+{
+    auto powerCapIntf = std::make_shared<NsmPowerCapIntf>(
+        bus, inventoryObjPath.c_str(), sensorName, std::vector<std::string>{},
+        nullptr);
+    auto persistencyIntf =
+        std::make_shared<PowerPersistencyIntf>(bus, inventoryObjPath.c_str());
+    const uuid_t gpuUuid = "992b3ec1-e468-f145-8686-409009062aa8";
+    auto gpuPtr = std::make_shared<MockNsmDevice>(NSM_DEV_ID_GPU, 0,
+                                                  "MCTP_UUID", gpuUuid, 0);
+    nsm::NsmPowerCap sensor(sensorName, sensorType, powerCapIntf,
+                            std::vector<std::string>{}, persistencyIntf,
+                            inventoryObjPath, gpuPtr.get());
+    auto& batch = nsm_shmem_utils::SharedMemoryManager::telemetryData;
+
+    // Not reported yet: the record carries no row.
+    batch.clear();
+    sensor.updateMetricOnSharedMemory();
+    ASSERT_FALSE(batch.empty());
+    EXPECT_EQ(batch[0].propName, "PowerCap");
+    EXPECT_EQ(batch[0].definition, nullptr);
+
+    std::vector<uint8_t> responseMsg(
+        sizeof(nsm_msg_hdr) + sizeof(nsm_get_power_limit_resp), 0);
+    auto response = reinterpret_cast<nsm_msg*>(responseMsg.data());
+    ASSERT_EQ(NSM_SW_SUCCESS,
+              encode_get_power_limit_resp(0, NSM_SUCCESS, ERR_NULL, 300000,
+                                          400000, 250000, response));
+    batch.clear();
+    EXPECT_EQ(0, sensor.handleResponseMsg(response, responseMsg.size()));
+    ASSERT_FALSE(batch.empty());
+    EXPECT_EQ(batch[0].devicePath, inventoryObjPath);
+    EXPECT_EQ(batch[0].propName, "PowerCap");
+    EXPECT_EQ(std::get<uint32_t>(batch[0].value), 250u);
+    EXPECT_EQ(batch[0].definition, &tal::nst::gpu::power_cap_enforced);
+    EXPECT_EQ(batch[0].identity, "GPU_0");
+    // Only the enforced limit is a row.
+    for (size_t i = 1; i < batch.size(); ++i)
+    {
+        EXPECT_EQ(batch[i].definition, nullptr);
+    }
+
+    ASSERT_EQ(NSM_SW_SUCCESS,
+              encode_get_power_limit_resp(
+                  0, NSM_SUCCESS, ERR_NULL, INVALID_POWER_LIMIT,
+                  INVALID_POWER_LIMIT, INVALID_POWER_LIMIT, response));
+    batch.clear();
+    EXPECT_EQ(0, sensor.handleResponseMsg(response, responseMsg.size()));
+    ASSERT_FALSE(batch.empty());
+    EXPECT_EQ(batch[0].propName, "PowerCap");
+    EXPECT_EQ(batch[0].definition, nullptr);
+    EXPECT_TRUE(batch[0].identity.empty());
+    batch.clear();
+}
+
+TEST_F(NsmPowerCapFixture, EnforcedLimitWithoutADeviceHasNoNstRow)
+{
+    auto powerCapIntf = std::make_shared<NsmPowerCapIntf>(
+        bus, inventoryObjPath.c_str(), sensorName, std::vector<std::string>{},
+        nullptr);
+    auto persistencyIntf =
+        std::make_shared<PowerPersistencyIntf>(bus, inventoryObjPath.c_str());
+    nsm::NsmPowerCap sensor(sensorName, sensorType, powerCapIntf,
+                            std::vector<std::string>{}, persistencyIntf,
+                            inventoryObjPath);
+    auto& batch = nsm_shmem_utils::SharedMemoryManager::telemetryData;
+
+    std::vector<uint8_t> responseMsg(
+        sizeof(nsm_msg_hdr) + sizeof(nsm_get_power_limit_resp), 0);
+    auto response = reinterpret_cast<nsm_msg*>(responseMsg.data());
+    ASSERT_EQ(NSM_SW_SUCCESS,
+              encode_get_power_limit_resp(0, NSM_SUCCESS, ERR_NULL, 300000,
+                                          400000, 250000, response));
+    batch.clear();
+    EXPECT_EQ(0, sensor.handleResponseMsg(response, responseMsg.size()));
+    ASSERT_FALSE(batch.empty());
+    EXPECT_EQ(batch[0].propName, "PowerCap");
+    EXPECT_EQ(batch[0].definition, nullptr);
+    batch.clear();
+}
+#endif
+
+#if defined(ENABLE_NST) && defined(NVIDIA_SHMEM)
 // NST rows bound to an object (nst/nstRows.hpp): a record of the object
 // that carries no row takes the row of its interface and property and the
 // position of the device.
@@ -5313,6 +5480,134 @@ TEST(NstRows, PartOfADeviceCarriesItsOwnIdentity)
     ASSERT_EQ(batch.size(), 1u);
     EXPECT_EQ(batch[0].definition, &tal::nst::gpu::power);
     EXPECT_TRUE(batch[0].identity.empty());
+    batch.clear();
+    SharedMemoryManager::nstBindings.clear();
+}
+
+TEST(NstRows, TablesNameTheInterfacesOfTheirObjects)
+{
+    for (const auto& row : nst::gpuPowerCapRows)
+    {
+        EXPECT_EQ(row.interface,
+                  std::string_view(PowerPersistencyIntf::interface));
+    }
+    for (const auto& row : nst::gpuPowerSmoothingRows)
+    {
+        EXPECT_EQ(row.interface,
+                  std::string_view(PowerSmoothingIntf::interface));
+    }
+}
+
+TEST_F(NsmPowerCapFixture, RequestedLimitsAreNstRowsOfTheBoundGpu)
+{
+    auto powerCapIntf = std::make_shared<NsmPowerCapIntf>(
+        bus, inventoryObjPath.c_str(), sensorName, std::vector<std::string>{},
+        nullptr);
+    auto persistencyIntf =
+        std::make_shared<PowerPersistencyIntf>(bus, inventoryObjPath.c_str());
+    nsm::NsmPowerCap sensor(sensorName, sensorType, powerCapIntf,
+                            std::vector<std::string>{}, persistencyIntf,
+                            inventoryObjPath);
+    auto gpuPtr = discoveredDevice(NSM_DEV_ID_GPU);
+    auto& batch = SharedMemoryManager::telemetryData;
+    SharedMemoryManager::nstBindings.clear();
+    nst::bindGpuRows(inventoryObjPath, *gpuPtr, nst::gpuPowerCapRows);
+
+    std::vector<uint8_t> responseMsg(
+        sizeof(nsm_msg_hdr) + sizeof(nsm_get_power_limit_resp), 0);
+    auto response = reinterpret_cast<nsm_msg*>(responseMsg.data());
+    ASSERT_EQ(NSM_SW_SUCCESS,
+              encode_get_power_limit_resp(0, NSM_SUCCESS, ERR_NULL, 300000,
+                                          400000, 250000, response));
+    batch.clear();
+    EXPECT_EQ(0, sensor.handleResponseMsg(response, responseMsg.size()));
+    const auto* persistent = recordOf("PersistentPowerLimit");
+    ASSERT_NE(persistent, nullptr);
+    EXPECT_DOUBLE_EQ(std::get<double>(persistent->value), 300.0);
+    EXPECT_EQ(persistent->definition,
+              &tal::nst::gpu::power_cap_requested_persistent);
+    EXPECT_EQ(persistent->identity, "GPU_0");
+    const auto* oneShot = recordOf("OneShotPowerLimit");
+    ASSERT_NE(oneShot, nullptr);
+    EXPECT_DOUBLE_EQ(std::get<double>(oneShot->value), 400.0);
+    EXPECT_EQ(oneShot->definition, &tal::nst::gpu::power_cap_requested_oneshot);
+    EXPECT_EQ(oneShot->identity, "GPU_0");
+    // The other records of the object carry no bound row.
+    const auto* enable = recordOf("PowerCapEnable");
+    ASSERT_NE(enable, nullptr);
+    EXPECT_EQ(enable->definition, nullptr);
+
+    // None requested: NaN, still the row (the catalog says NaN when none).
+    ASSERT_EQ(NSM_SW_SUCCESS,
+              encode_get_power_limit_resp(
+                  0, NSM_SUCCESS, ERR_NULL, INVALID_POWER_LIMIT,
+                  INVALID_POWER_LIMIT, INVALID_POWER_LIMIT, response));
+    batch.clear();
+    EXPECT_EQ(0, sensor.handleResponseMsg(response, responseMsg.size()));
+    persistent = recordOf("PersistentPowerLimit");
+    ASSERT_NE(persistent, nullptr);
+    EXPECT_TRUE(std::isnan(std::get<double>(persistent->value)));
+    EXPECT_EQ(persistent->definition,
+              &tal::nst::gpu::power_cap_requested_persistent);
+    batch.clear();
+    SharedMemoryManager::nstBindings.clear();
+}
+
+TEST(nsmPowerSmoothing, LifetimeIsAnNstRowOfTheBoundGpu)
+{
+    auto featIntf = std::make_shared<OemPowerSmoothingFeatIntf>(
+        bus, inventoryObjPath, nullptr);
+    NsmHwCircuitryTelemetry lifetimeSensor(sensorName, sensorType,
+                                           inventoryObjPath, featIntf);
+    auto gpuPtr = discoveredDevice(NSM_DEV_ID_GPU);
+    auto& batch = SharedMemoryManager::telemetryData;
+    SharedMemoryManager::nstBindings.clear();
+    nst::bindGpuRows(inventoryObjPath, *gpuPtr, nst::gpuPowerSmoothingRows);
+
+    struct nsm_hardwarecircuitry_data life{};
+    life.reading = 0x32000000; // 50.0 as unsigned 8.24 fixed point
+    batch.clear();
+    lifetimeSensor.updateReading(&life);
+    const auto* remaining = recordOf("LifeTimeRemaining");
+    ASSERT_NE(remaining, nullptr);
+    EXPECT_DOUBLE_EQ(std::get<double>(remaining->value), 50.0);
+    EXPECT_EQ(remaining->definition, &tal::nst::gpu::ps_lifetime_remaining);
+    EXPECT_EQ(remaining->identity, "GPU_0");
+    batch.clear();
+    SharedMemoryManager::nstBindings.clear();
+}
+
+// The TMP floor percentage of the power smoothing profile in effect is a
+// record of the processor object.
+TEST(NstRows, ProfileFloorPercentIsAnNstRowOfTheBoundGpu)
+{
+    auto gpuPtr = discoveredDevice(NSM_DEV_ID_GPU);
+    auto& batch = SharedMemoryManager::telemetryData;
+    std::vector<uint8_t> raw;
+    SharedMemoryManager::nstBindings.clear();
+    nst::bindGpuRows(inventoryObjPath, *gpuPtr,
+                     nst::gpuPowerSmoothingProfileRows);
+
+    const std::string profile = "com.nvidia.PowerSmoothing.CurrentPowerProfile";
+    batch.clear();
+    SharedMemoryManager::cacheTALData(inventoryObjPath, profile,
+                                      "TMPFloorPercent", raw, 93.042);
+    // The invalid marker is not a percentage.
+    SharedMemoryManager::cacheTALData(
+        inventoryObjPath, profile, "TMPFloorPercent", raw,
+        static_cast<double>(INVALID_UINT32_VALUE));
+    // The ramp rates and the hysteresis of the profile are not catalog
+    // rows.
+    SharedMemoryManager::cacheTALData(inventoryObjPath, profile, "RampUpRate",
+                                      raw, 20.0);
+    ASSERT_EQ(batch.size(), 3u);
+    EXPECT_EQ(batch[0].definition,
+              &tal::nst::gpu::ps_current_tmp_floor_percent);
+    EXPECT_EQ(batch[0].identity, "GPU_0");
+    for (size_t i = 1; i < batch.size(); ++i)
+    {
+        EXPECT_EQ(batch[i].definition, nullptr);
+    }
     batch.clear();
     SharedMemoryManager::nstBindings.clear();
 }

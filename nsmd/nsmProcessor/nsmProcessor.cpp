@@ -63,6 +63,7 @@
 #include "nsmSetEgmMode.hpp"
 #include "nsmSoCPowerSmoothing.hpp"
 #include "nsmWorkloadPowerProfile.hpp"
+#include "nst/nstRows.hpp"
 
 #include <stdint.h>
 
@@ -265,8 +266,11 @@ void createMemCapacityUtil(std::shared_ptr<NsmDevice> nsmDevice,
     auto totalMemorySensor = std::make_shared<NsmTotalMemory>(name, type);
     auto provider = NsmInterfaceProvider<DimmMemoryMetricsIntf>(
         name, type, dbus::Interfaces{inventoryObjPath});
+    // The memory capacity utilization on the processor object is a copy of
+    // the one on the memory object (createMemoryMemCapacityUtil), which is
+    // the NST row gpu::memory_capacity_used; this copy carries no row.
     auto sensor = std::make_shared<NsmMemoryCapacityUtil>(
-        provider, totalMemorySensor, isLongRunning, nsmDevice);
+        provider, totalMemorySensor, isLongRunning, nsmDevice, false);
     nsmDevice->addSensor(sensor, priority, isLongRunning);
 }
 
@@ -482,6 +486,14 @@ void createPowerSmoothing(std::shared_ptr<NsmDevice> nsmDevice,
     nsmDevice->addSensor(controlSensor, priority);
     nsmDevice->addSensor(lifetimeCicuitrySensor, priority);
     nsmDevice->addSensor(currentProfileSensor, priority);
+    // NST: from here on the remaining lifetime and the floor percentage of
+    // the profile in effect, records of the power smoothing of this GPU,
+    // carry their catalog rows (nst/nstRows.hpp); the values published
+    // while the sensors above were constructed carry none.
+    nst::bindGpuRows(inventoryObjPath, *nsmDevice,
+                     nst::RowSet::gpuPowerSmoothing);
+    nst::bindGpuRows(inventoryObjPath, *nsmDevice,
+                     nst::RowSet::gpuPowerSmoothingProfile);
 }
 
 void createMNNVLTopology(std::shared_ptr<NsmDevice> nsmDevice,
@@ -649,12 +661,13 @@ void createPowerCap(std::shared_ptr<NsmDevice> nsmDevice, sdbusplus::bus_t& bus,
     // (createGPUPowerLimit); the PATCH path is unaffected.
 
     // create sensors for power cap properties
-    // The GPU power cap (Redfish PowerLimitWatts) and its requested values
-    // stay plain records: the streamed power-limit rows are the GPU base
-    // power limit (GPUBasePowerWatts), fed by createGPUPowerLimit.
+    // Of the GPU power cap (Redfish PowerLimitWatts) the enforced limit is
+    // streamed (gpu::power_cap_enforced) and so are its requested values
+    // (bound below). The GPU base power limit rows are fed by
+    // createGPUPowerLimit.
     auto powerCap = std::make_shared<NsmPowerCap>(
         name, type, powerCapIntf, candidateForList, persistencyIntf,
-        inventoryObjPath);
+        inventoryObjPath, nsmDevice.get());
     nsmDevice->addSensor(powerCap, priority);
     nsmDevice->addCapabilityRefreshSensor(powerCap);
     manager.powerCapList.emplace_back(powerCap);
@@ -674,6 +687,9 @@ void createPowerCap(std::shared_ptr<NsmDevice> nsmDevice, sdbusplus::bus_t& bus,
     nsmDevice->addStaticSensor(defaultPowerCap);
     nsmDevice->addStaticSensor(maxPowerCap);
     nsmDevice->addStaticSensor(minPowerCap);
+    // NST: from here on the requested limits of this GPU power cap carry
+    // their catalog rows (nst/nstRows.hpp).
+    nst::bindGpuRows(inventoryObjPath, *nsmDevice, nst::RowSet::gpuPowerCap);
 }
 
 void createAdaptiveTGPMode(std::shared_ptr<NsmDevice> nsmDevice,
@@ -2141,7 +2157,7 @@ NsmCurrentUtilization::NsmCurrentUtilization(
     cpuOperatingConfigIntf(cpuConfigIntf), smUtilizationIntf(smUtilizationIntf),
     inventoryObjPath(inventoryObjPath),
     smUtilizationIntfName(smUtilizationIntf->interface),
-    smUtilizationPropertyName("SMUtilization")
+    smUtilizationPropertyName("SMUtilization"), nstDevice(device.get())
 {
     updateMetricOnSharedMemory();
 }
@@ -2175,8 +2191,20 @@ void NsmCurrentUtilization::updateMetricOnSharedMemory()
     std::string propName = "Utilization";
     nv::sensor_aggregation::DbusVariantType utilizationVal{
         cpuOperatingConfigIntf->utilization()};
+    // NST: a utilization the GPU has reported is the catalog row
+    // gpu::utilization of that GPU; the SMUtilization copy has no row.
+    const tal::nst::Definition* definition = nullptr;
+    std::string_view identity;
+#ifdef ENABLE_NST
+    if (nstReading && nstDevice && nstDevice->getDeviceType() == NSM_DEV_ID_GPU)
+    {
+        definition = &tal::nst::gpu::utilization;
+        identity = nstDevice->nstIdentity();
+    }
+#endif
     nsm_shmem_utils::SharedMemoryManager::cacheTALData(
-        inventoryObjPath, ifaceName, propName, smbusData, utilizationVal);
+        inventoryObjPath, ifaceName, propName, smbusData, utilizationVal, "", 0,
+        definition, identity);
     nsm_shmem_utils::SharedMemoryManager::cacheTALData(
         inventoryObjPath, smUtilizationIntfName, smUtilizationPropertyName,
         smbusData, utilizationVal);
@@ -2210,6 +2238,7 @@ uint8_t
     {
         cpuOperatingConfigIntf->utilization(data.gpu_utilization);
         smUtilizationIntf->smUtilization(data.gpu_utilization);
+        nstReading = true;
         updateMetricOnSharedMemory();
     }
 
@@ -2649,9 +2678,10 @@ NsmPowerCap::NsmPowerCap(
     std::shared_ptr<NsmPowerCapIntf> powerCapIntf,
     const std::vector<std::string>& parents,
     const std::shared_ptr<PowerPersistencyIntf> persistencyIntf,
-    std::string& inventoryObjPath) :
+    std::string& inventoryObjPath, NsmDevice* nstDevice) :
     NsmSensor(name, type), powerCapIntf(powerCapIntf), parents(parents),
-    persistencyIntf(persistencyIntf), inventoryObjPath(inventoryObjPath)
+    persistencyIntf(persistencyIntf), inventoryObjPath(inventoryObjPath),
+    nstDevice(nstDevice)
 {
     persistencyIntf->persistency(false);
     persistencyIntf->persistentPowerLimit(std::nan(""));
@@ -2665,10 +2695,25 @@ void NsmPowerCap::updateMetricOnSharedMemory()
     std::vector<uint8_t> smbusData = {};
 
     std::string propName = "PowerCap";
-    nv::sensor_aggregation::DbusVariantType powerCapVal{
-        powerCapIntf->PowerCapIntf::powerCap()};
+    const uint32_t enforced = powerCapIntf->PowerCapIntf::powerCap();
+    nv::sensor_aggregation::DbusVariantType powerCapVal{enforced};
+    // NST: a limit the GPU has reported is the catalog row
+    // gpu::power_cap_enforced of that GPU; the invalid-limit marker is
+    // not a value in watts and carries no row.
+    const tal::nst::Definition* definition = nullptr;
+    std::string_view identity;
+#ifdef ENABLE_NST
+    if (nstReading && nstDevice &&
+        nstDevice->getDeviceType() == NSM_DEV_ID_GPU &&
+        enforced != INVALID_POWER_LIMIT)
+    {
+        definition = &tal::nst::gpu::power_cap_enforced;
+        identity = nstDevice->nstIdentity();
+    }
+#endif
     nsm_shmem_utils::SharedMemoryManager::cacheTALData(
-        inventoryObjPath, ifaceName, propName, smbusData, powerCapVal);
+        inventoryObjPath, ifaceName, propName, smbusData, powerCapVal, "", 0,
+        definition, identity);
 
     propName = "PowerCapEnable";
     nv::sensor_aggregation::DbusVariantType powerCapEnableVal{
@@ -2702,6 +2747,7 @@ void NsmPowerCap::updateReading(uint32_t value)
     // calling parent powercap to update the value on dbus
     powerCapIntf->PowerCapIntf::powerCap(value);
     powerCapIntf->PowerCapIntf::powerCapEnable(true);
+    nstReading = true;
     updateMetricOnSharedMemory();
 
     // updating Total Power

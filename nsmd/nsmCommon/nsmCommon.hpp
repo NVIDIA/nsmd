@@ -77,7 +77,7 @@ class NsmMemoryCapacityUtil :
     NsmMemoryCapacityUtil(
         const NsmInterfaceProvider<DimmMemoryMetricsIntf>& provider,
         std::shared_ptr<NsmTotalMemory> totalMemory, bool isLongRunning,
-        std::shared_ptr<NsmDevice> device);
+        std::shared_ptr<NsmDevice> device, bool nstRow = true);
     NsmMemoryCapacityUtil() = default;
 
     std::optional<std::vector<uint8_t>>
@@ -88,6 +88,14 @@ class NsmMemoryCapacityUtil :
 
   private:
     std::shared_ptr<NsmTotalMemory> totalMemory;
+    // NST: the device the value belongs to, and whether the device has
+    // reported a utilization yet (the initial value is not a reading).
+    // The row is carried by the objects of a sensor created with nstRow;
+    // a copy of the value on another object (nstRow false) carries none,
+    // also after the two sensors are merged: one catalog row has one
+    // source.
+    [[maybe_unused]] NsmDevice* nstDevice{nullptr};
+    [[maybe_unused]] bool nstReading{false};
     void updateReading(const struct nsm_memory_capacity_utilization& data);
     void updateMetricOnSharedMemory();
     requester::Coroutine update(std::shared_ptr<NsmDevice> nsmDevice);
