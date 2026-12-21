@@ -199,6 +199,8 @@ rule table), 6 to 9 (knobs), 10 (detail), 11 (read-out).
 | the added rows keep their catalog offsets | `NstDefinitionsTest.AddedRowsKeepTheirCatalogOffsets` |
 | the one record of a GPU clock frequency carries its row and the GPU, in megahertz as on D-Bus; no second record; no device or another device type: no row | `NsmCurrClockFreq.Nst*`, `NsmMemCurrClockFreq.Nst*` |
 | other device types (NVSwitch, ...) are not streamed | `NstDefinitionsTest.OtherDeviceTypesAreNotStreamed` |
+| a record without a row takes the row bound to its object, interface and property and the position of the device; the "no value" marker of a row, another property, another object and another device type carry no row; a row the caller names is kept | `NstRows.BoundRecordTakesItsRowAndTheDevicePosition` |
+| a part of a device bound with an identity suffix is a device of its own: its records carry the identity of the device and the suffix, one text per part; no identity while the device has none | `NstRows.PartOfADeviceCarriesItsOwnIdentity` |
 | `NsmPowerCap` without a device (default) feeds records with no NST facts, as before | existing `nsmProcessor/test/*` constructing `NsmPowerCap` with the old six arguments |
 | the read-out path is the NST root + `/devices/` + the URN with every character outside `[A-Za-z0-9]` as `_`; empty for an empty URN | `NstReadoutPath.UrnDashesBecomeUnderscoresUnderTheNstRoot` |
 | a read-out creates one object on that path with the six properties and one `InterfacesAdded`, no `PropertiesChanged`; the read-out identity keys the object and is not a property | `NstReadoutTest.DeviceAppearsOnTheNstPathWithItsSixProperties` |
@@ -355,6 +357,24 @@ None of these rows changes how often a value is read. The temperatures and
 powers above are in the group read every polling cycle (150 ms); the
 voltages and the two clock frequencies are in the round-robin group (30 s
 by default, `rr-refresh-limit`), and the catalog periods say so.
+
+### Values named by object and property
+
+A value that is not a numeric sensor, and whose record is keyed on a D-Bus
+interface and property, gets its row from a table in `nst/nstRows.hpp`.
+The function that creates the object binds the table to the object path
+and the device (`bindGpuRows`, `SharedMemoryManager::bindNstRows`), and a
+record of that object that carries no row takes the row of its interface
+and property and the position of the device when it is cached. The value
+classes are not changed. The record is the one shared memory gets, in the
+unit of its D-Bus property: no record is made for the stream. A row may
+name the value nsmd publishes for "no value"; a record that holds it
+carries no row. A part of a device that is a device of its own in the
+stream is bound with an identity suffix. A binding refers to its device
+weakly: once the device is gone its rows name no record, and the binding
+is dropped when the object path is bound again. A record that takes its
+row this way states the period its caller states, none today, so the
+read-out shows no period for these values and the catalog period stands.
 
 GPU power limits are not numeric sensors. The streamed rows are the GPU
 **base** power limit, the control behind Redfish
@@ -730,6 +750,13 @@ phosphor-dbus-interfaces (checked in the top-level `meson.build`).
    use `NST_ROW(&constant)` if the file is compiled without the option).
    Do not key on entity-manager names (the one documented stopgap is marked
    in `nstDefinitions.hpp:41-44`).
+   A value whose record is keyed on a D-Bus interface and property of a GPU
+   object needs no change in its class: add one line to the table of that
+   object in `nst/nstRows.hpp` (or a new table, bound with `bindGpuRows` at
+   the end of the function that creates the object). A value in another
+   unit than its row is handed over as it is: nvidia-tal converts a
+   property listed in its `common/dbus_units.json`; nsmd makes no second
+   record.
 4. One test case in `nsmd/nst/test/nstDefinitions_test.cpp` for a new rule
    row.
 

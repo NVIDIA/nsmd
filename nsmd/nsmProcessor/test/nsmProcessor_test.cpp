@@ -44,6 +44,7 @@ using namespace ::testing;
 #if defined(ENABLE_NST) && defined(NVIDIA_SHMEM)
 #include "common/telemetryTombstone.hpp"
 #include "nst/nstDefinitions.hpp"
+#include "nst/nstRows.hpp"
 
 #include <nst/definitions.hpp>
 #endif
@@ -5079,6 +5080,243 @@ TEST_F(NsmPowerCapFixture, GoodHandleResp_InvalidPowerLimits)
     // Verify oneshot NaN (oneshot = INVALID)
     EXPECT_TRUE(std::isnan(persistencyIntf->oneShotPowerLimit()));
 }
+
+#if defined(ENABLE_NST) && defined(NVIDIA_SHMEM)
+// NST rows bound to an object (nst/nstRows.hpp): a record of the object
+// that carries no row takes the row of its interface and property and the
+// position of the device.
+namespace
+{
+using nsm_shmem_utils::SharedMemoryManager;
+
+const tal::TelemetryData* recordOf(const std::string& propName)
+{
+    for (const auto& record : SharedMemoryManager::telemetryData)
+    {
+        if (record.propName == propName)
+        {
+            return &record;
+        }
+    }
+    return nullptr;
+}
+
+std::shared_ptr<MockNsmDevice> discoveredDevice(uint8_t deviceType)
+{
+    const uuid_t uuid = "992b3ec1-e468-f145-8686-409009062aa8";
+    return std::make_shared<MockNsmDevice>(deviceType, 0, "MCTP_UUID", uuid, 0);
+}
+} // namespace
+
+// A binding refers to its device weakly: once the device is gone its rows
+// name no record, and a new device bound to the same object takes over.
+TEST(NstRows, BindingDoesNotOutliveItsDevice)
+{
+    static const nsm_shmem_utils::NstRow rows[] = {
+        {"Test.Iface", "Watts", &tal::nst::gpu::power},
+    };
+    const std::string path = "/xyz/openbmc_project/test/nst_gone";
+    auto& batch = SharedMemoryManager::telemetryData;
+    std::vector<uint8_t> raw;
+    SharedMemoryManager::nstBindings.clear();
+    batch.clear();
+
+    auto gpuPtr = discoveredDevice(NSM_DEV_ID_GPU);
+    nst::bindGpuRows(path, *gpuPtr, rows);
+    SharedMemoryManager::cacheTALData(path, "Test.Iface", "Watts", raw, 1.0);
+    ASSERT_NE(recordOf("Watts"), nullptr);
+    EXPECT_EQ(recordOf("Watts")->definition, &tal::nst::gpu::power);
+    batch.clear();
+
+    gpuPtr.reset();
+    SharedMemoryManager::cacheTALData(path, "Test.Iface", "Watts", raw, 2.0);
+    ASSERT_NE(recordOf("Watts"), nullptr);
+    EXPECT_EQ(recordOf("Watts")->definition, nullptr);
+    EXPECT_TRUE(recordOf("Watts")->identity.empty());
+    batch.clear();
+
+    auto next = discoveredDevice(NSM_DEV_ID_GPU);
+    nst::bindGpuRows(path, *next, rows);
+    ASSERT_EQ(SharedMemoryManager::nstBindings[path].size(), 1u);
+    SharedMemoryManager::cacheTALData(path, "Test.Iface", "Watts", raw, 3.0);
+    ASSERT_NE(recordOf("Watts"), nullptr);
+    EXPECT_EQ(recordOf("Watts")->definition, &tal::nst::gpu::power);
+    EXPECT_EQ(recordOf("Watts")->identity, "GPU_0");
+    batch.clear();
+    SharedMemoryManager::nstBindings.clear();
+}
+
+// A queued record views the identity text its binding owns. A binding
+// whose device is gone is therefore kept while a record is queued, and
+// dropped at the next binding of the object once the batch is handed over.
+TEST(NstRows, ExpiredBindingStaysWhileARecordIsQueued)
+{
+    static const nsm_shmem_utils::NstRow partRows[] = {
+        {"Part.Iface", "Watts", &tal::nst::gpu::power},
+    };
+    const std::string path = "/xyz/openbmc_project/test/nst_queued";
+    auto& batch = SharedMemoryManager::telemetryData;
+    std::vector<uint8_t> raw;
+    SharedMemoryManager::nstBindings.clear();
+    batch.clear();
+
+    auto gpuPtr = discoveredDevice(NSM_DEV_ID_GPU);
+    nst::bindGpuRows(path, *gpuPtr, partRows, "_Part_0");
+    SharedMemoryManager::cacheTALData(path, "Part.Iface", "Watts", raw, 1.0);
+    ASSERT_EQ(batch.size(), 1u);
+    ASSERT_EQ(batch[0].identity, "GPU_0_Part_0");
+
+    // The device goes and the object is bound again before the batch is
+    // handed over: the text the queued record views is still there.
+    gpuPtr.reset();
+    auto next = discoveredDevice(NSM_DEV_ID_GPU);
+    nst::bindGpuRows(path, *next, partRows, "_Part_0");
+    EXPECT_EQ(SharedMemoryManager::nstBindings[path].size(), 2u);
+    EXPECT_EQ(batch[0].identity, "GPU_0_Part_0");
+    SharedMemoryManager::cacheTALData(path, "Part.Iface", "Watts", raw, 2.0);
+    ASSERT_EQ(batch.size(), 2u);
+    EXPECT_EQ(batch[1].identity, "GPU_0_Part_0");
+    EXPECT_NE(batch[0].identity.data(), batch[1].identity.data());
+
+    // Handed over: the expired binding goes at the next binding.
+    batch.clear();
+    nst::bindGpuRows(path, *next, partRows, "_Part_0");
+    EXPECT_EQ(SharedMemoryManager::nstBindings[path].size(), 1u);
+    SharedMemoryManager::nstBindings.clear();
+}
+
+TEST(NstRows, BoundRecordTakesItsRowAndTheDevicePosition)
+{
+    // The marker a producer publishes for "no value" of the first row.
+    constexpr double noValue = 4294967295.0;
+    static const nsm_shmem_utils::NstRow rows[] = {
+        {"Test.Iface", "Watts", &tal::nst::gpu::power, noValue},
+        {"Test.Iface", "Volts", &tal::nst::gpu::voltage},
+    };
+    const std::string path = "/xyz/openbmc_project/test/nst_rows";
+    auto gpuPtr = discoveredDevice(NSM_DEV_ID_GPU);
+    auto& batch = SharedMemoryManager::telemetryData;
+    std::vector<uint8_t> raw;
+    SharedMemoryManager::nstBindings.clear();
+    batch.clear();
+
+    // Not bound yet: a plain record.
+    SharedMemoryManager::cacheTALData(path, "Test.Iface", "Watts", raw, 12.5);
+    ASSERT_EQ(batch.size(), 1u);
+    EXPECT_EQ(batch[0].definition, nullptr);
+    batch.clear();
+
+    nst::bindGpuRows(path, *gpuPtr, rows);
+    SharedMemoryManager::cacheTALData(path, "Test.Iface", "Watts", raw, 12.5);
+    SharedMemoryManager::cacheTALData(path, "Test.Iface", "Volts", raw,
+                                      uint32_t{40});
+    // Another property, another interface and another object have no row.
+    SharedMemoryManager::cacheTALData(path, "Test.Iface", "Other", raw, 1.0);
+    SharedMemoryManager::cacheTALData(path, "Other.Iface", "Watts", raw, 1.0);
+    SharedMemoryManager::cacheTALData(path + "/x", "Test.Iface", "Watts", raw,
+                                      1.0);
+    // The "no value" marker of the row is not a value.
+    SharedMemoryManager::cacheTALData(path, "Test.Iface", "Watts", raw,
+                                      noValue);
+    ASSERT_EQ(batch.size(), 6u);
+    // One record per value, the one shared memory gets: unchanged, with
+    // the row and the position of the device.
+    EXPECT_EQ(batch[0].propName, "Watts");
+    EXPECT_DOUBLE_EQ(std::get<double>(batch[0].value), 12.5);
+    EXPECT_EQ(batch[0].definition, &tal::nst::gpu::power);
+    EXPECT_EQ(batch[0].identity, "GPU_0");
+    EXPECT_EQ(batch[1].definition, &tal::nst::gpu::voltage);
+    EXPECT_EQ(batch[1].identity, "GPU_0");
+    for (size_t i = 2; i < batch.size(); ++i)
+    {
+        EXPECT_EQ(batch[i].definition, nullptr);
+        EXPECT_TRUE(batch[i].identity.empty());
+    }
+    batch.clear();
+
+    // A row the caller names itself is kept.
+    const std::string identity = "GPU_3";
+    SharedMemoryManager::cacheTALData(path, "Test.Iface", "Watts", raw, 12.5,
+                                      "", 0, &tal::nst::gpu::energy,
+                                      std::string_view(identity));
+    ASSERT_EQ(batch.size(), 1u);
+    EXPECT_EQ(batch[0].definition, &tal::nst::gpu::energy);
+    EXPECT_EQ(batch[0].identity, "GPU_3");
+    batch.clear();
+
+    // The GPU rows are not bound for another device type.
+    const std::string otherPath = "/xyz/openbmc_project/test/nst_rows_other";
+    auto otherPtr = discoveredDevice(NSM_DEV_ID_SWITCH);
+    nst::bindGpuRows(otherPath, *otherPtr, rows);
+    SharedMemoryManager::cacheTALData(otherPath, "Test.Iface", "Watts", raw,
+                                      12.5);
+    ASSERT_EQ(batch.size(), 1u);
+    EXPECT_EQ(batch[0].definition, nullptr);
+    batch.clear();
+    SharedMemoryManager::nstBindings.clear();
+}
+
+// A part of a device that is a device of its own in the stream (a port):
+// its rows are bound with an identity suffix, also to an object that
+// carries rows of the device itself, and its records carry the identity of
+// the device followed by the suffix.
+TEST(NstRows, PartOfADeviceCarriesItsOwnIdentity)
+{
+    static const nsm_shmem_utils::NstRow deviceRows[] = {
+        {"Test.Iface", "Volts", &tal::nst::gpu::voltage},
+    };
+    static const nsm_shmem_utils::NstRow partRows[] = {
+        {"Part.Iface", "Watts", &tal::nst::gpu::power},
+        {"Part.Iface", "Joules", &tal::nst::gpu::energy},
+    };
+    const std::string path = "/xyz/openbmc_project/test/nst_part";
+    auto gpuPtr = discoveredDevice(NSM_DEV_ID_GPU);
+    auto& batch = SharedMemoryManager::telemetryData;
+    std::vector<uint8_t> raw;
+    SharedMemoryManager::nstBindings.clear();
+    nst::bindGpuRows(path, *gpuPtr, deviceRows);
+    nst::bindGpuRows(path, *gpuPtr, partRows, "_Part_0");
+
+    batch.clear();
+    SharedMemoryManager::cacheTALData(path, "Test.Iface", "Volts", raw, 0.75);
+    SharedMemoryManager::cacheTALData(path, "Part.Iface", "Watts", raw, 3.0);
+    SharedMemoryManager::cacheTALData(path, "Part.Iface", "Joules", raw, 5.0);
+    ASSERT_EQ(batch.size(), 3u);
+    EXPECT_EQ(batch[0].definition, &tal::nst::gpu::voltage);
+    EXPECT_EQ(batch[0].identity, "GPU_0");
+    EXPECT_EQ(batch[1].definition, &tal::nst::gpu::power);
+    EXPECT_EQ(batch[1].identity, "GPU_0_Part_0");
+    EXPECT_EQ(batch[2].definition, &tal::nst::gpu::energy);
+    EXPECT_EQ(batch[2].identity, "GPU_0_Part_0");
+    // One identity text per part, kept for the life of the binding.
+    EXPECT_EQ(batch[1].identity.data(), batch[2].identity.data());
+    batch.clear();
+
+    // Two parts of one device on their own objects are two devices.
+    const std::string part7 = path + "/Parts/Part_7";
+    const std::string part8 = path + "/Parts/Part_8";
+    nst::bindGpuRows(part7, *gpuPtr, partRows, "_Part_7");
+    nst::bindGpuRows(part8, *gpuPtr, partRows, "_Part_8");
+    SharedMemoryManager::cacheTALData(part7, "Part.Iface", "Watts", raw, 1.0);
+    SharedMemoryManager::cacheTALData(part8, "Part.Iface", "Watts", raw, 2.0);
+    ASSERT_EQ(batch.size(), 2u);
+    EXPECT_EQ(batch[0].identity, "GPU_0_Part_7");
+    EXPECT_EQ(batch[1].identity, "GPU_0_Part_8");
+    batch.clear();
+
+    // A part of a device that has no identity yet has none either.
+    auto undiscovered = std::make_shared<MockNsmDevice>(
+        NSM_DEV_ID_GPU, 1, "NSM_DEVICE_INSTANCE_NUMBER", "1", 0);
+    const std::string other = "/xyz/openbmc_project/test/nst_part_other";
+    nst::bindGpuRows(other, *undiscovered, partRows, "_Part_0");
+    SharedMemoryManager::cacheTALData(other, "Part.Iface", "Watts", raw, 3.0);
+    ASSERT_EQ(batch.size(), 1u);
+    EXPECT_EQ(batch[0].definition, &tal::nst::gpu::power);
+    EXPECT_TRUE(batch[0].identity.empty());
+    batch.clear();
+    SharedMemoryManager::nstBindings.clear();
+}
+#endif
 
 // ============================================================================
 // Batch 15: Deep coverage tests for remaining uncovered lines
