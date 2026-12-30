@@ -19,6 +19,8 @@
 #include <gtest/gtest.h>
 using ::testing::_;
 
+#include "config.h"
+
 #include "base.h"
 #include "pci-links.h"
 
@@ -28,6 +30,9 @@ using ::testing::_;
 #define protected public
 
 #include "nsmCommon/nsmPcieGroup.hpp"
+#ifdef NVIDIA_SHMEM
+#include "nsmCommon/sharedMemCommon.hpp"
+#endif
 
 using namespace nsm;
 
@@ -255,3 +260,46 @@ TEST(NsmPcieGroupBranch, Group2_HandleResponseMsg_DecodeFail)
     auto rc = group.handleResponseMsg(msg, buf.size());
     EXPECT_NE(rc, NSM_SUCCESS);
 }
+
+#ifdef NVIDIA_SHMEM
+// ---------------------------------------------------------------------------
+// NsmPciGroup2: each count is handed to shared memory as itself. The
+// unsupported request count used to carry the correctable error count.
+// ---------------------------------------------------------------------------
+TEST(NsmPcieGroupBranch, Group2_HandsOverTheUnsupportedRequestCount)
+{
+    auto eccIntf = std::make_shared<PCieEccIntf>(pgBus, pgInvPath.c_str());
+    auto portPath = pgInvPath + "/Ports/P2";
+    auto portIntf = std::make_shared<PCieEccIntf>(pgBus, portPath.c_str());
+    std::string invPath = pgInvPath;
+
+    NsmPciGroup2 group("g2_urc", "T", eccIntf, portIntf, uint8_t(0), invPath);
+
+    struct nsm_query_scalar_group_telemetry_group_2 data = {};
+    data.non_fatal_errors = 11;
+    data.fatal_errors = 22;
+    data.unsupported_request_count = 33;
+    data.correctable_errors = 44;
+
+    auto& batch = nsm_shmem_utils::SharedMemoryManager::telemetryData;
+    batch.clear();
+    group.updateReading(data);
+
+    size_t seen = 0;
+    for (const auto& record : batch)
+    {
+        if (record.propName != "UnsupportedRequestCount")
+        {
+            continue;
+        }
+        ++seen;
+        EXPECT_EQ(record.value, nv::sensor_aggregation::DbusVariantType{
+                                    eccIntf->unsupportedRequestCount()});
+        EXPECT_NE(record.value,
+                  nv::sensor_aggregation::DbusVariantType{eccIntf->ceCount()});
+    }
+    // Once on the ECC interface of the device, once on that of the port.
+    EXPECT_EQ(seen, 2u);
+    batch.clear();
+}
+#endif

@@ -107,7 +107,7 @@ void NsmPCIeErrors::updateMetricOnSharedMemory()
             case GROUP_ID_3:
                 SharedMemoryManager::cacheTALData(path, pdi.interface,
                                                   "L0ToRecoveryCount", data,
-                                                  pdi.ceCount());
+                                                  pdi.l0ToRecoveryCount());
                 break;
             case GROUP_ID_4:
                 SharedMemoryManager::cacheTALData(path, pdi.interface,

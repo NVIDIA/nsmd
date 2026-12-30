@@ -127,7 +127,7 @@ void NsmPciGroup2::updateMetricOnSharedMemory()
 
     propName = "UnsupportedRequestCount";
     nv::sensor_aggregation::DbusVariantType unsupportedRequestCount{
-        pCieEccIntf->ceCount()};
+        pCieEccIntf->unsupportedRequestCount()};
     nsm_shmem_utils::SharedMemoryManager::cacheTALData(
         inventoryObjPath, ifaceName, propName, smbusData,
         unsupportedRequestCount);
