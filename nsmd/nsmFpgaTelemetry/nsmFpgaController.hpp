@@ -167,6 +167,8 @@ class NsmFpgaController : public std::enable_shared_from_this<NsmFpgaController>
     static constexpr uint64_t fenceBackoffUsec = 60 * usecPerSecond;
     // After the bank refused an ACTIVATE or RECOVER, leave it alone this long
     static constexpr uint64_t recoverHoldUsec = 600 * usecPerSecond;
+    // An ACTIVATE whose answer was lost is sent again this many times
+    static constexpr size_t activateLostLimit = 3;
     // The shutdown drain waits this often, this many times, for a busy episode
     static constexpr uint64_t drainPollUsec = 5 * usecPerMillisecond;
     static constexpr uint32_t drainPollLimit = 400;
@@ -267,6 +269,10 @@ class NsmFpgaController : public std::enable_shared_from_this<NsmFpgaController>
     uint64_t fencedUntilUsec = 0;
     // No RECOVER before this time after the bank refused one
     uint64_t recoverHoldUntilUsec = 0;
+    // The last job stopped on an exchange that brought no answer
+    bool replyLost = false;
+    // ACTIVATE answers lost in a row, the bank is left alone at the limit
+    size_t activateLost = 0;
     // Start of the current episode, non-zero only while one runs
     uint64_t episodeStartUsec = 0;
     // An operation faulted this round, RELEASE follows instead of more rows

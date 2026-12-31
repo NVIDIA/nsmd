@@ -241,6 +241,106 @@ TEST_F(NsmFpgaControllerTest, RefusedRecoverHoldsOffAndHostLeaseIsLeftAlone)
     EXPECT_EQ(fpga.exchanges, 5u);
 }
 
+TEST_F(NsmFpgaControllerTest, LostActivateAnswerIsRetriedNextRound)
+{
+    auto status = makeStatus(true);
+    auto controller = std::make_shared<NsmFpgaController>(status);
+    // A bank nobody activated: no epoch, no owner, not initialized
+    fpga.authorityFlags = NSM_FPGA_AUTH_RING_ARMED | NSM_FPGA_AUTH_QUIESCENT |
+                          NSM_FPGA_AUTH_RELEASED;
+    fpga.authorityEpoch = 0;
+    // Exchange 2 is the ACTIVATE publish
+    fpga.loseExchange = 2;
+    uint32_t value = 0;
+    auto coro = controller->read(makeDevice(), calib(), value);
+    EXPECT_EQ(fpga.activates, 0u);
+    EXPECT_FALSE(controller->sessionOpen());
+    EXPECT_THAT(controller->lastError(), HasSubstr("lost"));
+    EXPECT_EQ(controller->recoverHoldUntilUsec, 0u);
+
+    // The next round reads the status again and the ACTIVATE goes through
+    controller->openFailedAtUsec = 0;
+    auto again = controller->read(makeDevice(), calib(), value);
+    EXPECT_EQ(fpga.activates, 1u);
+    EXPECT_EQ(fpga.acquires, 1u);
+    EXPECT_TRUE(controller->sessionOpen());
+    EXPECT_EQ(value, 1u);
+}
+
+TEST_F(NsmFpgaControllerTest, LostActivateReceiptIsNotActivatedAgain)
+{
+    auto status = makeStatus(true);
+    auto controller = std::make_shared<NsmFpgaController>(status);
+    fpga.authorityFlags = NSM_FPGA_AUTH_RING_ARMED | NSM_FPGA_AUTH_QUIESCENT |
+                          NSM_FPGA_AUTH_RELEASED;
+    fpga.authorityEpoch = 0;
+    // Exchange 3 is the receipt read, the ACTIVATE itself was applied
+    fpga.loseExchange = 3;
+    uint32_t value = 0;
+    auto coro = controller->read(makeDevice(), calib(), value);
+    EXPECT_EQ(fpga.activates, 1u);
+    EXPECT_FALSE(controller->sessionOpen());
+    EXPECT_EQ(controller->activateLost, 1u);
+    const uint64_t epoch = fpga.authorityEpoch;
+    EXPECT_NE(epoch, 0u);
+
+    // The next round finds the bank activated and only acquires it
+    controller->openFailedAtUsec = 0;
+    auto again = controller->read(makeDevice(), calib(), value);
+    EXPECT_EQ(fpga.activates, 1u);
+    EXPECT_EQ(fpga.acquires, 1u);
+    EXPECT_EQ(fpga.authorityEpoch, epoch);
+    EXPECT_EQ(controller->activateLost, 0u);
+    EXPECT_EQ(controller->recoverHoldUntilUsec, 0u);
+    EXPECT_TRUE(controller->sessionOpen());
+    EXPECT_EQ(value, 1u);
+}
+
+TEST_F(NsmFpgaControllerTest, DeviceUnderDiscoveryIsLeftAlone)
+{
+    auto status = makeStatus(true);
+    auto controller = std::make_shared<NsmFpgaController>(status);
+    auto device = makeDevice();
+    // The status object still reports online while the device is rediscovered
+    device->isDeviceActive = false;
+    uint32_t value = 0;
+    auto coro = controller->read(device, calib(), value);
+    EXPECT_EQ(fpga.exchanges, 0u);
+    EXPECT_FALSE(controller->sessionOpen());
+    EXPECT_THAT(controller->lastError(), HasSubstr("discovery"));
+
+    device->isDeviceActive = true;
+    auto again = controller->read(device, calib(), value);
+    EXPECT_TRUE(controller->sessionOpen());
+    EXPECT_EQ(value, 1u);
+}
+
+TEST_F(NsmFpgaControllerTest, ActivateAnswerLostAtTheLimitHoldsOff)
+{
+    auto status = makeStatus(true);
+    auto controller = std::make_shared<NsmFpgaController>(status);
+    fpga.authorityFlags = NSM_FPGA_AUTH_RING_ARMED | NSM_FPGA_AUTH_QUIESCENT |
+                          NSM_FPGA_AUTH_RELEASED;
+    fpga.authorityEpoch = 0;
+    uint32_t value = 0;
+    for (size_t i = 0; i < NsmFpgaController::activateLostLimit; ++i)
+    {
+        EXPECT_EQ(controller->recoverHoldUntilUsec, 0u);
+        // Each round is a status read and the ACTIVATE publish that is lost
+        fpga.loseExchange = fpga.exchanges + 2;
+        controller->openFailedAtUsec = 0;
+        auto coro = controller->read(makeDevice(), calib(), value);
+    }
+    EXPECT_GT(controller->recoverHoldUntilUsec, 0u);
+    // Within the hold the status is re-read but no ACTIVATE is sent again
+    const size_t before = fpga.exchanges;
+    controller->openFailedAtUsec = 0;
+    auto held = controller->read(makeDevice(), calib(), value);
+    EXPECT_EQ(fpga.exchanges, before + 1);
+    EXPECT_EQ(fpga.activates, 0u);
+    EXPECT_FALSE(controller->sessionOpen());
+}
+
 TEST_F(NsmFpgaControllerTest, RejectedAcquireIsReportedByName)
 {
     auto status = makeStatus(true);

@@ -225,6 +225,7 @@ requester::Coroutine
         // coverity[missing_return]
         co_return NSM_SW_ERROR_NULL;
     }
+    replyLost = false;
     for (;;)
     {
         // Checked between frames, so nothing is in flight: past the deadline
@@ -275,6 +276,7 @@ requester::Coroutine
         auto rc = co_await exchange(nsmDevice, *step, reply, lost, noSession,
                                     failure);
         exchanges++;
+        replyLost = lost;
         if (rc != NSM_SW_SUCCESS && !lost && !noSession)
         {
             nsm_fpga_run_abort(&run, failure.c_str());
@@ -433,6 +435,16 @@ requester::Coroutine
     const uint64_t epoch = nextEpoch();
     nsm_fpga_run_activate(&run, epoch);
     auto rc = co_await drive(nsmDevice);
+    if (rc != NSM_SW_SUCCESS && replyLost && ++activateLost < activateLostLimit)
+    {
+        // The next round re-reads the status and activates again if needed
+        lg2::warning(
+            "FPGA bank activate answer lost for {NAME}: {ERROR}, retried",
+            "NAME", statusName(), "ERROR", error, "EID", nsmDevice->getEid());
+        // coverity[missing_return]
+        co_return NSM_SW_ERROR;
+    }
+    activateLost = 0;
     if (rc != NSM_SW_SUCCESS)
     {
         recoverHoldUntilUsec = nowUsec() + recoverHoldUsec;
@@ -485,6 +497,11 @@ requester::Coroutine
         co_return NSM_SW_ERROR;
     }
     authority = run.authority;
+    if (!nsm_fpga_authority_activatable(&authority))
+    {
+        // An activated bank ends the run of lost ACTIVATE answers
+        activateLost = 0;
+    }
     // A bank nobody activated since its controller came up is activated
     // here; one that is initialized, owned or quarantined is never touched
     if (nsm_fpga_authority_activatable(&authority) &&
@@ -845,6 +862,11 @@ requester::Coroutine
             // An offline FPGA holds no session nsmd can vouch for
             noteSession(NSM_FPGA_SESSION_UNREACHABLE);
         }
+    }
+    else if (!nsmDevice->isOnline())
+    {
+        // A device under discovery is left alone until it is online again
+        skipReason = "device discovery in progress";
     }
     else if (!open && now < fencedUntilUsec)
     {

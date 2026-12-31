@@ -178,6 +178,7 @@ struct FakeFpga
     size_t renews = 0;
     size_t releases = 0;
     size_t recovers = 0;
+    size_t activates = 0;
     Record control{};
     // The last header record, as sent for a byte or transaction op and as
     // unfolded from the word record for a word op
@@ -231,8 +232,10 @@ struct FakeFpga
         {
             r[5] = NSM_FPGA_CTRL_STALE;
         }
-        r[6] = opcode == NSM_FPGA_CTRL_RECOVER ? NSM_FPGA_OWNER_NONE
-                                               : NSM_FPGA_OWNER_NSM;
+        r[6] = opcode == NSM_FPGA_CTRL_RECOVER ||
+                       opcode == NSM_FPGA_CTRL_ACTIVATE
+                   ? NSM_FPGA_OWNER_NONE
+                   : NSM_FPGA_OWNER_NSM;
         r[7] = 1;
         std::memcpy(r.data() + 8, control.data() + 8, 24);
         return r;
@@ -367,6 +370,15 @@ struct FakeFpga
                 acquires += record[4] == NSM_FPGA_CTRL_ACQUIRE;
                 renews += record[4] == NSM_FPGA_CTRL_RENEW;
                 releases += record[4] == NSM_FPGA_CTRL_RELEASE;
+                if (record[4] == NSM_FPGA_CTRL_ACTIVATE)
+                {
+                    // An ACTIVATE gives the bank its first epoch
+                    activates++;
+                    authorityEpoch = getLe(record.data() + 8, 8);
+                    authorityFlags = NSM_FPGA_AUTH_INITIALIZED |
+                                     NSM_FPGA_AUTH_AVAILABLE |
+                                     NSM_FPGA_AUTH_RELEASED;
+                }
                 if (record[4] == NSM_FPGA_CTRL_RECOVER)
                 {
                     recovers++;
